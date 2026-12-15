@@ -10,4 +10,6 @@
 - LM Studio 0.4.30+2，lms f2451dc，选定 llama.cpp-win-x86_64-nvidia-cuda12-avx2 2.86.1。运行时目录含 llama-server.exe，未做独立部署验证。lms ls 唤起本地服务后确认只监听 127.0.0.1:8121，未加载模型。初查已有 Qwen3.5-9B Q4_K_M，缺 4B Q5_K_M。
 - 发现 Edge 159.0.4402.55、Chrome 159.0.8154.59、Firefox 162.0、Rodel Reader 2.2611.3.0、Word、Drawboard PDF。安装记录不代表已验证兼容。
 
-基础检查入口为仓库根目录中的 `python -m unittest discover -s tests -v`。下一步是用构造材料运行取词探针并实测推理。
+## Phase 0 取词探针
+
+本机根目录运行 `.\scripts\build.ps1` 完成 Release 编译与 CTest。已验证 [Edge 和 Chrome 的 16 个网页样本](compatibility.md)。UIA 读取不调用复制。下一步验证 PDF、电子书、推理和端到端定位。

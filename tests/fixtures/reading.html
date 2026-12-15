@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reader Lab · 英文试读页</title>
+<style>
+:root{color-scheme:light dark;--paper:#faf9f5;--ink:#222f2c;--muted:#5c6c68;--accent:#096753;--line:#cdd8d2}
+@media(prefers-color-scheme:dark){:root{--paper:#172321;--ink:#ebefea;--muted:#aabeba;--accent:#8cdbc3;--line:#40524f}}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 "Microsoft YaHei UI",sans-serif}
+main{max-width:770px;padding:6vh 6vw 40vh;margin:auto}
+header{border-top:3px solid var(--accent);padding-top:15px;color:var(--accent);letter-spacing:.1em;font-size:13px;font-weight:600}
+h1{font-size:29px;line-height:1.35;margin:18px 0 12px}
+aside,footer{font-size:14px;color:var(--muted)}
+article{font:25px/1.6 Georgia,serif;margin:24px 0 12px;border-block:1px solid var(--line)}
+p{margin:20px 0}
+::selection{background:#a3d8c8;color:#102a24}
+kbd{color:var(--accent);font:600 14px 'Segoe UI',sans-serif}
+input{font-size:16px;border:1px solid var(--line);padding:6px}
+footer{margin-top:5em}
+</style>
+<main>
+<header>READER LAB　 /　01　英文试读</header>
+<h1>同一个词，放在句子里读</h1>
+<aside>请用鼠标选中下文的英文，或按数字键选择示例。再按助手的快捷键查看中文释义。</aside>
+<article lang="en">
+<p id="one">She found his attitude rather trying.</p>
+<p id="two">He took her silence for granted.</p>
+<p id="three">She saw him duck as a duck flew past.</p>
+<p id="four">The proposal that the reviewers had rejected was adopted after the evidence changed.</p>
+<p id="five">“How thoughtful,” she said, looking at the empty envelope.</p>
+<p id="six">By validity we mean that the conclusion follows from the premises.</p>
+</article>
+<aside><kbd>1</kbd> trying　 <kbd>2</kbd> granted　 <kbd>3</kbd> 第一个 duck　 <kbd>4</kbd> 第二个 duck　 <kbd>5</kbd> for granted　 <kbd>6</kbd> 提案整句<br>
+<kbd>7</kbd> How thoughtful　 <kbd>8</kbd> validity　 <kbd>0</kbd> 清空选区</aside>
+<footer>
+仅供测试的独立输入框。<p><label>无语境 <input id="alone" autocomplete="off" value="charge"></label></p>
+<p><label>受保护区域 <input id="protected" type="password" autocomplete="off" value="test-only"></label></p>
+这里不需要输入任何个人信息。按 9 选中独立单词，按 P 验证受保护区域。
+</footer>
+</main>
+<script>
+const samples = [null,['one','trying'],['two','granted'],['three','duck'],['three','duck',1],
+                 ['two','for granted'],['four'],['five','“How thoughtful,”'],['six','validity']];
+function selectSample(key) {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+  const selection = getSelection();
+  selection.removeAllRanges();
+  if (key==='9' || key==='p') {
+    const input = document.getElementById(key==='9'?'alone':'protected');
+    input.focus(); input.select(); return;
+  }
+  if (!samples[key]) return;
+  const [id,word,last] = samples[key];
+  const node = document.getElementById(id).firstChild;
+  const token = word || node.data;
+  const start = last ? node.data.lastIndexOf(token) : node.data.indexOf(token);
+  const range = document.createRange();
+  range.setStart(node,start); range.setEnd(node,start+token.length);
+  selection.addRange(range);
+}
+addEventListener("keydown", e=>{
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && /^[0-9p]$/.test(e.key)){
+    e.preventDefault(); selectSample(e.key);
+  }
+});
+</script>
+</html>
