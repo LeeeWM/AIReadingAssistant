@@ -55,7 +55,7 @@
 
 - 真实键盘热键（`Ctrl+Alt+Q`）需要用户在实体键盘上确认一次：本机 `SendInput` 无效，脚本只能走测试钩子。
 - 托盘菜单、手动表单打字提交、复制按钮、取消按钮、固定/失焦收起、切到别的窗口自动收起：代码已实现，未做真实交互回归（仅靠同一套命令与消息路径单测/截图间接覆盖）。
-- PDF 阅读器、Rodel Reader EPUB、Chrome 重新回归；其余 Phase 2 项（设置界面、快捷键修改入口、睡眠恢复、PDF 适配）未开始。
+- 其余 Phase 2 项（设置界面、快捷键修改入口、睡眠恢复）未开始。
 - 测试集仍 15 条，未扩到 130 条；Q6_K 等量化未测。
 
 ## 下一步
@@ -70,3 +70,13 @@
 - 浮窗：Full 时展示「上下文」按钮预览展开后的语境，「分析整句」保留邻句，手动查询预填当前句。
 - 验证：`.\scripts\build.ps1` 3/3（selection / app / project）；`ReaderAsk --payload-only` 核对 `A bird rose. She saw him [duck] as a duck flew past.`（repeated + 前一句）与 `The door was locked. She turned the [handle] slowly.`（word + 前一句）。
 - 未验证：真实 Edge 取词下的展开、多句语境下的模型答案质量（基准案例均为单句，未复测）。详见 [实施决策](decisions.md)「动态语境」。这一步由 Alma 在对话中直接完成，未走看板卡片。
+
+
+## 2026-12-16 · Phase 2 PDF、Rodel Reader EPUB 与 Chrome 回归
+
+- **代码**：`src/capture/automation.cpp` 增加 WinUI WebView2 子进程窗口适配。仅当普通桌面焦点链拿不到 TextPattern 时，查找与来源窗口同一进程树、父进程为来源进程的 `Chrome_WidgetWin_1` 浏览器窗口，读取其中真正有键盘焦点的文档；前后仍核实前台来源、焦点未变、同一选区和剪贴板序号未变。对 WebView2 合并范围返回尾部略短于分段拼接的情况，只接受仍完整覆盖选区的原文前缀，否则退回仅选区。未新增剪贴板访问。
+- **Rodel Reader EPUB**：`output/pdf/ReaderLab.epub` 双击 `granted`，探针 `issue=0/verified=true/rect=true/clipboard_unchanged=true` 62.55 ms；测试钩子端到端浮窗「granted／完整语境／他把她对他的沉默视为理所当然。 / He took her silence for granted.」0.83 s，日志 capture issue=0 60 ms、query tpl=idiom ok 835 ms。
+- **可选文本 PDF**：Chrome 内置 PDF 打开自制 `output/pdf/ReaderLab.pdf`，正文 `for`（`He took her silence for granted.`）与右栏 `signal`（`No one saw the signal.`）均 `issue=0/verified=true`、原句正确、34 ms；测试钩子分别得到「把她的沉默当作理所当然。」0.46 s 与「信号：指传递信息或引起注意的标记或手势。」0.50 s。Edge 内置 PDF 的错位拦截与手动入口保留。跨行整句、跨栏整段在 Chrome PDF 未单独复测。
+- **Chrome 网页回归**：独立配置 `build/chrome-ui`，8 类样本探针全部符合预期（两个 duck 选区各自准确、granted、for granted、跨行整句、空选区提示、独立输入框仅选区、密码框拦截），焦点和剪贴板序号不变；端到端第二个 duck 浮窗 0.57 s，日志 capture 13 ms、tpl=repeated 574 ms。
+- **测试**：`tests/test_capture.py` 增加嵌入式 WebView2 子进程约束的静态回归；`.\scriptsuild.ps1` 3/3 通过。
+- **未验证**：其他 PDF 阅读器（Drawboard/PDFgear 未用构造文档复核）、非 WebView2 的 WinUI 阅读器、Firefox PDF、Chrome PDF 跨行与跨栏整段、多显示器下的 Rodel 浮窗位置。详见 [兼容性矩阵](compatibility.md) 与 [实施决策](decisions.md)。

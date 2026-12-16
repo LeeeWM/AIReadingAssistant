@@ -32,3 +32,10 @@ class CaptureTests(unittest.TestCase):
         code = (ROOT / "src/capture/automation.cpp").read_text(encoding="utf8")
         for api in ("OpenClipboard", "GetClipboardData", "SetClipboardData", "SendInput"):
             self.assertNotIn(api, code)
+
+    def test_embedded_webview_requires_child_browser_process(self):
+        code = (ROOT / "src/capture/automation.cpp").read_text(encoding="utf8")
+        self.assertIn("relatedBrowserWindow", code)
+        self.assertIn("parentProcess(pid) == hostPid", code)
+        self.assertIn("Chrome_WidgetWin_1", code)
+        self.assertIn("focusedIn(automation, browser, inner)", code)

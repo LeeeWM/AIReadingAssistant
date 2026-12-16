@@ -1,5 +1,6 @@
 #include "capture/automation.h"
 #include <objbase.h>
+#include <tlhelp32.h>
 #include <oleauto.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
@@ -83,10 +84,18 @@ Capture fromRange(Range* range, bool selectionOnly) {
         FAILED(joined->MoveEndpointByRange(end, after->range.Get(), end))) return result;
     Text context = before->text + *actual + after->text;
     auto check = read(joined.Get(), int(context.size()+1));
-    if (!check || *check != context) return result;
+    if (!check) return result;
+    if (*check != context) {
+        // WebView2 can return a shorter joined range than its pieces at trailing UI nodes.
+        // Keep it only when it is an exact prefix that still covers the full selection.
+        if (check->size() > context.size() ||
+            View(*check) != View(context).substr(0, check->size()) ||
+            check->size() < before->text.size() + actual->size()) return result;
+        context = *check;
+    }
     result.verifiedRange = true;
     result.before = before->text.size();
-    result.after = after->text.size();
+    result.after = context.size() - result.before - actual->size();
     auto located = locate(*actual, context, {result.before, result.before + actual->size()},
                           before->clipped, after->clipped);
     if (located) result.selection = std::move(located);
@@ -115,16 +124,66 @@ bool belongs(HWND window, HWND source) {
     return !window || window == source || GetAncestor(window, GA_ROOT) == source;
 }
 
-Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
-    ComPtr<Element> focused;
-    if (FAILED(automation->GetFocusedElement(&focused)) || !focused) return {{Issue::Unsupported}};
+DWORD parentProcess(DWORD pid) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    DWORD parent{};
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (entry.th32ProcessID == pid) { parent = entry.th32ParentProcessID; break; }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return parent;
+}
+
+// WinUI WebView2 hosts (e.g. Rodel Reader) place the browser in a separate child process whose
+// top-level Chrome_WidgetWin_1 is not an HWND ancestor of the host window.
+bool relatedBrowserWindow(HWND candidate, HWND source, DWORD hostPid) {
+    if (!candidate || candidate == source || !IsWindowVisible(candidate)) return false;
+    wchar_t cls[128]{};
+    if (!GetClassNameW(candidate, cls, 128) || std::wstring_view(cls) != L"Chrome_WidgetWin_1")
+        return false;
+    DWORD pid{};
+    GetWindowThreadProcessId(candidate, &pid);
+    return pid && pid != hostPid && parentProcess(pid) == hostPid;
+}
+
+HWND findBrowserWindow(HWND source, DWORD hostPid) {
+    struct Context { HWND source; DWORD pid; HWND found; } ctx{source, hostPid, nullptr};
+    EnumWindows([](HWND window, LPARAM param) -> BOOL {
+        auto* ctx = reinterpret_cast<Context*>(param);
+        if (!relatedBrowserWindow(window, ctx->source, ctx->pid)) return TRUE;
+        ctx->found = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+bool focusedIn(IUIAutomation* automation, HWND providerRoot, ComPtr<Element>& out) {
+    VARIANT value;
+    VariantInit(&value);
+    value.vt = VT_BOOL;
+    value.boolVal = VARIANT_TRUE;
+    ComPtr<Element> root;
+    ComPtr<IUIAutomationCondition> hasFocus;
+    return SUCCEEDED(automation->ElementFromHandle(providerRoot, &root)) && root &&
+           SUCCEEDED(automation->CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, value,
+                                                         &hasFocus)) && hasFocus &&
+           SUCCEEDED(root->FindFirst(TreeScope_Subtree, hasFocus.Get(), &out)) && out;
+}
+
+Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
+                       HWND providerRoot, CaptureInfo& info) {
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(automation->get_RawViewWalker(&walker)) || !walker) return {{Issue::Unsupported}};
 
     ComPtr<IUIAutomationTextPattern> pattern;
     bool sameWindow = false, foundEdit = false;
-    auto current = focused;
+    ComPtr<Element> current = focused;
     for (int depth = 0; current && depth < 32; ++depth) {
         CONTROLTYPEID type{};
         UIA_HWND native{};
@@ -132,7 +191,7 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
             FAILED(current->get_CurrentNativeWindowHandle(&native))) return {{Issue::Unsupported}};
         auto window = reinterpret_cast<HWND>(native);
         if (depth == 0) info.focused = type;
-        if (!belongs(window, source)) return {{Issue::Switched}};
+        if (!belongs(window, providerRoot)) return {{Issue::Switched}};
         if (sensitive(current.Get(), type)) return {{Issue::Protected}};
         if (type == UIA_DocumentControlTypeId) {
             BStr title, cls;
@@ -181,8 +240,11 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
 
     ComPtr<Element> stillFocused;
     BOOL same{};
-    if (FAILED(automation->GetFocusedElement(&stillFocused)) || !stillFocused ||
-        FAILED(automation->CompareElements(focused.Get(), stillFocused.Get(), &same)) || !same)
+    const bool refocused = providerRoot == source
+        ? SUCCEEDED(automation->GetFocusedElement(&stillFocused)) && stillFocused
+        : focusedIn(automation, providerRoot, stillFocused);
+    if (!refocused ||
+        FAILED(automation->CompareElements(focused, stillFocused.Get(), &same)) || !same)
         return {{Issue::Switched}};
     if (result.selection) {
         // Reject an edit or a new selection that raced retrieval, even for duplicate words.
@@ -198,6 +260,25 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
             return {{Issue::Switched}};
     }
     return result;
+}
+
+Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
+    ComPtr<Element> focused;
+    if (FAILED(automation->GetFocusedElement(&focused)) || !focused) return {{Issue::Unsupported}};
+    auto result = inspectFocused(automation, focused.Get(), source, source, info);
+    if (result.selection.issue != Issue::Unsupported) return result;
+    DWORD hostPid{};
+    GetWindowThreadProcessId(source, &hostPid);
+    HWND browser = findBrowserWindow(source, hostPid);
+    if (!browser) return result;
+    ComPtr<Element> inner;
+    if (!focusedIn(automation, browser, inner)) return result;
+    CaptureInfo local;
+    auto nested = inspectFocused(automation, inner.Get(), source, browser, local);
+    if (nested.selection.issue == Issue::Unsupported || nested.selection.issue == Issue::Switched)
+        return result;
+    info = local;
+    return nested;
 }
 } // namespace
 

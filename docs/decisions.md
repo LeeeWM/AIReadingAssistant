@@ -39,3 +39,8 @@
 - **运行时自动发现**：`rt::defaultConfig()` 选 `%USERPROFILE%\.lmstudio\extensions\backends` 下最新的 `llama.cpp-*cuda*` 后端（当前 2.87.0；基准记录用 2.86.1，两者都实测通过）和 `D:/LocalAI/.../Qwen3.5-4B-Q5_K_M.gguf`；生效值写入 `%APPDATA%\ReadingAssistant\config.json`，可手工修改。
 - **默认快捷键改为 `ctrl+alt+q`**：本机 `ctrl+alt+d` 已被其他程序占用（`RegisterHotKey` 返回 1409），曾让启动卡在模态提示上；现在注册失败只弹托盘气泡并写日志，不阻塞启动。
 - **测试钩子**：本机 `SendInput`/`keybd_event`/`mouse_event` 合成的输入不进入前台窗口，所以 App 在环境变量 `READING_ASSISTANT_TEST_HOOK=1` 时才响应 `RegisterWindowMessage("ReadingAssistant.TestHook")`（等价于按热键，前台窗口为来源）与浮窗 `WM_APP+30` 命令号（等价于点按钮）。未设置时两者都不响应；真实键盘仍需人工确认。
+## Phase 2 取词适配（2026-12-16）
+
+- **WinUI + WebView2 阅读器**：Rodel Reader 的文档由子进程 `msedgewebview2.exe` 承载，桌面 UIA 焦点落在 WinUI 桥接 Pane，无法直接拿到 TextPattern。取词在普通链路失败后，只接受父进程等于来源窗口进程的 `Chrome_WidgetWin_1` 窗口，并在该窗口内查找带键盘焦点的 UIA 元素；读取前后仍核对前台来源、焦点、同一选区和剪贴板序号。此路径不扩宽到任意浏览器窗口，避免混入其他应用内容。
+- **WebView2 文本范围尾部截断**：Chromium/WebView2 的合并 TextRange 在跨尾部阅读器 UI 节点时可能比分段拼接短数个字符。只有合并结果仍包含原选区的完整前缀才采信，并按合并范围校正上下文与选区偏移；否则退回仅选区。
+- **内置 PDF**：Chrome 内置 PDF 的 UIA 在测试样本上返回正确选区，按普通文档读取；Edge PDF 因实测选区错位继续保守拦截并打开手动入口。不同版本或 PDF 查看器的 UIA 行为不同，不基于一处成功放宽 Edge 的拦截规则。

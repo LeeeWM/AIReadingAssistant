@@ -42,3 +42,41 @@
 | 空选区 | 正确提示先选择 | 30.37 |
 
 焦点与剪贴板序号全部不变，但 UIA 自身的选区和邻文可自洽地指向错误文字，且偏差随位置变化。不能减去固定偏移量。当前保守拦截 PDF 特征及相同的页分组结构，普通分组文档也可能被降级。修复后再次选择第二个 duck，33.78 ms 提示手动复制粘贴，未读取正文或调用模型。空选区复测 34.16 ms。下一步需独立验证阅读器适配，不能用网页成绩替代 PDF 验收。
+
+## Chrome 内置 PDF · 可选中文本实测（2026-12-16）
+
+在同一份自制 `output/pdf/ReaderLab.pdf`（Chrome 159.0.8154.59，`build/chrome-pdf` 独立配置）中用鼠标双击选中正文和右栏文字，UIA 读取结果与高亮一致：
+
+| 目视高亮 | UIA 结果 | 探针 ms | 浮窗与日志 |
+|---|---|---:|---|
+| 正文 `for`（`He took her silence for granted.`） | 选区 `for`，`verified=true`，原句完整，`rect=true` | 34.23 | 浮窗「for／仅原句」：「把她的沉默当作理所当然。」0.46 s；capture issue=0 32 ms，query tpl=word ok |
+| 右栏 `signal`（`No one saw the signal.`） | 选区 `signal`，`verified=true`，原句完整，`rect=true` | 34.12 | 浮窗「signal／仅原句」：「信号：指传递信息或引起注意的标记或手势。」0.50 s；capture issue=0 20 ms |
+
+两次读取焦点与剪贴板序号不变，未触发复制回退。Chrome 内置 PDF 的 UIA 选区在本次正文与右栏单词样本中正确；跨行整句与跨栏整段的 Chrome 样本未测，Edge 内置 PDF 的错位拦截仍保留（见上节）。PDF 阅读器自动取词仍受文档/版本差异影响：若返回错位或无法读取，程序继续按现有规则拦截并打开手动复制粘贴入口。
+
+## Rodel Reader EPUB · 自动取词已适配（2026-12-16）
+
+在 Rodel Reader 2.2611.3.0 打开 `output/pdf/ReaderLab.epub`，鼠标双击 `granted` 后目视有高亮。该阅读器用 WinUI + WebView2，页面窗口在子进程 `msedgewebview2.exe` 的顶层 `Chrome_WidgetWin_1` 中，桌面 UIA 焦点先落在 WinUI 桥接 Pane，旧实现会返回「无法读取选区」。现对与来源窗口进程存在父子关系的 WebView2 浏览器窗口，读取其中真正有键盘焦点的文档并提取 TextPattern 选区；读取前后仍核实来源窗口、焦点和同一选区，未加入剪贴板访问。
+
+| 样本 | UIA 结果 | 探针 ms | 浮窗与日志 |
+|---|---|---:|---|
+| `granted`（`He took her silence for granted.`） | 选区 `granted`，`verified=true`，前后文来自同一文档，`rect=true` | 62.55 | 浮窗「granted／完整语境」：「他把她对他的沉默视为理所当然。 / He took her silence for granted.」0.83 s；capture issue=0 60 ms，query tpl=idiom ok 835 ms |
+
+限制：目前只实测了 EPUB 与 Rodel Reader；WebView2 分支要求焦点元素带 TextPattern 且来源窗口仍在前台。没有 TextPattern 的 WinUI/原生阅读器仍走「无法读取选区」提示和手动复制粘贴入口。Rodel 的选区文字不含相邻标点（UIA 返回 `granted`），定位按实际选中文字核对。
+
+## Chrome 网页回归（2026-12-16）
+
+新独立配置 `build/chrome-ui` 打开 `tests/fixtures/reading.html`，用 DevTools 协议建立真实 DOM 选区，再用 UIA 聚焦文档后调用 `ReaderProbe.exe --fixture`。重点样本均 `issue=0/focus=true/clipboard_unchanged=true/verified=true`：
+
+| 样本 | 选区与位置 | 探针 ms | 结果 |
+|---|---|---:|---|
+| 第一个 duck | duck [12,16) | 27.57 | 原句定位正确 |
+| 第二个 duck | duck [22,26) | 30.27 | 与第一个 duck 不同选区，未串用 |
+| granted | granted [24,31) | 28.60 | 原句定位正确 |
+| for granted | for granted [20,31) | 26.02 | 模式 Phrase |
+| 提案整句 | The proposal … changed. [0,84) | 26.90 | 跨行原句完整 |
+| 空选区 | 无 | 20.48 | 提示「请先选中文字」 |
+| 独立输入框 charge | charge [0,6) | 19.94 | 仅选区，无语境 |
+| 密码框 | 不读取 | 15.04 | 读取前拦截 |
+
+另用测试钩子走完整浮窗：Chrome 第二个 `duck` 显示「名词，鸭子，指代飞过的那只鸟而非动作」，0.57 s，日志 capture issue=0 13 ms、query tpl=repeated ok 574 ms；焦点与剪贴板未变。Chrome 的 UIA 仍是普通网页主路径，WebView2 子进程分支只在普通焦点链路无 TextPattern 时启用。
