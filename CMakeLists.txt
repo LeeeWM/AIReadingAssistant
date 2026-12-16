@@ -22,6 +22,9 @@ add_executable(ReaderProbe src/probe.cpp)
 target_link_libraries(ReaderProbe PRIVATE reading)
 add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
+add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
+               src/app/popup.cpp src/app/log.cpp)
+target_link_libraries(ReadingAssistant PRIVATE inference query reading comctl32 shell32)
 
 include(CTest)
 if(BUILD_TESTING)
