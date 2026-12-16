@@ -1,6 +1,6 @@
 {
   "note": "人工按 cases_phase4.json 的 must/allow/reject 复核每条模型答案；fails 记未通过，flaws 记核心通过但有表述/格式瑕疵。原始报告 output/*.json 仅本机留存，不入库。",
-  "prompt": "2b7e50516bcc",
+  "prompt": "f8e8e678f2a5",
   "runs": [
     {
       "id": "4b-t02-all",
@@ -92,5 +92,5 @@
       }
     }
   ],
-  "promptNote": "提示词于 2026-12-16 修订后仅重跑 4B Q5_K_M · temp 0.2（140 条）；其余配置保留修订前的记录。"
+  "promptNote": "提示词于 2026-12-16 再次修订（单词/整句改为固定中文标签输出）；本轮仅按 4B Q5_K_M · temp 0.2 复核了 granted / trying / duck 三条例句，140 条的整卷重跑未做，其余记录保留修订前的结果。"
 }

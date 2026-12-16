@@ -196,6 +196,29 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
     return out;
 }
 
+ResultLabels resultLabels(Mode mode) {
+    switch (mode) {
+    case Mode::Word: return {{L"词性", L"本句义", L"用法", L"整句"}, L"本句义"};
+    case Mode::Sentence: return {{L"译文", L"主干", L"修饰", L"难点"}, L"译文"};
+    case Mode::Phrase:
+    case Mode::Nuance:
+    case Mode::Concept:
+        break;
+    }
+    return {};
+}
+
+bool templateHasLabels(std::string_view text, Mode mode) {
+    const ResultLabels known = resultLabels(mode);
+    if (known.labels.empty()) return false;
+    for (const auto& label : known.labels) {
+        std::string needle;
+        try { needle = utf8(label + L"："); } catch (...) { return false; }
+        if (needle.empty() || text.find(needle) == std::string_view::npos) return false;
+    }
+    return true;
+}
+
 std::string promptVersion(const PromptSet& set) {
     std::uint64_t h = 1469598103934665603ULL;
     auto add = [&](std::string_view value) {

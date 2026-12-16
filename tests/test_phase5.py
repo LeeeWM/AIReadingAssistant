@@ -27,6 +27,46 @@ class Phase5Tests(unittest.TestCase):
         # Single-row footer: the saved state, the "…" menu and the primary button.
         for needle in ["已收藏 ✓", "查看原句", "手动查询", "打开生词本", "CmdMore", "accentFill"]:
             self.assertIn(needle, popup)
+        # Answer rows: the label column and the focus row (本句义 / 译文).
+        for needle in ["parseRows", "resultLabels", "RowFocus", "fontFocus_", "labelIndent_"]:
+            self.assertIn(needle, popup)
+
+    def test_answer_templates_use_fixed_chinese_labels(self):
+        common = (ROOT / "prompts/common.txt").read_text(encoding="utf8")
+        word = (ROOT / "prompts/word.txt").read_text(encoding="utf8")
+        sentence = (ROOT / "prompts/sentence.txt").read_text(encoding="utf8")
+        repeated = (ROOT / "prompts/repeated.txt").read_text(encoding="utf8")
+        for name, text in [("word", word), ("repeated", repeated)]:
+            for label in ["词性：", "本句义：", "用法：", "整句："]:
+                self.assertIn(label, text, name)
+        for label in ["译文：", "主干：", "修饰：", "难点："]:
+            self.assertIn(label, sentence)
+        # Phonetics come from the offline dictionary only, never from the model, and the
+        # English sentence is not echoed back.
+        self.assertIn("音标", common)
+        for name, text in [("word", word), ("sentence", sentence), ("repeated", repeated)]:
+            self.assertIn("不要输出音标", text, name)
+            self.assertIn("英文原文", text, name)
+        self.assertIn("take ... for granted", word)
+        # Object + object complement is pinned down, so a small model cannot read
+        # "rather trying" as a modifier of "attitude".
+        self.assertIn("主语 + 谓语 + 宾语", sentence)
+        self.assertIn("宾语补足语", sentence)
+        self.assertIn("不要列在这里", sentence)
+        self.assertIn("绝不要放进「修饰」", sentence)
+        # Two occurrences of one word are told apart by the words around 【】.
+        self.assertIn("a / an / the", repeated)
+        # The other modes keep their own wording and stay out of the label layout.
+        for name in ["phrase", "nuance", "concept", "idiom", "dialogue", "ambiguous"]:
+            text = (ROOT / f"prompts/{name}.txt").read_text(encoding="utf8")
+            for label in ["词性：", "本句义：", "译文：", "主干："]:
+                self.assertNotIn(label, text, name)
+        prompts = (ROOT / "src/query/prompt.cpp").read_text(encoding="utf8")
+        for needle in ["ResultLabels resultLabels(Mode mode)",
+                       "bool templateHasLabels(std::string_view text, Mode mode)"]:
+            self.assertIn(needle, prompts)
+        # Changing any template changes the identity used by the result cache key.
+        self.assertIn("h ^= 0xff; h *= 1099511628211ULL;", prompts)
 
     def test_learning_window_and_storage_integration(self):
         # The vocabulary/history UI now lives in the hub window (home_window.cpp).

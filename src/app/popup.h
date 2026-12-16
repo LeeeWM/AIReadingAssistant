@@ -37,12 +37,20 @@ public:
     // Layout probe: needs no window and never touches the screen. Only active when the
     // READING_ASSISTANT_TEST_HOOK hook is enabled.
     struct ProbeHit { int cmd{}; RECT rect{}; std::wstring label; bool enabled{true}; };
+    // One drawn answer row: style 0 = plain paragraph, 1 = grey label row, 2 = focus row.
+    struct ProbeRow {
+        int style{}; std::wstring label, text;
+        int top{}, bottom{}, labelRight{}, textLeft{};
+    };
     struct ProbeLayout {
         int width{}, height{};
         RECT footer{}, divider{};
         std::vector<ProbeHit> hits;
+        std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
     };
     void testInject(int scenario);         // representative Result state, 1..9
+    void testSetAnswer(const std::wstring& body);   // replaces the streamed answer
+    void testSetMode(Mode mode);
     void testOpenMenu(bool open);
     ProbeLayout testLayout();
 
@@ -57,7 +65,17 @@ private:
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; };
     // A block of text inside the body viewport, positioned in content coordinates.
     enum BlockKind { BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4 };
-    struct Block { RECT r; int kind; };
+    struct Block {
+        RECT r{}; int kind{};
+        // BlockBody only: one "标签：内容" row of the word / sentence answer.
+        int style{0};            // RowPlain / RowMuted / RowFocus
+        std::wstring text;       // the value column (or the whole paragraph when plain)
+        std::wstring label;      // "本句义：" and friends, empty when there is none
+        RECT textR{}, labelR{};  // the two columns of the row
+    };
+    // Answer rows of the formatted (word / sentence) layout, one per line of body_.
+    enum RowStyle { RowPlain = 0, RowMuted = 1, RowFocus = 2 };
+    struct Row { int style{RowPlain}; std::wstring label, text; };
     struct Layout {
         int width{}, height{};
         RECT titleRow{}, title{}, tag{}, close{};
@@ -119,6 +137,9 @@ private:
     std::wstring statusText() const;
     std::wstring contextPreview() const;
     bool hasContextExtra() const;
+    // Splits body_ into the fixed "标签：内容" rows of the word / sentence templates; any
+    // answer without a recognised label stays one verbatim paragraph.
+    void parseRows();
     std::wstring levelText() const;
     std::wstring metaText() const;
     std::vector<Slot> footerSlots() const;
@@ -147,7 +168,7 @@ private:
     std::wstring dictLine_{};
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
-    HFONT fontHeading_{}, fontBody_{}, fontSmall_{}, fontChip_{};
+    HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{};
     UINT dpi_{96};
     static Theme readTheme();
     Theme theme_{};
@@ -170,6 +191,8 @@ private:
     RECT anchor_{};
     bool hasAnchor_{};
     int bodyContentH_{}, bodyVisibleH_{};
+    std::vector<Row> rows_;         // body_ split into labelled rows (see parseRows)
+    int labelIndent_{0};            // width of the label column, one value for all rows
     RECT titleRow_{};
     std::vector<Hit> hits_;
     bool trackingMouse_{};

@@ -122,6 +122,50 @@ int main() {
         CHECK(systemPrompt(set, "nope").empty());
         PromptSet missing;
         CHECK(!loadPrompts(L"prompts-missing", &missing, &error) && error == "missing prompt template");
+
+        // The word and sentence answers are fixed Chinese label lines and the popup renderer
+        // looks for exactly those labels, so template text and code must not drift apart.
+        CHECK(templateHasLabels(set.word, Mode::Word));
+        CHECK(templateHasLabels(set.repeated, Mode::Word));
+        CHECK(templateHasLabels(set.sentence, Mode::Sentence));
+        CHECK(!templateHasLabels(set.phrase, Mode::Phrase));
+        CHECK(resultLabels(Mode::Word).focus == L"本句义");
+        CHECK(resultLabels(Mode::Sentence).focus == L"译文");
+        CHECK(resultLabels(Mode::Phrase).labels.empty() && resultLabels(Mode::Phrase).focus.empty());
+        CHECK(resultLabels(Mode::Nuance).labels.empty() && resultLabels(Mode::Concept).labels.empty());
+
+        // Phonetics come from the offline dictionary only: no template ever asks the model for
+        // IPA, and none of the reading answers may echo the English sentence back.
+        for (const std::string* part : {&set.common, &set.word, &set.repeated, &set.sentence})
+            CHECK(part->find("音标") != std::string::npos);
+        for (const std::string* part : {&set.word, &set.repeated, &set.sentence}) {
+            CHECK(part->find("不要输出音标") != std::string::npos);
+            CHECK(part->find("英文原文") != std::string::npos);
+        }
+        CHECK(set.word.find("take ... for granted") != std::string::npos);
+        // The object + object-complement structure is spelled out, so a small model cannot
+        // read "rather trying" as a modifier of "attitude".
+        CHECK(set.sentence.find("主语 + 谓语 + 宾语") != std::string::npos);
+        CHECK(set.sentence.find("宾语补足语") != std::string::npos);
+        CHECK(set.sentence.find("不要列在这里") != std::string::npos);
+        CHECK(set.sentence.find("绝不要放进「修饰」") != std::string::npos);
+        // Two occurrences of one word are told apart by the words around 【】.
+        CHECK(set.repeated.find("a / an / the") != std::string::npos);
+
+        // Rewriting a template changes the identity that keys the result cache, so answers
+        // produced by an older template can never be served again.
+        const std::string before = promptVersion(set);
+        CHECK(before.size() == 12);
+        CHECK(promptVersion(set) == before);
+        PromptSet edited = set;
+        edited.word += "（新增一行）";
+        CHECK(promptVersion(edited) != before);
+        edited = set;
+        edited.sentence += "（新增一行）";
+        CHECK(promptVersion(edited) != before);
+        edited = set;
+        edited.common += "（新增一行）";
+        CHECK(promptVersion(edited) != before);
     }
 
     // --- SSE splitting ---

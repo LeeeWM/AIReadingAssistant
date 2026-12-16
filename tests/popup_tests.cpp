@@ -176,6 +176,146 @@ int main() {
     CHECK(same(context.footer, base.footer));
     CHECK(context.divider.top == base.divider.top);
 
+    // ---- word answer: 标签：内容 rows, 本句义 in body colour one size up ----
+    {
+        popup.testInject(1);                       // word mode snapshot
+        popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的，难相处的\n"
+                            L"用法：take ... for granted（把……当作理所当然）\n整句：他觉得她的沉默理所当然。");
+        auto word = popup.testLayout();
+        CHECK(word.rows.size() == 4);
+        const std::wstring labels[4] = {L"词性：", L"本句义：", L"用法：", L"整句："};
+        const std::wstring values[4] = {L"adj.", L"令人心烦的，难相处的",
+                                        L"take ... for granted（把……当作理所当然）",
+                                        L"他觉得她的沉默理所当然。"};
+        for (size_t i = 0; i < word.rows.size() && i < 4; ++i) {
+            CHECK(word.rows[i].label == labels[i]);
+            CHECK(word.rows[i].text == values[i]);
+            CHECK(word.rows[i].style == (i == 1 ? 2 : 1));   // 2 = focus row, 1 = grey row
+        }
+        // 6px between rows, one shared value column right of the label column.
+        for (size_t i = 1; i < word.rows.size(); ++i)
+            CHECK(word.rows[i].top - word.rows[i - 1].bottom == 6);
+        for (const auto& row : word.rows) {
+            CHECK(row.textLeft == word.rows[0].textLeft);
+            CHECK(row.textLeft > 0);
+            CHECK(row.labelRight <= row.textLeft);
+            CHECK(row.labelRight > 0);
+        }
+        // No state change moves the footer while the answer grows.
+        CHECK(word.height == base.height && same(word.footer, base.footer));
+
+        // Same text in the focus row and in a grey row: the focus row is one size up.
+        popup.testSetAnswer(L"本句义：同样的文字\n整句：同样的文字");
+        auto sized = popup.testLayout();
+        CHECK(sized.rows.size() == 2);
+        CHECK(sized.rows[0].text == sized.rows[1].text);
+        CHECK(sized.rows[0].style == 2 && sized.rows[1].style == 1);
+        CHECK(sized.rows[0].bottom - sized.rows[0].top > sized.rows[1].bottom - sized.rows[1].top);
+    }
+
+    // ---- sentence answer: 译文 is the focus row, 修饰 lists one bullet per line ----
+    {
+        popup.testInject(2);                       // sentence mode snapshot
+        popup.testSetAnswer(L"译文：她觉得他的态度相当令人烦恼。\n"
+                            L"主干：She found his attitude trying\n"
+                            L"修饰：\n- rather 修饰 trying\n"
+                            L"难点：trying 是宾语补足语，不是修饰语");
+        auto sentence = popup.testLayout();
+        CHECK(sentence.rows.size() == 5);
+        CHECK(sentence.rows[0].label == L"译文：" && sentence.rows[0].style == 2);
+        CHECK(sentence.rows[1].label == L"主干：" && sentence.rows[1].style == 1);
+        CHECK(sentence.rows[2].label == L"修饰：" && sentence.rows[2].text.empty());
+        CHECK(sentence.rows[3].label.empty() && sentence.rows[3].style == 1);
+        CHECK(sentence.rows[3].text == L"- rather 修饰 trying");
+        CHECK(sentence.rows[4].label == L"难点：" && sentence.rows[4].style == 1);
+        // The bullet under 修饰 keeps the value column and stays grey.
+        CHECK(sentence.rows[3].textLeft == sentence.rows[0].textLeft);
+        CHECK(sentence.height == base.height && same(sentence.footer, base.footer));
+    }
+
+    // ---- the answers of the three review sentences (Qwen3.5-4B, verbatim) ----
+    {
+        popup.testInject(1);                       // word mode
+        popup.testSetAnswer(L"词性：adj.\n本句义：被当作理所当然的\n"
+                            L"用法：take ... for granted：把……当作理所当然\n"
+                            L"整句：他把她的沉默当作理所当然。\n");
+        auto granted = popup.testLayout();
+        CHECK(granted.rows.size() == 4);           // trailing newline adds no row
+        CHECK(granted.rows[1].label == L"本句义：" && granted.rows[1].style == 2);
+        CHECK(granted.rows[1].text == L"被当作理所当然的");
+        CHECK(granted.rows[2].text == L"take ... for granted：把……当作理所当然");
+        CHECK(granted.rows[3].text == L"他把她的沉默当作理所当然。");
+
+        popup.testInject(2);                       // sentence mode
+        popup.testSetAnswer(L"译文：她觉得他的态度相当令人烦恼。\n"
+                            L"主干：She found his attitude trying\n修饰：\n"
+                            L"难点：trying 是宾语补足语，而非形容词作定语修饰 attitude。\n");
+        auto whole = popup.testLayout();
+        CHECK(whole.rows.size() == 4);
+        CHECK(whole.rows[0].style == 2 && whole.rows[0].text == L"她觉得他的态度相当令人烦恼。");
+        CHECK(whole.rows[1].text == L"She found his attitude trying");
+        CHECK(whole.rows[2].label == L"修饰：" && whole.rows[2].text.empty());   // value omitted
+        CHECK(whole.rows[3].label == L"难点：" && whole.rows[3].style == 1);
+
+        popup.testInject(1);                       // repeated word, noun sense
+        popup.testSetAnswer(L"词性：n.\n本句义：鸭子\n用法：无\n整句：我看见她低头，这时一只鸭子飞了过去。\n");
+        auto duck = popup.testLayout();
+        CHECK(duck.rows.size() == 4 && duck.rows[1].text == L"鸭子" && duck.rows[2].text == L"无");
+    }
+
+    // ---- an answer without the fixed labels is shown whole, nothing dropped ----
+    {
+        popup.testInject(1);
+        const std::wstring prose =
+            L"这里的 trying 不是“尝试”，而是形容人的态度让人受不了。\n比 annoying 更书面、更含蓄。";
+        popup.testSetAnswer(prose);
+        auto plain = popup.testLayout();
+        CHECK(plain.rows.size() == 1);
+        CHECK(plain.rows[0].style == 0);
+        CHECK(plain.rows[0].text == prose);       // verbatim, both lines kept
+        CHECK(plain.rows[0].label.empty() && plain.rows[0].textLeft == 0);
+        // A label the mode does not use is not a label either.
+        popup.testSetAnswer(L"译文：她慢慢地转动了门把手。\n主干：She turned the handle");
+        auto mismatched = popup.testLayout();
+        CHECK(mismatched.rows.size() == 1 && mismatched.rows[0].style == 0);
+        CHECK(mismatched.rows[0].text.find(L"主干：") != std::wstring::npos);
+    }
+
+    // ---- other modes keep the plain paragraph even when the text looks labelled ----
+    {
+        popup.testInject(1);
+        popup.testSetMode(Mode::Phrase);
+        popup.testSetAnswer(L"译文：想当然地认为\n主干：He took her silence for granted");
+        auto phrase = popup.testLayout();
+        CHECK(phrase.rows.size() == 1 && phrase.rows[0].style == 0);
+        CHECK(phrase.rows[0].text == L"译文：想当然地认为\n主干：He took her silence for granted");
+        popup.testSetMode(Mode::Word);
+    }
+
+    // ---- a half-streamed answer renders row by row instead of jumping ----
+    {
+        popup.testInject(1);
+        popup.testSetAnswer(L"词性");
+        auto first = popup.testLayout();
+        CHECK(first.rows.size() == 1 && first.rows[0].style == 0 && first.rows[0].text == L"词性");
+        popup.testSetAnswer(L"词性：v.");
+        auto label = popup.testLayout();
+        CHECK(label.rows.size() == 1 && label.rows[0].label == L"词性：" && label.rows[0].text == L"v.");
+        popup.testSetAnswer(L"词性：v.\n本句");
+        auto partial = popup.testLayout();
+        CHECK(partial.rows.size() == 2);
+        CHECK(partial.rows[1].label.empty() && partial.rows[1].text == L"本句");
+        popup.testSetAnswer(L"词性：v.\n本句义：低下头");
+        auto ready = popup.testLayout();
+        CHECK(ready.rows.size() == 2 && ready.rows[1].label == L"本句义：" && ready.rows[1].style == 2);
+        // Every row keeps the same value column while the text streams in.
+        CHECK(ready.rows[0].textLeft == label.rows[0].textLeft);
+        CHECK(ready.height == base.height && same(ready.footer, base.footer));
+        // An empty answer has no rows at all and does not crash.
+        popup.testSetAnswer(L"");
+        CHECK(popup.testLayout().rows.empty());
+    }
+
     // The probe is inert until the test hook is enabled.
     Popup quiet(GetModuleHandleW(nullptr), nullptr);
     quiet.testInject(1);

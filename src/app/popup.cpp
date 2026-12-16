@@ -1,6 +1,7 @@
 #include "app/popup.h"
 #include "app/config.h"
 #include "core/selection.h"
+#include "query/prompt.h"
 #include <commctrl.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -56,6 +57,15 @@ std::string joinList(const std::vector<std::string>& items, const char* separato
         out += item;
     }
     return out;
+}
+std::wstring trimBlanks(const std::wstring& text) {
+    auto blank = [](wchar_t c) {
+        return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == 0x3000;
+    };
+    size_t a = 0, b = text.size();
+    while (a < b && blank(text[a])) ++a;
+    while (b > a && blank(text[b - 1])) --b;
+    return text.substr(a, b - a);
 }
 // DrawText drops the character after a lone LF, so model output ("line1\nline2") is turned into
 // a real CRLF pair before it is measured or drawn.
@@ -138,11 +148,12 @@ void Popup::createFonts() {
     destroyFonts();
     fontHeading_ = makeFont(16, 600);
     fontBody_ = makeFont(15, 400);
+    fontFocus_ = makeFont(17, 400);   // 本句义 / 译文: body colour, one size up
     fontSmall_ = makeFont(12, 400);
     fontChip_ = makeFont(14, 400);
 }
 void Popup::destroyFonts() {
-    for (HFONT* f : {&fontHeading_, &fontBody_, &fontSmall_, &fontChip_}) {
+    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_}) {
         if (*f) { DeleteObject(*f); *f = nullptr; }
     }
 }
@@ -228,6 +239,50 @@ std::wstring Popup::contextPreview() const {
     if (s.span.end > s.context.size() || s.span.start > s.span.end) return s.context;
     return s.context.substr(0, s.span.start) + L"【" +
            s.context.substr(s.span.start, s.span.end - s.span.start) + L"】" + s.context.substr(s.span.end);
+}
+
+// Splits body_ into the fixed "标签：内容" rows the word / sentence templates ask for. A line
+// that starts with one of the mode's labels becomes a labelled row (本句义 / 译文 in body
+// colour, one size up); any other line is kept as it is, in grey, so nothing is dropped. An
+// answer with no recognised label at all stays one verbatim paragraph.
+void Popup::parseRows() {
+    rows_.clear();
+    if (body_.empty()) return;
+    const ResultLabels known = resultLabels(snapshot_.mode);
+    if (known.labels.empty()) {
+        rows_.push_back({RowPlain, {}, body_});
+        return;
+    }
+    std::vector<Row> parsed;
+    bool labelled = false;
+    for (size_t pos = 0; pos <= body_.size();) {
+        const size_t eol = body_.find(L'\n', pos);
+        std::wstring line = body_.substr(pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos);
+        pos = eol == std::wstring::npos ? body_.size() + 1 : eol + 1;
+        const std::wstring trimmed = trimBlanks(line);
+        if (trimmed.empty()) continue;              // blank lines separate, they are not content
+        Row row{RowMuted, {}, trimmed};
+        // The label ends at the first colon and is only a couple of characters long.
+        for (size_t sep = 1; sep <= 4 && sep < trimmed.size(); ++sep) {
+            if (trimmed[sep] != L'：' && trimmed[sep] != L':') continue;
+            const std::wstring head = trimmed.substr(0, sep);
+            for (const auto& label : known.labels) {
+                if (label != head) continue;
+                row.label = head + L"：";
+                row.text = trimBlanks(trimmed.substr(sep + 1));
+                row.style = head == known.focus ? RowFocus : RowMuted;
+                labelled = true;
+                break;
+            }
+            break;
+        }
+        parsed.push_back(std::move(row));
+    }
+    if (!labelled || parsed.empty()) {
+        rows_.push_back({RowPlain, {}, body_});
+        return;
+    }
+    rows_ = std::move(parsed);
 }
 
 // Phase message shown in the body viewport (empty when the streamed answer speaks for itself).
@@ -379,10 +434,38 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         cy += h + sc(8);
     }
     const std::wstring status = statusText();
+    parseRows();
     if (!body_.empty()) {
-        const int h = textHeight(dc, fontBody_, body_, content, true);
-        L.blocks.push_back({{0, cy, content, cy + h}, BlockBody});
-        cy += h;
+        // One row per "标签：内容" line, 6px apart. The label column is as wide as the widest
+        // label of the mode, so every value starts at the same x and streaming never shifts it.
+        labelIndent_ = 0;
+        if (!rows_.empty() && rows_.front().style != RowPlain) {
+            for (const auto& label : resultLabels(snapshot_.mode).labels)
+                labelIndent_ = std::max(labelIndent_, textWidth(dc, fontBody_, label + L"："));
+            labelIndent_ = std::min(labelIndent_ + sc(2), content / 2);
+        }
+        for (size_t i = 0; i < rows_.size(); ++i) {
+            const Row& row = rows_[i];
+            const bool plain = row.style == RowPlain;
+            const bool focus = row.style == RowFocus;
+            const HFONT font = focus ? fontFocus_ : fontBody_;
+            const int indent = plain ? 0 : labelIndent_;
+            const int h = std::max(textHeight(dc, font, row.text, content - indent, true),
+                                   plain ? 0 : lineHeight(dc, fontBody_));
+            Block block{{0, cy, content, cy + h}, BlockBody};
+            block.style = row.style;
+            block.text = row.text;
+            block.textR = {indent, cy, content, cy + h};
+            if (!row.label.empty()) {
+                block.label = row.label;
+                // Centre the smaller label against the first line of its value.
+                const int labelH = lineHeight(dc, fontBody_);
+                const int top = cy + std::max(0, (lineHeight(dc, font) - labelH) / 2);
+                block.labelR = {0, top, indent, top + labelH};
+            }
+            L.blocks.push_back(std::move(block));
+            cy += h + (i + 1 < rows_.size() ? sc(6) : 0);
+        }
         if (!status.empty()) {
             cy += sc(6);
             const int sh = textHeight(dc, fontSmall_, status, content, true);
@@ -769,7 +852,22 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
                 drawText(dc, fontSmall_, dictLine_, r, theme_.muted, DT_WORDBREAK);
                 break;
             case BlockBody:
-                drawText(dc, fontBody_, body_, r, theme_.ink, DT_WORDBREAK);
+                if (block.style == RowPlain) {   // no recognised label: the answer as written
+                    drawText(dc, fontBody_, block.text, r, theme_.ink, DT_WORDBREAK);
+                    break;
+                }
+                if (!block.label.empty())
+                    drawText(dc, fontBody_, block.label,
+                             RECT{block.labelR.left + L.body.left, block.labelR.top + offsetY,
+                                  block.labelR.right + L.body.left, block.labelR.bottom + offsetY},
+                             theme_.muted, DT_SINGLELINE);
+                {
+                    const bool focus = block.style == RowFocus;
+                    drawText(dc, focus ? fontFocus_ : fontBody_, block.text,
+                             RECT{block.textR.left + L.body.left, block.textR.top + offsetY,
+                                  block.textR.right + L.body.left, block.textR.bottom + offsetY},
+                             focus ? theme_.ink : theme_.muted, DT_WORDBREAK);
+                }
                 break;
             case BlockTail: {
                 COLORREF color = theme_.muted;
@@ -1218,21 +1316,23 @@ void Popup::testInject(int scenario) {
     switch (scenario) {
     case 1:   // word, done
         pick = manual(L"trying", tryingContext);
-        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
-                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        body_ = L"词性：adj.\n本句义：令人心烦的，难相处的\n"
+                L"用法：find sth trying（觉得某事令人心烦）\n"
+                L"整句：她发现他的态度相当令人心烦。";
         totalMs_ = 710;
         break;
     case 2:   // sentence, done
         pick = manual(L"She turned the handle slowly.", L"She turned the handle slowly.");
-        body_ = L"完整译文：她慢慢地转动了门把手。\n"
-                L"主干：She turned the handle（她转动把手）。\n"
-                L"修饰：slowly 作状语，写出动作的节奏，暗示迟疑与试探。";
+        body_ = L"译文：她慢慢地转动了门把手。\n"
+                L"主干：She turned the handle\n"
+                L"修饰：- slowly 修饰 turned，写出动作的节奏，暗示迟疑与试探\n"
+                L"难点：turned 在这里是及物动词，the handle 是它的宾语";
         totalMs_ = 1180;
         break;
     case 3:   // generating
         pick = manual(L"posthumous", posthumousContext);
         phase_ = Phase::Querying;
-        body_ = L"死后产生的，指马克思的思想在作者去世之后";
+        body_ = L"词性：adj.\n本句义：死后产生的，指马克思的思想在作者去世之后";
         break;
     case 4:   // error
         pick = manual(L"bank", L"She sat on the bank and watched the current.");
@@ -1241,8 +1341,9 @@ void Popup::testInject(int scenario) {
         break;
     case 5:   // saved
         pick = manual(L"trying", tryingContext);
-        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
-                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        body_ = L"词性：adj.\n本句义：令人心烦的，难相处的\n"
+                L"用法：find sth trying（觉得某事令人心烦）\n"
+                L"整句：她发现他的态度相当令人心烦。";
         totalMs_ = 710;
         saved_ = true;
         break;
@@ -1253,14 +1354,16 @@ void Popup::testInject(int scenario) {
     case 7:   // truncated, long answer
         pick = manual(L"She turned the handle slowly.", L"She turned the handle slowly.");
         phase_ = Phase::Truncated;
-        body_ = L"完整译文：她慢慢地转动了门把手。\n主干：She turned the handle（她转动把手）。\n"
-                L"修饰：slowly 作状语，写出动作的节奏，暗示迟疑与试探。";
+        body_ = L"译文：她慢慢地转动了门把手。\n"
+                L"主干：She turned the handle\n"
+                L"修饰：- slowly 修饰 turned，写出动作的节奏，暗示迟疑与试探";
         totalMs_ = 4200;
         break;
     case 8:   // context preview open + cache hit
         pick = manual(L"trying", tryingContext);
-        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
-                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        body_ = L"词性：adj.\n本句义：令人心烦的，难相处的\n"
+                L"用法：find sth trying（觉得某事令人心烦）\n"
+                L"整句：她发现他的态度相当令人心烦。";
         totalMs_ = 0;
         contextOpen_ = true;
         cacheHit_ = true;
@@ -1296,6 +1399,19 @@ void Popup::testOpenMenu(bool open) {
     menuOpen_ = open;
 }
 
+void Popup::testSetAnswer(const std::wstring& body) {
+    if (!testHook_) return;
+    body_ = body;
+    phase_ = Phase::Done;
+    if (hwnd_) refresh();
+}
+
+void Popup::testSetMode(Mode mode) {
+    if (!testHook_) return;
+    snapshot_.mode = mode;
+    if (hwnd_) refresh();
+}
+
 Popup::ProbeLayout Popup::testLayout() {
     ProbeLayout out;
     if (!testHook_) return out;
@@ -1310,6 +1426,10 @@ Popup::ProbeLayout Popup::testLayout() {
     out.divider = L.footerDivider;
     for (const auto& hit : L.hits)
         out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled});
+    for (const auto& block : L.blocks)
+        if (block.kind == BlockBody)
+            out.rows.push_back({block.style, block.label, block.text, block.r.top, block.r.bottom,
+                                block.labelR.right, block.textR.left});
     return out;
 }
 

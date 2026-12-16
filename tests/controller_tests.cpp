@@ -359,6 +359,47 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(waitLog(log, mark2, "query cache=hit"));
     }
 
+    {
+        // A rewritten template must invalidate the persisted cache: the stored answer was
+        // produced for different instructions, so the same selection asks the model again,
+        // and only the answer of the new template becomes a cache hit.
+        {
+            Config cacheConfig = config;
+            Controller controller(cacheConfig, prompts, nullptr);
+            CHECK(controller.store() && controller.store()->ready());
+            CHECK(controller.store()->setCacheEnabled(true));
+            const size_t mark = fileSize(log);
+            controller.beginSnapshot(snapshot);
+            CHECK(waitLog(log, mark, "query tpl="));
+            CHECK(waitLog(log, mark, "status=ok"));
+            CHECK(waitLog(log, mark, "query cache=put"));
+            CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+            controller.requestUnload();
+            CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                      controller.runtimeProcessId() == 0; }, 4000));
+        }
+        PromptSet revised = prompts;
+        revised.word = "word-with-fixed-labels";
+        {
+            Config cacheConfig = config;
+            Controller controller(cacheConfig, revised, nullptr);
+            CHECK(controller.store() && controller.store()->ready());
+            CHECK(controller.store()->setCacheEnabled(true));
+            const size_t mark = fileSize(log);
+            controller.beginSnapshot(snapshot);
+            CHECK(waitLog(log, mark, "query tpl="));
+            CHECK(waitLog(log, mark, "status=ok"));
+            CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+            CHECK(readFromOffset(log, mark).find("runtime ready") != std::string::npos);
+            controller.requestUnload();
+            CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                      controller.runtimeProcessId() == 0; }, 4000));
+            const size_t second = fileSize(log);
+            controller.beginSnapshot(snapshot);
+            CHECK(waitLog(log, second, "query cache=hit"));
+        }
+    }
+
     clearFakeEnv();
     if (oldLocalLen) {
         const std::wstring old(oldLocal, oldLocalLen);
