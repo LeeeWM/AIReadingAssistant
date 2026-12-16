@@ -25,7 +25,7 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 ## 构建与测试
 
 ```powershell
-.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / settings / runtime / controller / project）
+.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / settings / runtime / controller / project / learning）
 python -m unittest discover -s tests -v # 仅仓库测试
 ```
 

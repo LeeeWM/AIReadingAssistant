@@ -66,6 +66,14 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("未测试", matrix)
         self.assertIn("部分验证", matrix)
 
+    def test_round1_review_recorded_and_readme_test_list_current(self):
+        progress = (ROOT / "docs/progress.md").read_text(encoding="utf-8")
+        self.assertIn("Round 1 交付复核（Foxtrot）", progress)
+        self.assertIn("缓存未接入查询链路", progress)
+        self.assertIn("三种生命周期模式", progress)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("controller / learning", readme)
+
     def test_private_and_generated_files_ignored(self):
         if not (ROOT / ".git").exists():
             self.skipTest("Source archive without Git metadata")
