@@ -75,4 +75,9 @@ if(BUILD_TESTING)
   target_link_libraries(home_tests PRIVATE learning inference query reading comctl32 gdi32 dxgi psapi)
   add_test(NAME home COMMAND home_tests)
   set_tests_properties(home PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
+  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/controller.cpp
+                 src/app/config.cpp src/app/log.cpp)
+  target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32)
+  add_test(NAME popup COMMAND popup_tests)
 endif()

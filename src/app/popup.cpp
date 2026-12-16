@@ -13,12 +13,31 @@ namespace {
 constexpr wchar_t kClass[] = L"ReadingAssistantPopup";
 constexpr UINT_PTR kToastTimer = 1;
 constexpr UINT_PTR kNoticeTimer = 2;
+constexpr UINT_PTR kHintTimer = 3;
 constexpr UINT kEditTargetId = 101;
 constexpr UINT kEditContextId = 102;
+constexpr UINT kHintDelayMs = 300;
 constexpr wchar_t kManualHintDefault[] =
     L"粘贴原句后点击「查询」。在「原句」里用鼠标选中目标词，可指明同句重复词的位置。";
+constexpr wchar_t kSavedLabel[] = L"已收藏 ✓";
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+// Mode chips: the two reading modes are "细读" / "概念" and carry a one-line explanation.
+const wchar_t* modeChipLabel(int index) {
+    switch (index) {
+    case 0: return L"单词";
+    case 1: return L"短语";
+    case 2: return L"句子";
+    case 3: return L"细读";
+    case 4: return L"概念";
+    }
+    return L"";
+}
+std::wstring_view modeChipHint(int cmd) {
+    if (cmd == 4) return L"分析语气、反讽和言外之意";
+    if (cmd == 5) return L"解释术语在本文中的含义";
+    return {};
+}
 std::string modeKey(Mode mode) {
     switch (mode) {
     case Mode::Word: return "word";
@@ -38,17 +57,45 @@ std::string joinList(const std::vector<std::string>& items, const char* separato
     }
     return out;
 }
+// DrawText drops the character after a lone LF, so model output ("line1\nline2") is turned into
+// a real CRLF pair before it is measured or drawn.
+std::wstring withCrlf(const std::wstring& text) {
+    if (text.find(L'\n') == std::wstring::npos) return text;
+    std::wstring out;
+    out.reserve(text.size() + 8);
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r')) out += L'\r';
+        out += text[i];
+    }
+    return out;
+}
 } // namespace
 
 Popup::Theme Popup::readTheme() {
     DWORD light = 1, size = sizeof light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
-    if (light) return {RGB(0xFA, 0xF9, 0xF4), RGB(0x1F, 0x2A, 0x26), RGB(0x63, 0x72, 0x6D),
-                       RGB(0x0B, 0x6B, 0x54), RGB(0xCB, 0xD6, 0xD0), RGB(0xE7, 0xEE, 0xE9),
-                       RGB(0xB3, 0x26, 0x1E), RGB(0x8A, 0x5A, 0x00)};
-    return {RGB(0x1B, 0x24, 0x22), RGB(0xE8, 0xED, 0xE8), RGB(0x9F, 0xB1, 0xAC), RGB(0x7F, 0xD9, 0xBD),
-            RGB(0x3A, 0x4B, 0x46), RGB(0x26, 0x33, 0x2F), RGB(0xF2, 0xB8, 0xB5), RGB(0xE8, 0xC0, 0x6A)};
+    Theme t{};
+    if (light) {
+        t.bg = RGB(0xFA, 0xF9, 0xF4); t.ink = RGB(0x1F, 0x2A, 0x26);
+        t.muted = RGB(0x63, 0x72, 0x6D); t.subtle = RGB(0x92, 0xA0, 0x9A);
+        t.accent = RGB(0x0B, 0x6B, 0x54); t.line = RGB(0xCB, 0xD6, 0xD0);
+        t.hover = RGB(0xE7, 0xEE, 0xE9); t.pressed = RGB(0xD4, 0xE1, 0xDA);
+        t.error = RGB(0xB3, 0x26, 0x1E); t.warn = RGB(0x8A, 0x5A, 0x00);
+        t.accentFill = RGB(0x0B, 0x6B, 0x54); t.accentHover = RGB(0x0D, 0x7D, 0x62);
+        t.accentPressed = RGB(0x08, 0x55, 0x3F); t.onAccent = RGB(0xFF, 0xFF, 0xFF);
+        t.menuBg = RGB(0xFF, 0xFF, 0xFF);
+    } else {
+        t.bg = RGB(0x1B, 0x24, 0x22); t.ink = RGB(0xE8, 0xED, 0xE8);
+        t.muted = RGB(0x9F, 0xB1, 0xAC); t.subtle = RGB(0x6C, 0x7C, 0x77);
+        t.accent = RGB(0x7F, 0xD9, 0xBD); t.line = RGB(0x3A, 0x4B, 0x46);
+        t.hover = RGB(0x26, 0x33, 0x2F); t.pressed = RGB(0x31, 0x42, 0x3C);
+        t.error = RGB(0xF2, 0xB8, 0xB5); t.warn = RGB(0xE8, 0xC0, 0x6A);
+        t.accentFill = RGB(0x7F, 0xD9, 0xBD); t.accentHover = RGB(0x93, 0xE3, 0xCA);
+        t.accentPressed = RGB(0x69, 0xC3, 0xA6); t.onAccent = RGB(0x0F, 0x16, 0x14);
+        t.menuBg = RGB(0x21, 0x2D, 0x2A);
+    }
+    return t;
 }
 
 Popup::Popup(HINSTANCE instance, Controller* controller)
@@ -137,17 +184,20 @@ bool Popup::owns(HWND window) const {
 
 int Popup::textHeight(HDC dc, HFONT font, const std::wstring& text, int width, bool wrap) const {
     if (text.empty()) return 0;
+    const std::wstring fixed = withCrlf(text);
     const HGDIOBJ old = SelectObject(dc, font);
     RECT r{0, 0, width, 0};
-    DrawTextW(dc, text.c_str(), int(text.size()), &r, DT_CALCRECT | DT_NOPREFIX | (wrap ? DT_WORDBREAK : DT_SINGLELINE));
+    DrawTextW(dc, fixed.c_str(), int(fixed.size()), &r,
+              DT_CALCRECT | DT_NOPREFIX | (wrap ? DT_WORDBREAK : DT_SINGLELINE));
     SelectObject(dc, old);
     return r.bottom;
 }
 int Popup::textWidth(HDC dc, HFONT font, const std::wstring& text) const {
     if (text.empty()) return 0;
+    const std::wstring fixed = withCrlf(text);
     const HGDIOBJ old = SelectObject(dc, font);
     RECT r{0, 0, 0, 0};
-    DrawTextW(dc, text.c_str(), int(text.size()), &r, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
+    DrawTextW(dc, fixed.c_str(), int(fixed.size()), &r, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
     SelectObject(dc, old);
     return int(r.right);
 }
@@ -180,8 +230,8 @@ std::wstring Popup::contextPreview() const {
            s.context.substr(s.span.start, s.span.end - s.span.start) + L"】" + s.context.substr(s.span.end);
 }
 
+// Phase message shown in the body viewport (empty when the streamed answer speaks for itself).
 std::wstring Popup::statusText() const {
-    if (!notice_.empty()) return notice_;
     switch (phase_) {
     case Phase::LoadingModel: return L"正在加载模型…";
     case Phase::Querying: return body_.empty() ? L"查询中…" : L"";
@@ -194,28 +244,38 @@ std::wstring Popup::statusText() const {
     return {};
 }
 
-std::vector<std::pair<int, std::wstring>> Popup::footerButtons() const {
-    std::vector<std::pair<int, std::wstring>> buttons;
-    const bool busy = phase_ == Phase::Querying || phase_ == Phase::LoadingModel;
-    if (busy) buttons.emplace_back(int(CmdStop), L"停止");
-    else if (phase_ == Phase::NeedsLoad) {
-        buttons.emplace_back(int(CmdLoad), L"加载模型");
-    } else if (phase_ == Phase::Error || phase_ == Phase::Cancelled) {
-        if (haveSnapshot_) buttons.emplace_back(int(CmdRetry), L"重试");
-        if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
-    } else if (!body_.empty()) {
-        if (phase_ == Phase::Done) buttons.emplace_back(int(CmdSave), L"收藏");
-        buttons.emplace_back(int(CmdCopy), L"复制");
+// Weakest-gray meta line under the body: timing and cache hint, right aligned.
+std::wstring Popup::metaText() const {
+    std::wstring text;
+    if (totalMs_ >= 0) {
+        wchar_t timing[32];
+        std::swprintf(timing, 32, L"%.2f s", double(totalMs_) / 1000.0);
+        text = timing;
     }
-    if (hasContextExtra())
-        buttons.emplace_back(int(CmdContext),
-                             contextOpen_ ? L"收起"
-                                          : (snapshot_.level == Level::Full ? L"上下文" : L"原句"));
-    buttons.emplace_back(int(CmdManual), L"手动");
-    buttons.emplace_back(int(CmdLearning), L"生词本");
-    buttons.emplace_back(int(CmdPin), pinned_ ? L"已固定" : L"固定");
-    buttons.emplace_back(int(CmdClose), L"关闭");
-    return buttons;
+    if (cacheHit_) {
+        if (!text.empty()) text += L" · ";
+        text += L"缓存命中";
+    }
+    return text;
+}
+
+// Four footer slots, always present and always in this order: pin, "…", copy, primary.
+std::vector<Popup::Slot> Popup::footerSlots() const {
+    const bool busy = phase_ == Phase::Querying || phase_ == Phase::LoadingModel;
+    std::vector<Slot> slots;
+    slots.push_back({CmdPin, pinned_ ? L"已固定" : L"固定", true});
+    slots.push_back({CmdMore, L"⋯", true});
+    Slot primary{CmdSave, L"收藏", false};
+    if (busy) primary = {CmdStop, L"停止", true};
+    else if (phase_ == Phase::NeedsLoad) primary = {CmdLoad, L"加载模型", true};
+    else if (phase_ == Phase::Error || phase_ == Phase::Cancelled || phase_ == Phase::Truncated)
+        primary = {CmdRetry, L"重试", haveSnapshot_ && controller_ != nullptr};
+    else if (saved_) primary = {CmdSave, kSavedLabel, false};
+    else if (phase_ == Phase::Done)
+        primary = {CmdSave, L"收藏", haveSnapshot_ && store_ != nullptr && !body_.empty()};
+    slots.push_back({CmdCopy, L"复制", !body_.empty() && !busy});
+    slots.push_back(primary);
+    return slots;
 }
 
 // ---------- layout ----------
@@ -260,66 +320,137 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     L.width = sc(420);
     const int content = L.width - 2 * PAD;
     int y = PAD;
-    y += lineHeight(dc, fontHeading_) + sc(8);
 
-    // Optional offline-dictionary hint (omitted when no dictionary is loaded)
-    if (!dictLine_.empty()) {
-        const int dh = textHeight(dc, fontSmall_, dictLine_, content, true);
-        L.dict = {PAD, y, L.width - PAD, y + dh};
-        y += dh + sc(6);
+    // 1. Title row: selection on the left, context tag + close on the right.
+    const int titleRowH = sc(34);
+    L.titleRow = {0, y, L.width, y + titleRowH};
+    titleRow_ = L.titleRow;
+    const int closeSize = sc(32);
+    const int closeTop = y + (titleRowH - closeSize) / 2;
+    L.close = {L.width - PAD - closeSize, closeTop, L.width - PAD, closeTop + closeSize};
+    L.hits.push_back({L.close, CmdClose, L"", true});
+    const std::wstring tag = levelText();
+    if (!tag.empty()) {
+        const int tagH = sc(20);
+        const int tagW = textWidth(dc, fontSmall_, tag) + sc(16);
+        const int tagTop = y + (titleRowH - tagH) / 2;
+        L.tag = {L.close.left - sc(6) - tagW, tagTop, L.close.left - sc(6), tagTop + tagH};
+    } else {
+        L.tag = {L.close.left, y, L.close.left, y};
     }
+    L.title = {PAD, y, int(std::max<LONG>(PAD, L.tag.left - sc(8))), y + titleRowH};
+    y += titleRowH + sc(6);
 
-    // Mode chips
-    L.chipsTop = y;
-    const wchar_t* labels[5] = {L"单词", L"短语", L"句子", L"文学细读", L"学术概念"};
-    const int chipH = lineHeight(dc, fontChip_) + sc(8);
+    // 2. Mode row: 单词 短语 句子 │ 细读 概念, the two groups split by a 1px rule.
+    const int chipRowH = sc(32);
+    const int pillH = sc(26);
+    const int pillTop = y + (chipRowH - pillH) / 2;
+    L.chipRow = {PAD, y, L.width - PAD, y + chipRowH};
     int x = PAD;
     for (int i = 0; i < 5; ++i) {
-        const int w = textWidth(dc, fontChip_, labels[i]) + sc(16);
-        L.chips[i] = {x, y, x + w, y + chipH};
-        L.hits.push_back({L.chips[i], CmdWord + i});
-        x += w + sc(4);
+        if (i == 3) {
+            L.divider = {x + sc(3), y + sc(8), x + sc(4), y + chipRowH - sc(8)};
+            x += sc(8);
+        }
+        const std::wstring label = modeChipLabel(i);
+        const int w = textWidth(dc, fontChip_, label) + sc(16);
+        L.chips[i] = {x, pillTop, x + w, pillTop + pillH};
+        L.hits.push_back({{x, y, x + w, y + chipRowH}, CmdWord + i, label, true});
+        x += w + sc(2);
     }
-    y += chipH + sc(8);
+    y += chipRowH + sc(8);
 
-    // Context preview
+    // 3. Body viewport: a fixed height, so the rows below never move while text streams in,
+    //    while the context preview is open, or when the answer is empty (error / loading).
+    const int viewportH = sc(124);
+    L.body = {PAD, y, L.width - PAD, y + viewportH};
+    int cy = 0;
     if (contextOpen_ && hasContextExtra()) {
         const std::wstring preview = contextPreview();
-        int h = textHeight(dc, fontBody_, preview, content, true);
-        h = std::min(h, sc(84));
-        L.ctx = {PAD, y, L.width - PAD, y + h};
-        y += h + sc(8);
+        const int h = std::min(textHeight(dc, fontBody_, preview, content, true), sc(84));
+        L.blocks.push_back({{0, cy, content, cy + h}, BlockContext});
+        cy += h + sc(8);
+        L.blocks.push_back({{0, cy, content, cy + sc(1)}, BlockRule});
+        cy += sc(1) + sc(8);
     }
-
-    // Body
-    const int bodyH = body_.empty() ? 0 : textHeight(dc, fontBody_, body_, content, true);
-    bodyContentH_ = bodyH;
-    bodyVisibleH_ = std::min(bodyH, sc(320));
-    scrollY_ = clampInt(scrollY_, 0, std::max(0, bodyH - bodyVisibleH_));
-    L.body = {PAD, y, L.width - PAD, y + bodyVisibleH_};
-    L.bodyVisibleH = bodyVisibleH_;
-    L.bodyContentH = bodyH;
-    y += bodyVisibleH_ + sc(8);
-
-    // Status line
-    L.status = {PAD, y, L.width - PAD, y + lineHeight(dc, fontSmall_)};
-    y += lineHeight(dc, fontSmall_) + sc(8);
-
-    // Footer buttons (right aligned, wrap if needed)
-    const auto buttons = footerButtons();
-    const int btnH = sc(26);
-    int rowTop = y, right = L.width - PAD;
-    for (const auto& [cmd, label] : buttons) {
-        const int w = textWidth(dc, fontChip_, label) + sc(20);
-        if (right - w < PAD && right < L.width - PAD) {
-            rowTop += btnH + sc(4);
-            right = L.width - PAD;
+    if (!dictLine_.empty()) {
+        const int h = textHeight(dc, fontSmall_, dictLine_, content, true);
+        L.blocks.push_back({{0, cy, content, cy + h}, BlockDict});
+        cy += h + sc(8);
+    }
+    const std::wstring status = statusText();
+    if (!body_.empty()) {
+        const int h = textHeight(dc, fontBody_, body_, content, true);
+        L.blocks.push_back({{0, cy, content, cy + h}, BlockBody});
+        cy += h;
+        if (!status.empty()) {
+            cy += sc(6);
+            const int sh = textHeight(dc, fontSmall_, status, content, true);
+            L.blocks.push_back({{0, cy, content, cy + sh}, BlockTail});
+            cy += sh;
         }
-        const RECT r{right - w, rowTop, right, rowTop + btnH};
-        L.hits.push_back({r, cmd});
-        right -= w + sc(6);
+    } else if (!status.empty()) {
+        const int h = textHeight(dc, fontBody_, status, content, true);
+        L.blocks.push_back({{0, cy, content, cy + h}, BlockTail});
+        cy += h;
     }
-    L.height = rowTop + btnH + PAD;
+    bodyContentH_ = cy;
+    bodyVisibleH_ = viewportH;
+    scrollY_ = clampInt(scrollY_, 0, std::max(0, bodyContentH_ - bodyVisibleH_));
+    y += viewportH + sc(6);
+
+    // 4. Meta line: notice on the left, timing / cache hint on the right.
+    L.meta = {PAD, y, L.width - PAD, y + lineHeight(dc, fontSmall_)};
+    y = L.meta.bottom + sc(8);
+
+    // 5. Footer: one constant row, every slot is 32px tall in every mode and phase.
+    const int btnH = sc(32);
+    L.footerDivider = {PAD, y, L.width - PAD, y + sc(1)};
+    y += sc(1) + sc(8);
+    L.footer = {PAD, y, L.width - PAD, y + btnH};
+    const auto slots = footerSlots();
+    // Slot widths come from the longest label a slot can ever show, so neither the position
+    // nor the width of a button changes when its label changes (no reflow, no wrapping).
+    const int pinW = textWidth(dc, fontChip_, L"已固定") + sc(24);
+    const int moreW = sc(36);
+    const int copyW = textWidth(dc, fontChip_, L"复制") + sc(24);
+    const int primaryW = std::max(textWidth(dc, fontChip_, L"加载模型"),
+                                  textWidth(dc, fontChip_, kSavedLabel)) + sc(28);
+    if (slots.size() == 4) {
+        const int left1 = PAD, left2 = PAD + pinW + sc(6);
+        L.hits.push_back({{left1, y, left1 + pinW, y + btnH}, slots[0].cmd, slots[0].label, slots[0].enabled});
+        L.hits.push_back({{left2, y, left2 + moreW, y + btnH}, slots[1].cmd, slots[1].label, slots[1].enabled});
+        const int right1 = L.width - PAD, right2 = right1 - primaryW - sc(6);
+        L.hits.push_back({{right2 - copyW, y, right2, y + btnH}, slots[2].cmd, slots[2].label, slots[2].enabled});
+        L.hits.push_back({{right1 - primaryW, y, right1, y + btnH}, slots[3].cmd, slots[3].label, slots[3].enabled});
+    }
+
+    // 6. "…" menu floats above the footer inside the body area: the window never resizes.
+    if (menuOpen_) {
+        const int itemH = sc(32), padY = sc(6);
+        const int panelW = textWidth(dc, fontChip_, L"打开生词本") + sc(44);
+        const int panelH = padY * 2 + itemH * 3;
+        const int bottom = L.footerDivider.top - sc(6);
+        L.menu = {PAD, bottom - panelH, PAD + panelW, bottom};
+        const std::pair<int, const wchar_t*> items[3] = {{CmdContext, L"查看原句"},
+                                                         {CmdManual, L"手动查询"},
+                                                         {CmdLearning, L"打开生词本"}};
+        int iy = L.menu.top + padY;
+        for (const auto& [cmd, label] : items) {
+            const RECT r{L.menu.left + sc(4), iy, L.menu.right - sc(4), iy + itemH};
+            L.hits.push_back({r, cmd, label, cmd != CmdContext || hasContextExtra()});
+            iy += itemH;
+        }
+    }
+
+    // 7. Chip explanation (hover): a small panel over the top of the body viewport.
+    const std::wstring_view hint = menuOpen_ ? std::wstring_view{} : modeChipHint(hintCmd_);
+    if (!hint.empty()) {
+        const int top = L.chipRow.bottom + sc(2);
+        L.hint = {PAD, top, L.width - PAD, top + lineHeight(dc, fontSmall_) + sc(12)};
+    }
+
+    L.height = y + btnH + PAD;
     hits_ = L.hits;
     return L;
 }
@@ -393,10 +524,11 @@ void Popup::refresh() {
 // ---------- painting ----------
 
 void Popup::drawText(HDC dc, HFONT font, const std::wstring& text, RECT rect, COLORREF color, UINT flags) const {
+    const std::wstring fixed = withCrlf(text);
     const HGDIOBJ old = SelectObject(dc, font);
     SetTextColor(dc, color);
     SetBkMode(dc, TRANSPARENT);
-    DrawTextW(dc, text.c_str(), int(text.size()), &rect, flags | DT_NOPREFIX);
+    DrawTextW(dc, fixed.c_str(), int(fixed.size()), &rect, flags | DT_NOPREFIX);
     SelectObject(dc, old);
 }
 
@@ -415,6 +547,129 @@ void Popup::drawButton(HDC dc, const Hit& hit, const std::wstring& label, bool a
         FillRect(dc, &underline, brush);
         DeleteObject(brush);
     }
+}
+
+void Popup::fillRound(HDC dc, const RECT& r, int radius, COLORREF color) const {
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    HRGN region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+    if (!region) return;
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRgn(dc, region, brush);
+    DeleteObject(brush);
+    DeleteObject(region);
+}
+
+void Popup::strokeRound(HDC dc, const RECT& r, int radius, COLORREF color) const {
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    HRGN region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+    if (!region) return;
+    HBRUSH brush = CreateSolidBrush(color);
+    FrameRgn(dc, region, brush, 1, 1);
+    DeleteObject(brush);
+    DeleteObject(region);
+}
+
+// The close glyph is drawn, not typed: no font fallback involved.
+void Popup::drawCross(HDC dc, const RECT& r, COLORREF color) const {
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const int h = sc(4) + sc(1);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
+    const HGDIOBJ old = SelectObject(dc, pen);
+    MoveToEx(dc, cx - h, cy - h, nullptr);
+    LineTo(dc, cx + h, cy + h + 1);
+    MoveToEx(dc, cx - h, cy + h, nullptr);
+    LineTo(dc, cx + h + 1, cy - h);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+void Popup::drawEllipsis(HDC dc, const RECT& r, COLORREF color) const {
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const int gap = sc(6), radius = std::max(2, sc(2));
+    for (int i = -1; i <= 1; ++i) {
+        const RECT dot{cx + i * gap - radius, cy - radius, cx + i * gap + radius + 1,
+                       cy + radius + 1};
+        fillRound(dc, dot, radius, color);
+    }
+}
+
+void Popup::drawCheck(HDC dc, int left, int centerY, COLORREF color) const {
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(2)), color);
+    const HGDIOBJ old = SelectObject(dc, pen);
+    const int w = sc(4);
+    MoveToEx(dc, left, centerY, nullptr);
+    LineTo(dc, left + w, centerY + sc(4));
+    LineTo(dc, left + sc(10), centerY - sc(4));
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+// Footer button: flat pill (hover + pressed background) or the single primary button.
+void Popup::drawPill(HDC dc, const Hit& hit, bool primary) {
+    const bool hovered = hit.enabled && hit.cmd == hoverCmd_;
+    const bool pressed = hit.enabled && hit.cmd == pressedCmd_;
+    RECT text = hit.r;
+    if (!primary) {
+        // 固定 stays highlighted while the popup is pinned.
+        const bool active = hit.cmd == CmdPin && pinned_;
+        if (pressed) fillRound(dc, hit.r, sc(8), theme_.pressed);
+        else if (hovered || active) fillRound(dc, hit.r, sc(8), theme_.hover);
+        const COLORREF color = active ? theme_.accent : (hit.enabled ? theme_.ink : theme_.muted);
+        drawText(dc, fontChip_, hit.label, text, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (active) {
+            RECT underline{hit.r.left + sc(8), hit.r.bottom - sc(2), hit.r.right - sc(8), hit.r.bottom};
+            fillRound(dc, underline, sc(1), theme_.accent);
+        }
+        return;
+    }
+    const bool saved = hit.cmd == CmdSave && saved_;
+    COLORREF bg = theme_.accentFill;
+    COLORREF fg = theme_.onAccent;
+    if (saved) { bg = theme_.hover; fg = theme_.accent; }
+    else if (pressed) bg = theme_.accentPressed;
+    else if (hovered) bg = theme_.accentHover;
+    fillRound(dc, hit.r, sc(8), bg);
+    if (saved) {
+        // "已收藏" + a drawn check mark, so the glyph never depends on font fallback.
+        strokeRound(dc, hit.r, sc(8), theme_.accent);
+        const std::wstring base = L"已收藏";
+        const int textW = textWidth(dc, fontChip_, base);
+        const int total = textW + sc(5) + sc(10);
+        const int left = (hit.r.left + hit.r.right) / 2 - total / 2;
+        drawText(dc, fontChip_, base, RECT{left, text.top, left + textW, text.bottom}, fg,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawCheck(dc, left + textW + sc(5), (hit.r.top + hit.r.bottom) / 2, fg);
+        return;
+    }
+    drawText(dc, fontChip_, hit.label, text, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void Popup::drawChip(HDC dc, const RECT& pill, const std::wstring& label, bool active, int cmd) {
+    const bool hovered = cmd == hoverCmd_;
+    if (cmd == pressedCmd_) fillRound(dc, pill, sc(8), theme_.pressed);
+    else if (active || hovered) fillRound(dc, pill, sc(8), theme_.hover);
+    drawText(dc, fontChip_, label, pill, active ? theme_.accent : (hovered ? theme_.ink : theme_.muted),
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (active) {
+        RECT underline{pill.left + sc(8), pill.bottom - sc(2), pill.right - sc(8), pill.bottom};
+        fillRound(dc, underline, sc(1), theme_.accent);
+    }
+}
+
+void Popup::drawMenuItem(HDC dc, const Hit& hit) {
+    const bool hovered = hit.enabled && hit.cmd == hoverCmd_;
+    const bool pressed = hit.enabled && hit.cmd == pressedCmd_;
+    if (pressed) fillRound(dc, hit.r, sc(6), theme_.pressed);
+    else if (hovered) fillRound(dc, hit.r, sc(6), theme_.hover);
+    if (hit.cmd == CmdContext && contextOpen_ && hit.enabled) {
+        const int cx = hit.r.left + sc(11), cy = (hit.r.top + hit.r.bottom) / 2;
+        RECT dot{cx - sc(2), cy - sc(2), cx + sc(2), cy + sc(2)};
+        fillRound(dc, dot, sc(2), theme_.accent);
+    }
+    RECT text = hit.r;
+    text.left += sc(22);
+    drawText(dc, fontChip_, hit.label, text, hit.enabled ? theme_.ink : theme_.muted,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 void Popup::paint(HDC target) {
@@ -459,96 +714,7 @@ void Popup::paint(HDC target) {
         for (const auto& hit : L.hits)
             drawButton(dc, hit, hit.cmd == CmdRun ? L"查询" : L"关闭", false);
     } else {
-        // Heading + context-level tag
-        const int headH = lineHeight(dc, fontHeading_);
-        const std::wstring tag = levelText();
-        const int tagW = textWidth(dc, fontSmall_, tag) + sc(10);
-        RECT tagRect{rc.right - PAD - tagW, PAD + sc(3), rc.right - PAD, PAD + headH + sc(3)};
-        drawText(dc, fontSmall_, tag, tagRect, theme_.muted, DT_RIGHT | DT_SINGLELINE);
-        RECT headRect{PAD, PAD, rc.right - PAD - tagW, PAD + headH};
-        drawText(dc, fontHeading_, snapshot_.selected, headRect, theme_.ink,
-                 DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        // Optional dictionary hint
-        if (!dictLine_.empty())
-            drawText(dc, fontSmall_, dictLine_, L.dict, theme_.muted, DT_WORDBREAK);
-
-        // Mode chips
-        const wchar_t* labels[5] = {L"单词", L"短语", L"句子", L"文学细读", L"学术概念"};
-        for (int i = 0; i < 5; ++i) {
-            const bool active = int(snapshot_.mode) == i;
-            RECT r = L.chips[i];
-            drawText(dc, fontChip_, labels[i], r, active ? theme_.accent : theme_.muted,
-                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            if (active) {
-                RECT underline{r.left + sc(8), r.bottom - sc(2), r.right - sc(8), r.bottom};
-                HBRUSH brush = CreateSolidBrush(theme_.accent);
-                FillRect(dc, &underline, brush);
-                DeleteObject(brush);
-            }
-        }
-
-        // Context preview
-        if (contextOpen_ && hasContextExtra()) {
-            drawText(dc, fontBody_, contextPreview(), L.ctx, theme_.muted, DT_WORDBREAK);
-        }
-
-        // Body with scrolling
-        if (bodyContentH_ > 0) {
-            const int saved = SaveDC(dc);
-            IntersectClipRect(dc, L.body.left, L.body.top, L.body.right, L.body.bottom);
-            RECT r{L.body.left, L.body.top - scrollY_, L.body.right, L.body.top - scrollY_ + bodyContentH_};
-            drawText(dc, fontBody_, body_, r, theme_.ink, DT_WORDBREAK);
-            RestoreDC(dc, saved);
-            const int maxScroll = bodyContentH_ - bodyVisibleH_;
-            if (maxScroll > 0) {
-                const int trackX = L.width - sc(7);
-                const int trackTop = L.body.top, trackH = bodyVisibleH_;
-                const int thumbH = std::max(sc(18), trackH * bodyVisibleH_ / bodyContentH_);
-                const int thumbY = trackTop + (trackH - thumbH) * scrollY_ / maxScroll;
-                RECT thumb{trackX, thumbY, trackX + sc(3), thumbY + thumbH};
-                HBRUSH brush = CreateSolidBrush(theme_.line);
-                FillRect(dc, &thumb, brush);
-                DeleteObject(brush);
-            }
-        }
-
-        // Status line + timing
-        const std::wstring status = statusText();
-        COLORREF statusColor = theme_.muted;
-        if (!notice_.empty()) statusColor = theme_.accent;
-        else if (phase_ == Phase::Error) statusColor = theme_.error;
-        else if (phase_ == Phase::Cancelled || phase_ == Phase::Truncated) statusColor = theme_.warn;
-        drawText(dc, fontSmall_, status, L.status, statusColor, DT_SINGLELINE | DT_END_ELLIPSIS);
-        if (totalMs_ >= 0) {
-            wchar_t timing[32];
-            std::swprintf(timing, 32, L"%.2f s", double(totalMs_) / 1000.0);
-            RECT tr = L.status;
-            drawText(dc, fontSmall_, timing, tr, theme_.muted, DT_RIGHT | DT_SINGLELINE);
-        }
-
-        // Footer buttons (hits_ includes chips first: skip those)
-        for (int i = 3; i < int(L.hits.size()); ++i) {
-            const int cmd = L.hits[i].cmd;
-            std::wstring label;
-            switch (cmd) {
-            case CmdContext:
-                label = contextOpen_ ? L"收起"
-                                     : (snapshot_.level == Level::Full ? L"上下文" : L"原句");
-                break;
-            case CmdCopy: label = L"复制"; break;
-            case CmdSave: label = L"收藏"; break;
-            case CmdLearning: label = L"生词本"; break;
-            case CmdStop: label = L"停止"; break;
-            case CmdRetry: label = L"重试"; break;
-            case CmdLoad: label = L"加载模型"; break;
-            case CmdPin: label = pinned_ ? L"已固定" : L"固定"; break;
-            case CmdClose: label = L"关闭"; break;
-            case CmdManual: label = L"手动"; break;
-            default: break;
-            }
-            drawButton(dc, L.hits[i], label, false);
-        }
+        paintResult(dc, L, rc);
     }
 
     BitBlt(target, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
@@ -557,12 +723,140 @@ void Popup::paint(HDC target) {
     DeleteDC(dc);
 }
 
+void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
+    // ---- title row: selection on the left, tag + close on the right ----
+    // In sentence mode the title is body-size and gray so the selected passage keeps focus.
+    if (snapshot_.mode == Mode::Sentence)
+        drawText(dc, fontBody_, snapshot_.selected, L.title, theme_.muted,
+                 DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    else
+        drawText(dc, fontHeading_, snapshot_.selected, L.title, theme_.ink,
+                 DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    const std::wstring tag = levelText();
+    if (!tag.empty()) {
+        fillRound(dc, L.tag, sc(10), theme_.hover);
+        drawText(dc, fontSmall_, tag, L.tag, theme_.muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    // ---- mode row ----
+    for (int i = 0; i < 5; ++i)
+        drawChip(dc, L.chips[i], modeChipLabel(i), int(snapshot_.mode) == i, CmdWord + i);
+    if (L.divider.right > L.divider.left) {
+        HBRUSH brush = CreateSolidBrush(theme_.line);
+        FillRect(dc, &L.divider, brush);
+        DeleteObject(brush);
+    }
+
+    // ---- body viewport with scrolling content ----
+    {
+        const int saved = SaveDC(dc);
+        IntersectClipRect(dc, L.body.left, L.body.top, L.body.right, L.body.bottom);
+        const int offsetY = L.body.top - scrollY_;
+        for (const auto& block : L.blocks) {
+            RECT r{block.r.left + L.body.left, block.r.top + offsetY,
+                   block.r.right + L.body.left, block.r.bottom + offsetY};
+            switch (block.kind) {
+            case BlockContext:
+                drawText(dc, fontBody_, contextPreview(), r, theme_.muted, DT_WORDBREAK);
+                break;
+            case BlockRule: {
+                HBRUSH brush = CreateSolidBrush(theme_.line);
+                FillRect(dc, &r, brush);
+                DeleteObject(brush);
+                break;
+            }
+            case BlockDict:
+                drawText(dc, fontSmall_, dictLine_, r, theme_.muted, DT_WORDBREAK);
+                break;
+            case BlockBody:
+                drawText(dc, fontBody_, body_, r, theme_.ink, DT_WORDBREAK);
+                break;
+            case BlockTail: {
+                COLORREF color = theme_.muted;
+                if (phase_ == Phase::Error || phase_ == Phase::NeedsLoad) color = theme_.error;
+                else if (phase_ == Phase::Cancelled || phase_ == Phase::Truncated) color = theme_.warn;
+                drawText(dc, body_.empty() ? fontBody_ : fontSmall_, statusText(), r, color,
+                         DT_WORDBREAK);
+                break;
+            }
+            default: break;
+            }
+        }
+        RestoreDC(dc, saved);
+        const int maxScroll = bodyContentH_ - bodyVisibleH_;
+        if (maxScroll > 0 && bodyContentH_ > 0) {
+            const int trackX = L.body.right + sc(4);
+            const int trackTop = L.body.top, trackH = bodyVisibleH_;
+            const int thumbH = std::max(sc(18), trackH * bodyVisibleH_ / bodyContentH_);
+            const int thumbY = trackTop + (trackH - thumbH) * scrollY_ / maxScroll;
+            RECT thumb{trackX, thumbY, trackX + sc(3), thumbY + thumbH};
+            HBRUSH brush = CreateSolidBrush(theme_.line);
+            FillRect(dc, &thumb, brush);
+            DeleteObject(brush);
+        }
+    }
+
+    // ---- meta line: notice on the left, timing / cache hint in the weakest gray ----
+    const std::wstring meta = metaText();
+    if (!meta.empty())
+        drawText(dc, fontSmall_, meta, L.meta, theme_.subtle, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+    if (!notice_.empty()) {
+        RECT r = L.meta;
+        if (!meta.empty()) r.right -= textWidth(dc, fontSmall_, meta) + sc(10);
+        drawText(dc, fontSmall_, notice_, r, theme_.accent,
+                 DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    }
+
+    // ---- footer: 1px rule, then the fixed single row of buttons ----
+    {
+        HBRUSH brush = CreateSolidBrush(theme_.line);
+        FillRect(dc, &L.footerDivider, brush);
+        DeleteObject(brush);
+    }
+    if (menuOpen_ && L.menu.right > L.menu.left) {
+        fillRound(dc, L.menu, sc(8), theme_.menuBg);
+        strokeRound(dc, L.menu, sc(8), theme_.line);
+    }
+    for (const Hit& hit : L.hits) {
+        switch (hit.cmd) {
+        case CmdWord: case CmdPhrase: case CmdSentence: case CmdNuance: case CmdConcept:
+            break;   // chips are drawn above
+        case CmdClose:
+            if (hit.cmd == pressedCmd_) fillRound(dc, hit.r, sc(8), theme_.pressed);
+            else if (hit.cmd == hoverCmd_) fillRound(dc, hit.r, sc(8), theme_.hover);
+            drawCross(dc, hit.r, hoverCmd_ == CmdClose ? theme_.ink : theme_.muted);
+            break;
+        case CmdMore:
+            if (hit.cmd == pressedCmd_ || menuOpen_) fillRound(dc, hit.r, sc(8), theme_.pressed);
+            else if (hit.cmd == hoverCmd_) fillRound(dc, hit.r, sc(8), theme_.hover);
+            drawEllipsis(dc, hit.r, menuOpen_ || hoverCmd_ == CmdMore ? theme_.ink : theme_.muted);
+            break;
+        case CmdCopy: case CmdPin: drawPill(dc, hit, false); break;
+        case CmdSave: case CmdStop: case CmdRetry: case CmdLoad: drawPill(dc, hit, true); break;
+        case CmdContext: case CmdManual: case CmdLearning:
+            if (menuOpen_) drawMenuItem(dc, hit);
+            break;
+        default: break;
+        }
+    }
+
+    // ---- chip explanation (hover) ----
+    if (L.hint.right > L.hint.left) {
+        fillRound(dc, L.hint, sc(8), theme_.menuBg);
+        strokeRound(dc, L.hint, sc(8), theme_.line);
+        drawText(dc, fontSmall_, std::wstring(modeChipHint(hintCmd_)), L.hint, theme_.ink,
+                 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    (void)client;
+}
+
 // ---------- interaction ----------
 
-int Popup::hitAt(POINT pt) const {
-    for (const auto& hit : hits_)
-        if (PtInRect(&hit.r, pt)) return hit.cmd;
-    return CmdNone;
+const Popup::Hit* Popup::hitAt(POINT pt) const {
+    // Last added wins: the "…" menu is appended after the footer and must stay on top.
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it)
+        if (PtInRect(&it->r, pt)) return &*it;
+    return nullptr;
 }
 
 void Popup::execute(int cmd) {
@@ -572,12 +866,18 @@ void Popup::execute(int cmd) {
     case CmdSentence: switchMode(Mode::Sentence); break;
     case CmdNuance: switchMode(Mode::Nuance); break;
     case CmdConcept: switchMode(Mode::Concept); break;
-    case CmdSave: saveVocabulary(); break;
-    case CmdLearning: openLearning(); break;
-    case CmdContext: contextOpen_ = !contextOpen_; refresh(); break;
+    case CmdSave:
+        if (saved_) break;                       // already in the vocabulary book
+        saveVocabulary();
+        break;
+    case CmdLearning: menuOpen_ = false; openLearning(); break;
+    case CmdContext: menuOpen_ = false; contextOpen_ = !contextOpen_; refresh(); break;
+    case CmdMore: menuOpen_ = !menuOpen_; refresh(); break;
     case CmdCopy: {
+        // Greyed while generating or before the first token arrives.
+        if (body_.empty() || phase_ == Phase::Querying || phase_ == Phase::LoadingModel) break;
         bool copied = false;
-        if (!body_.empty() && OpenClipboard(hwnd_)) {
+        if (OpenClipboard(hwnd_)) {
             EmptyClipboard();
             const size_t bytes = (body_.size() + 1) * sizeof(wchar_t);
             if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
@@ -614,7 +914,7 @@ void Popup::execute(int cmd) {
     case CmdRetry:
         if (haveSnapshot_ && controller_) {
             body_.clear(); error_.clear(); notice_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
-            phase_ = Phase::Querying; scrollY_ = 0;
+            phase_ = Phase::Querying; scrollY_ = 0; saved_ = false; cacheHit_ = false;
             controller_->beginSnapshot(snapshot_);
             refresh();
         }
@@ -622,6 +922,7 @@ void Popup::execute(int cmd) {
     case CmdPin: pinned_ = !pinned_; refresh(); break;
     case CmdClose: hide(); break;
     case CmdManual:
+        menuOpen_ = false;
         if (haveSnapshot_ && snapshot_.level != Level::None)
             openManual(snapshot_.selected, std::wstring(sentenceView(snapshot_)), L"");
         else openManual(L"", L"", L"");
@@ -665,10 +966,11 @@ void Popup::saveVocabulary() {
     if (snapshot_.level != Level::None) {
         try { entry.sentence = utf8(sentenceView(snapshot_)); } catch (...) {}
     }
-    const bool saved = store_->addVocabulary(std::move(entry));
-    notice_ = saved ? L"已收藏到生词本" : L"收藏失败";
+    const bool added = store_->addVocabulary(std::move(entry));
+    if (added) saved_ = true;
+    notice_ = added ? L"已收藏到生词本" : L"收藏失败";
     SetTimer(hwnd_, kNoticeTimer, 1500, nullptr);
-    if (saved && dataChanged_) dataChanged_();
+    if (added && dataChanged_) dataChanged_();
     refresh();
 }
 
@@ -697,7 +999,7 @@ void Popup::switchMode(Mode mode) {
         next.mode = mode;
     }
     body_.clear(); error_.clear(); notice_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
-    phase_ = Phase::Querying; scrollY_ = 0;
+    phase_ = Phase::Querying; scrollY_ = 0; saved_ = false; cacheHit_ = false; menuOpen_ = false;
     controller_->beginSnapshot(next);
     refresh();
 }
@@ -727,11 +1029,20 @@ void Popup::onClick(POINT pt) {
     HDC dc = GetDC(hwnd_);
     computeLayout(dc);
     ReleaseDC(hwnd_, dc);
-    const int cmd = hitAt(pt);
-    if (cmd != CmdNone) { execute(cmd); return; }
+    const Hit* hit = hitAt(pt);
+    pressedCmd_ = hit ? hit->cmd : CmdNone;
+    if (hit) {
+        if (!hit->enabled) return;              // greyed slot: pressed look only
+        if (menuOpen_ && hit->cmd != CmdMore && hit->cmd != CmdContext &&
+            hit->cmd != CmdManual && hit->cmd != CmdLearning)
+            menuOpen_ = false;
+        execute(hit->cmd);
+        return;
+    }
     if (screen_ == Screen::Toast) { hide(); return; }
     if (screen_ == Screen::Result) {
-        if (hits_.size() > 0 && pt.y < hits_[0].r.top) {
+        if (menuOpen_) { closeMenu(); return; }
+        if (!IsRectEmpty(&titleRow_) && PtInRect(&titleRow_, pt)) {
             ReleaseCapture();
             SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             return;
@@ -791,9 +1102,13 @@ void Popup::hide() {
     if (screen_ == Screen::Hidden) return;
     KillTimer(hwnd_, kToastTimer);
     KillTimer(hwnd_, kNoticeTimer);
+    KillTimer(hwnd_, kHintTimer);
     notice_.clear();
     screen_ = Screen::Hidden;
     hoverCmd_ = CmdNone;
+    pressedCmd_ = CmdNone;
+    hintCmd_ = CmdNone;
+    menuOpen_ = false;
     scrollY_ = 0;
     ShowWindow(editTarget_, SW_HIDE);
     ShowWindow(editContext_, SW_HIDE);
@@ -826,6 +1141,7 @@ void Popup::onUpdate(const Update& u) {
         body_.clear(); error_.clear(); notice_.clear();
         totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
         scrollY_ = 0; contextOpen_ = false;
+        saved_ = false; cacheHit_ = false; menuOpen_ = false; hintCmd_ = CmdNone;
         phase_ = Phase::Querying;
         screen_ = Screen::Result;
         anchor_ = u.anchor; hasAnchor_ = u.hasAnchor;
@@ -859,7 +1175,7 @@ void Popup::onUpdate(const Update& u) {
         phase_ = u.phase;
         totalMs_ = u.totalMs; firstMs_ = u.firstMs; tokens_ = u.outputTokens;
         if (u.phase == Phase::Error || u.phase == Phase::NeedsLoad) error_ = u.message;
-        if (u.phase == Phase::Done && u.cacheHit) notice_ = L"缓存命中";
+        if (u.phase == Phase::Done) cacheHit_ = u.cacheHit;
         if (u.phase == Phase::Done && haveSnapshot_ && store_ && !body_.empty()) {
             try {
                 storage::HistoryEntry entry;
@@ -878,6 +1194,123 @@ void Popup::onUpdate(const Update& u) {
         refresh();
         return;
     }
+}
+
+// ---------- test support (only reachable with READING_ASSISTANT_TEST_HOOK=1) ----------
+
+void Popup::testInject(int scenario) {
+    if (!testHook_) return;
+    snapshot_ = Snapshot{};
+    haveSnapshot_ = false;
+    body_.clear(); error_.clear(); notice_.clear();
+    totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
+    phase_ = Phase::Done;
+    saved_ = cacheHit_ = menuOpen_ = contextOpen_ = pinned_ = false;
+    hintCmd_ = hoverCmd_ = pressedCmd_ = CmdNone;
+    scrollY_ = 0;
+    screen_ = Screen::Result;
+
+    const std::wstring tryingContext = L"The plan looked simple. She found his attitude rather trying. Nobody argued.";
+    const std::wstring handleContext = L"The door was locked. She turned the handle slowly. Nobody answered.";
+    const std::wstring posthumousContext =
+        L"He is not a historian. He studies the posthumous influence of Marx. That is all.";
+    Selection pick{};
+    switch (scenario) {
+    case 1:   // word, done
+        pick = manual(L"trying", tryingContext);
+        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
+                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        totalMs_ = 710;
+        break;
+    case 2:   // sentence, done
+        pick = manual(L"She turned the handle slowly.", L"She turned the handle slowly.");
+        body_ = L"完整译文：她慢慢地转动了门把手。\n"
+                L"主干：She turned the handle（她转动把手）。\n"
+                L"修饰：slowly 作状语，写出动作的节奏，暗示迟疑与试探。";
+        totalMs_ = 1180;
+        break;
+    case 3:   // generating
+        pick = manual(L"posthumous", posthumousContext);
+        phase_ = Phase::Querying;
+        body_ = L"死后产生的，指马克思的思想在作者去世之后";
+        break;
+    case 4:   // error
+        pick = manual(L"bank", L"She sat on the bank and watched the current.");
+        phase_ = Phase::Error;
+        error_ = L"推理服务响应超时（30 s）。请重试，或先确认模型已加载。";
+        break;
+    case 5:   // saved
+        pick = manual(L"trying", tryingContext);
+        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
+                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        totalMs_ = 710;
+        saved_ = true;
+        break;
+    case 6:   // model not loaded
+        pick = manual(L"trying", tryingContext);
+        phase_ = Phase::NeedsLoad;
+        break;
+    case 7:   // truncated, long answer
+        pick = manual(L"She turned the handle slowly.", L"She turned the handle slowly.");
+        phase_ = Phase::Truncated;
+        body_ = L"完整译文：她慢慢地转动了门把手。\n主干：She turned the handle（她转动把手）。\n"
+                L"修饰：slowly 作状语，写出动作的节奏，暗示迟疑与试探。";
+        totalMs_ = 4200;
+        break;
+    case 8:   // context preview open + cache hit
+        pick = manual(L"trying", tryingContext);
+        body_ = L"令人心烦的，难相处的。这里的 trying 不是“尝试”，而是形容人的态度让人受不了；"
+                L"比 annoying 更书面、更含蓄，常带一点责备的意味。";
+        totalMs_ = 0;
+        contextOpen_ = true;
+        cacheHit_ = true;
+        break;
+    case 9:   // pinned + phrase
+        pick = manual(L"for granted", L"He took her silence for granted.");
+        body_ = L"想当然地认为，把……视为理所当然。这里指他把她的沉默当成默许，语气带责备。";
+        totalMs_ = 940;
+        pinned_ = true;
+        break;
+    default:
+        return;
+    }
+    if (!pick) return;
+    snapshot_ = pick.snapshot;
+    haveSnapshot_ = true;
+    refreshDictionary();
+    if (hwnd_) {
+        HDC dc = GetDC(hwnd_);
+        const Layout L = computeLayout(dc);
+        ReleaseDC(hwnd_, dc);
+        syncEditVisibility(L);
+        resizeTo(L.width, L.height, false);
+        clampIntoWorkArea(L.width, L.height);
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void Popup::testOpenMenu(bool open) {
+    if (!testHook_) return;
+    menuOpen_ = open;
+}
+
+Popup::ProbeLayout Popup::testLayout() {
+    ProbeLayout out;
+    if (!testHook_) return out;
+    if (!fontBody_) createFonts();
+    HDC dc = GetDC(nullptr);
+    if (!dc) return out;
+    const Layout L = computeLayout(dc);
+    ReleaseDC(nullptr, dc);
+    out.width = L.width;
+    out.height = L.height;
+    out.footer = L.footer;
+    out.divider = L.footerDivider;
+    for (const auto& hit : L.hits)
+        out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled});
+    return out;
 }
 
 // ---------- window procedures ----------
@@ -917,6 +1350,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_APP + 30:
         if (testHook_) execute(int(w));
         return 0;
+    case WM_APP + 31:
+        if (testHook_) testInject(int(w));
+        return 0;
     case WM_APP_UPDATE: {
         const auto* update = reinterpret_cast<Update*>(l);
         if (update) { onUpdate(*update); delete update; }
@@ -924,8 +1360,16 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_MOUSEMOVE: {
         POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-        const int hit = hitAt(pt);
-        if (hit != hoverCmd_) { hoverCmd_ = hit; InvalidateRect(hwnd_, nullptr, FALSE); }
+        const Hit* hit = hitAt(pt);
+        const int cmd = hit ? hit->cmd : int(CmdNone);
+        if (cmd != hoverCmd_) {
+            hoverCmd_ = cmd;
+            // The two reading modes explain themselves after a short hover.
+            KillTimer(hwnd_, kHintTimer);
+            if (hintCmd_ != CmdNone && modeChipHint(cmd).empty()) hintCmd_ = CmdNone;
+            if (!modeChipHint(cmd).empty()) SetTimer(hwnd_, kHintTimer, kHintDelayMs, nullptr);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         if (!trackingMouse_) {
             trackingMouse_ = true;
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd_, 0};
@@ -935,7 +1379,12 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_MOUSELEAVE:
         trackingMouse_ = false;
-        if (hoverCmd_) { hoverCmd_ = CmdNone; InvalidateRect(hwnd_, nullptr, FALSE); }
+        KillTimer(hwnd_, kHintTimer);
+        if (hoverCmd_ || hintCmd_) {
+            hoverCmd_ = CmdNone;
+            hintCmd_ = CmdNone;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return 0;
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT) {
@@ -949,6 +1398,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN:
         onClick(POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)});
         return 0;
+    case WM_LBUTTONUP:
+        if (pressedCmd_) { pressedCmd_ = CmdNone; InvalidateRect(hwnd_, nullptr, FALSE); }
+        return 0;
     case WM_MOUSEWHEEL: {
         if (screen_ == Screen::Result) {
             const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
@@ -959,8 +1411,15 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_KEYDOWN:
         if (screen_ == Screen::Result) {
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && (w == 'C' || w == 'c')) {
+                execute(CmdCopy);
+                return 0;
+            }
             switch (w) {
-            case VK_ESCAPE: hide(); return 0;
+            case VK_ESCAPE:
+                if (menuOpen_) { closeMenu(); return 0; }
+                hide();
+                return 0;
             case VK_UP: scrollBy(-sc(36)); return 0;
             case VK_DOWN: scrollBy(sc(36)); return 0;
             case VK_PRIOR: scrollBy(-bodyVisibleH_ + sc(30)); return 0;
@@ -969,6 +1428,10 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             case VK_END: scrollBy(bodyContentH_); return 0;
             }
         }
+        break;
+    case WM_CHAR:
+        // Ctrl+C also arrives as 0x03 when the popup itself owns the focus.
+        if (screen_ == Screen::Result && w == 3) { execute(CmdCopy); return 0; }
         break;
     case WM_MOUSEACTIVATE: {
         if (screen_ == Screen::Manual) return MA_ACTIVATE;
@@ -1000,6 +1463,14 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             KillTimer(hwnd_, kNoticeTimer);
             notice_.clear();
             InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        if (w == kHintTimer) {
+            KillTimer(hwnd_, kHintTimer);
+            if (!modeChipHint(hoverCmd_).empty() && hintCmd_ != hoverCmd_) {
+                hintCmd_ = hoverCmd_;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             return 0;
         }
         break;

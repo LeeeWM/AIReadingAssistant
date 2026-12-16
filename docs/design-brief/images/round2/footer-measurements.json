@@ -1,0 +1,57 @@
+[
+  {
+    "shot": "popup-word",
+    "scenario": 1,
+    "width": 420,
+    "height": 304,
+    "clientWidth": 420,
+    "clientHeight": 304,
+    "footerRuleY": 249,
+    "accentTop": 258,
+    "accentBottom": 289
+  },
+  {
+    "shot": "popup-sentence",
+    "scenario": 2,
+    "width": 420,
+    "height": 304,
+    "clientWidth": 420,
+    "clientHeight": 304,
+    "footerRuleY": 249,
+    "accentTop": 258,
+    "accentBottom": 289
+  },
+  {
+    "shot": "popup-generating",
+    "scenario": 3,
+    "width": 420,
+    "height": 304,
+    "clientWidth": 420,
+    "clientHeight": 304,
+    "footerRuleY": 249,
+    "accentTop": 258,
+    "accentBottom": 289
+  },
+  {
+    "shot": "popup-error",
+    "scenario": 4,
+    "width": 420,
+    "height": 304,
+    "clientWidth": 420,
+    "clientHeight": 304,
+    "footerRuleY": 249,
+    "accentTop": 258,
+    "accentBottom": 289
+  },
+  {
+    "shot": "popup-saved",
+    "scenario": 5,
+    "width": 420,
+    "height": 304,
+    "clientWidth": 420,
+    "clientHeight": 304,
+    "footerRuleY": 249,
+    "accentTop": 258,
+    "accentBottom": 289
+  }
+]

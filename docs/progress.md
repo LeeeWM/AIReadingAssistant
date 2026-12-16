@@ -193,3 +193,15 @@
 - **实测**：`ReaderAsk` 与 `benchmarks/run.py --managed 4b` 复测同句与 140 条质量集：同一载荷由复述邻句变为“死后产生的，指马克思思想在作者去世后继续产生的影响。”；140/140 `ok`，人工复核 138/140（`s03`、`l02` 仍失败），提示词版本 `2b7e50516bcc`，记录更新在 `benchmarks/phase4-review.json` 与 `docs/quality-report.md`。
 - **测试**：`tests/app_tests.cpp` 更新 `granted`/`validity` 改回 `word` 模板、新增 `pour` 与 U+FFFC 转义断言；`scripts/build.ps1` 9/9 CTest 通过，`python -m unittest discover -s tests` 28 条通过。
 - **未验证**：真实 Edge/Chrome 页面再次悬停点击热键复测（本轮以相同载荷直连本机 llama-server 复现与验证）；9B 与其他温度未用新提示词重跑。
+
+## 2026-12-16 · 查词浮窗界面改造（Round 2 设计评审）
+
+- **布局**（`src/app/popup.cpp|h`，仍为 Win32 GDI 自绘、宽 420 px、不抢焦点）：标题行（所选文字单行省略 + 语境标签 + 「×」关闭）→ 模式行（单词 短语 句子 │ 细读 概念，两组之间 1px 竖分隔线）→ 固定高度正文区（`sc(124)`，长文滚动）→ 正文下方右侧最弱灰小字（耗时 / 缓存命中）→ 1px 分隔线 → 固定单行底部工具栏。窗口高度在所有模式与状态下都是 `sc(304)`，正文区高度固定，所以流式生成、展开原句、出错、收藏都不会让工具栏移动。
+- **底部工具栏**：左侧「固定」（激活显示「已固定」并高亮）+「⋯」，右侧「复制」+ 唯一主按钮；四个槽位坐标恒定（逻辑 x=14/86/264/322，高 32 px，任意模式与状态一致）。主按钮在「收藏 / 已收藏 ✓ / 停止 / 重试 / 加载模型」之间切换，均为同一槽位（`CmdSave|CmdStop|CmdRetry|CmdLoad`），槽宽按最长标签固定，文案变化不引起整行抖动或换行。生成中「复制」置灰；「已收藏 ✓」为同一按钮的完成态（悬停底色 + 强调色描边/文字 + 手绘对勾）。
+- **「⋯」菜单**：浮窗内自绘小面板（不新建窗口、不改变浮窗尺寸），含「查看原句」（切换正文区顶部的原句预览并调整滚动内容，目标词用【】标出）、「手动查询」（`CmdManual`）、「打开生词本」（`CmdLearning`/`openLibrary_`）；点外部、Esc、执行后收起。原来的「上下文/收起」「手动」「生词本」「关闭」四个文字按钮位置取消，关闭改为标题行「×」。
+- **模式说明**：鼠标在「细读」「概念」上停留约 300 ms 后，在模式行下方浮出单行提示（分析语气、反讽和言外之意 / 解释术语在本文中的含义）；离开即收起。
+- **交互**：所有按钮命中区 ≥ 32 px，有 hover 与按下两种底色（`hoverCmd_` / `pressedCmd_`，按下态在 `WM_LBUTTONUP` 清除）；「固定」激活高亮；浮窗获得焦点后 Esc 关闭（菜单展开时先收菜单）、Ctrl+C 复制正文（`WM_KEYDOWN`/`WM_CHAR`），未主动 `SetFocus`；原有流式正文、滚动、模式切换同快照重查、收藏写生词本、复制、固定、上下文展开、手动查询表单（两个原生 EDIT 未改配色）、取词失败自动开手动表单、鼠标旁 toast、失焦自动收起、浅/深色主题、DPI 缩放（`sc()`）均保留。
+- **顺带修复**：正文绘制矩形的左边未加内边距，导致每行首字符被裁掉（`BuildText` 块坐标是相对正文区的，绘制时补 `body.left`）；模型输出的单 `\n` 在 `DrawText` 下会被吞掉换行后的首字符，绘制/测量前统一转成 `\r\n`。
+- **测试**：新增 `tests/popup_tests.cpp`（CTest 第 10 项 `popup`，253 项检查），用不建窗口的布局探针（`Popup::testInject/testOpenMenu/testLayout`，仅在 `READING_ASSISTANT_TEST_HOOK` 下生效）核对：模式标签为「细读」「概念」且旧长标签已删除；底部四个槽位在 9 种状态（单词/句子/生成中/出错/已收藏/未加载/截断/原句展开+缓存命中/已固定+短语）下坐标与窗口高度完全一致、且每个按钮命中区 ≥ 32 px 单行；主按钮文案随状态切换且槽位不变；「已收藏 ✓」「已固定」；生成中「复制」置灰；「⋯」菜单三项、32 px 高、不遮挡底部栏、「查看原句」在整句选区下置灰。`tests/test_phase5.py` 断言改为新标签并检查「已收藏 ✓」「查看原句」「手动查询」「打开生词本」等。`.\\scripts\\build.ps1` CTest 10/10 通过（selection / app / hover / settings / runtime / controller / learning / home / popup / project），`python -m unittest discover -s tests` 28 条通过。
+- **截图**：新增 `scripts/popup_shots.ps1`（仅测试钩子：`WM_APP+31` 注入代表状态，不取词、不加载模型，沙盒 `%APPDATA%` + `lifecycle=manual`）生成 `docs/design-brief/images/round2/` 下的 `popup-word.png`、`popup-sentence.png`、`popup-generating.png`、`popup-error.png`、`popup-saved.png`，另有 `popup-menu.png`（⋯ 菜单）与 `popup-hint.png`（模式悬停说明）作为补充证据。五张图均 420×304，实测底部工具栏分隔线 y=249、按钮带 y=258–289 完全一致（`round2/footer-measurements.json`）；浅色主题下同样核对过同一批状态（临时切换 `AppsUseLightTheme` 后已还原）。
+- **未验证 / 限制**：截图由测试钩子注入状态（未走真实 UIA 取词与本机 llama-server 流式生成）；hover / 按下底色只在 ⋯ 菜单与模式说明提示上做了截图核对，其余按钮的 hover/按下、Esc/Ctrl+C 键盘路径、拖动标题行与失焦收起仅有代码与单测覆盖，未做真实鼠标键盘回归；高 DPI（>100%）与多显示器未重新截图核对；主窗口/历史/质量报告中的模式名称仍为「文学细读 / 学术概念」，本轮只改浮窗模式行（另一任务可统一）。为释放单实例互斥量，截图期间关闭了先前遗留运行的 `dist\\ReadingAssistant-0.1.0-win-x64` 实例。

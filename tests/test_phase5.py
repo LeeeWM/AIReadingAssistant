@@ -17,9 +17,15 @@ class Phase5Tests(unittest.TestCase):
 
     def test_popup_exposes_modes_learning_and_dictionary(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf8")
-        for needle in ["文学细读", "学术概念", "CmdNuance", "CmdConcept", "CmdSave",
-                       "CmdLearning", "已收藏到生词本", "recordHistory", "dictionary.json",
-                       "formatBrief"]:
+        # The two reading modes are "细读" / "概念" now and explain themselves on hover.
+        for needle in ["细读", "概念", "分析语气、反讽和言外之意", "解释术语在本文中的含义",
+                       "CmdNuance", "CmdConcept", "CmdSave", "CmdLearning", "已收藏到生词本",
+                       "recordHistory", "dictionary.json", "formatBrief"]:
+            self.assertIn(needle, popup)
+        self.assertNotIn("文学细读", popup)
+        self.assertNotIn("学术概念", popup)
+        # Single-row footer: the saved state, the "…" menu and the primary button.
+        for needle in ["已收藏 ✓", "查看原句", "手动查询", "打开生词本", "CmdMore", "accentFill"]:
             self.assertIn(needle, popup)
 
     def test_learning_window_and_storage_integration(self):

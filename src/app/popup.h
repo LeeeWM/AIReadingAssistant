@@ -10,6 +10,11 @@
 
 namespace reader::app {
 // Floating answer window: non-activating near the selected text, custom drawn with GDI.
+// Result screen rows, top to bottom: title (selection + context tag + close), mode row
+// (word/phrase/sentence | nuance/concept), fixed-height body viewport, weakest-gray meta line
+// (timing / cache hint on the right) and a fixed single-row footer: pin + "…" on the left,
+// copy + the only primary button on the right. Every row has a constant height so the footer
+// never moves or wraps, whatever the mode, phase or label length.
 // Also hosts the manual query form (two EDIT children) and one-line toasts.
 class Popup {
 public:
@@ -29,26 +34,53 @@ public:
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
 
+    // Layout probe: needs no window and never touches the screen. Only active when the
+    // READING_ASSISTANT_TEST_HOOK hook is enabled.
+    struct ProbeHit { int cmd{}; RECT rect{}; std::wstring label; bool enabled{true}; };
+    struct ProbeLayout {
+        int width{}, height{};
+        RECT footer{}, divider{};
+        std::vector<ProbeHit> hits;
+    };
+    void testInject(int scenario);         // representative Result state, 1..9
+    void testOpenMenu(bool open);
+    ProbeLayout testLayout();
+
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
     enum Cmd {
         CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
-        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17
+        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18
     };
-    struct Hit { RECT r; int cmd; };
+    struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; };
+    // A block of text inside the body viewport, positioned in content coordinates.
+    enum BlockKind { BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4 };
+    struct Block { RECT r; int kind; };
     struct Layout {
         int width{}, height{};
+        RECT titleRow{}, title{}, tag{}, close{};
         RECT chips[5]{};
-        RECT dict{};
-        int chipsTop{};
-        RECT body{}, status{}, ctx{};
-        int bodyVisibleH{}, bodyContentH{};
+        RECT chipRow{}, divider{};
+        RECT body{};
+        std::vector<Block> blocks;
+        RECT meta{};
+        RECT footerDivider{}, footer{};
+        RECT menu{};
+        RECT hint{};
         RECT editTarget{}, editContext{};
         std::vector<Hit> hits;
     };
-    struct Theme { COLORREF bg, ink, muted, accent, line, hover, error, warn; };
+    // Footer slot: cmd + label + whether it accepts clicks (greyed otherwise).
+    struct Slot { int cmd{}; std::wstring label; bool enabled{true}; };
+    struct Theme {
+        COLORREF bg{}, ink{}, muted{}, accent{}, line{}, hover{}, error{}, warn{};
+        COLORREF pressed{};     // pressed background for flat buttons
+        COLORREF subtle{};      // weakest gray: timing and cache hint
+        COLORREF accentFill{}, accentHover{}, accentPressed{}, onAccent{};  // primary button
+        COLORREF menuBg{};      // "…" menu panel
+    };
 
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK editProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -72,17 +104,27 @@ private:
 
     // painting
     void paint(HDC target);
+    void paintResult(HDC dc, const Layout& layout, const RECT& client);
     Theme theme() const;
     void drawText(HDC dc, HFONT font, const std::wstring& text, RECT rect, COLORREF color, UINT flags) const;
     void drawButton(HDC dc, const Hit& hit, const std::wstring& label, bool active) const;
+    void fillRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
+    void strokeRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
+    void drawCross(HDC dc, const RECT& r, COLORREF color) const;
+    void drawEllipsis(HDC dc, const RECT& r, COLORREF color) const;
+    void drawCheck(HDC dc, int left, int centerY, COLORREF color) const;
+    void drawPill(HDC dc, const Hit& hit, bool primary);
+    void drawChip(HDC dc, const RECT& pill, const std::wstring& label, bool active, int cmd);
+    void drawMenuItem(HDC dc, const Hit& hit);
     std::wstring statusText() const;
     std::wstring contextPreview() const;
     bool hasContextExtra() const;
     std::wstring levelText() const;
-    std::vector<std::pair<int, std::wstring>> footerButtons() const;
+    std::wstring metaText() const;
+    std::vector<Slot> footerSlots() const;
 
     // interaction
-    int hitAt(POINT pt) const;
+    const Hit* hitAt(POINT pt) const;
     void execute(int cmd);
     void onClick(POINT pt);
     void switchMode(Mode mode);
@@ -93,6 +135,7 @@ private:
     void showToast(const std::wstring& message);
     void syncEditVisibility(const Layout& layout);
     void scrollBy(int delta);
+    void closeMenu() { if (menuOpen_) { menuOpen_ = false; refresh(); } }
 
     HINSTANCE instance_;
     Controller* controller_;
@@ -117,11 +160,17 @@ private:
     std::wstring body_, error_, toast_, manualHint_, notice_;
     long long totalMs_{-1}, firstMs_{-1}, tokens_{-1};
     bool pinned_{}, contextOpen_{};
+    bool saved_{};          // the current answer is already in the vocabulary book
+    bool cacheHit_{};       // the current answer came from the result cache
+    bool menuOpen_{};       // the "…" menu is expanded
     int scrollY_{};
     int hoverCmd_{};
+    int pressedCmd_{};
+    int hintCmd_{};         // chip whose one-line explanation is showing
     RECT anchor_{};
     bool hasAnchor_{};
     int bodyContentH_{}, bodyVisibleH_{};
+    RECT titleRow_{};
     std::vector<Hit> hits_;
     bool trackingMouse_{};
     HWND anchorWindow_{};
