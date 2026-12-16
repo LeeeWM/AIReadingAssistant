@@ -201,6 +201,7 @@ void showTrayMenu(App& app) {
                                      : cmd == kMenuModeManual ? LifecycleMode::Manual
                                                               : LifecycleMode::Resident;
         Config next = app.config;
+        adoptPopupSize(&next);
         next.lifecycle = nextMode;
         if (saveConfig(next)) {
             app.config = next;
@@ -323,6 +324,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             app.hotkeyVk = vk;
         }
         Config next = app.config;
+        adoptPopupSize(&next);
         next.hotkey = values.hotkey;
         next.temperature = values.temperature;
         next.lifecycle = values.lifecycle;

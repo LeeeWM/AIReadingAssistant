@@ -117,6 +117,8 @@ Windows 原生桌面小工具：在任意阅读软件（Edge / Chrome 网页、C
 | `round2/home-settings-advanced.png` | 设置 · 展开「高级」后的采样温度，同时选中「空闲时释放显存」才出现空闲卸载分钟数 |
 | `round2/popup-manual.png` | 手动查询 · 深色输入框（`#0f1614` 底 / `#2c3a37` 边框，聚焦 `#7fd9bd`）、「查询」主按钮，底部重复说明已删除 |
 | `round2/popup-word.png` … `popup-saved.png`、`popup-menu.png`、`popup-hint.png` | 浮窗五种结果状态 + 「⋯」菜单 + 模式悬停说明（固定单行底部栏） |
+| `round2/popup-resized-wide.png` / `popup-resized-tall.png` / `popup-resized-min.png` | 浮窗拖动改大小（欧路式悬浮窗）：680×304 变宽（底栏右端按钮仍贴右边距）、420×560 变高（只有正文视口变高，底栏贴底单行）、340×220 最小钳制；右下角三道斜线是把柄 |
+| `round2/popup-pinned.png` | 浮窗「已固定」：指针已移出窗口，窗口仍留在屏幕上（未固定时离开约 0.4 秒自动收起） |
 
 ## 6. 当前设计的自评（供参考）
 

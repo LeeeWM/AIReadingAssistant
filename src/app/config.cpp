@@ -108,6 +108,16 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         v && v->isNumber() && v->number >= 1.0 && v->number <= 1440.0 &&
         v->number == static_cast<int>(v->number))
         config.idleUnloadMinutes = static_cast<int>(v->number);
+    // Floating window geometry. Out-of-range or non-integer values keep the default, so a
+    // hand-edited file can never produce a window smaller than its own rows.
+    if (const auto* v = parsed->find("popupWidth");
+        v && v->isNumber() && v->number >= kPopupWidthMin && v->number <= kPopupWidthMax &&
+        v->number == static_cast<int>(v->number))
+        config.popupWidth = static_cast<int>(v->number);
+    if (const auto* v = parsed->find("popupHeight");
+        v && v->isNumber() && v->number >= kPopupHeightMin && v->number <= kPopupHeightMax &&
+        v->number == static_cast<int>(v->number))
+        config.popupHeight = static_cast<int>(v->number);
     return config;
 }
 
@@ -120,7 +130,9 @@ std::string serializeConfig(const Config& config) {
            "  \"model\": " + json::quote(toUtf8(config.runtime.model)) + ",\n"
            "  \"prompts\": " + json::quote(toUtf8(config.promptsDir)) + ",\n"
            "  \"lifecycle\": " + json::quote(std::string(lifecycleModeKeyUtf8(config.lifecycle))) + ",\n"
-           "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + "\n}\n";
+           "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + ",\n"
+           "  \"popupWidth\": " + std::to_string(config.popupWidth) + ",\n"
+           "  \"popupHeight\": " + std::to_string(config.popupHeight) + "\n}\n";
 }
 
 bool saveConfig(const Config& config) {
@@ -147,6 +159,45 @@ Config loadConfig() {
     // Normalise the file so the user can see and edit every effective value.
     saveConfig(config);
     return config;
+}
+
+namespace {
+// Folds whatever is already on disk into *config: keys the file does not have keep the value
+// *config came in with, so "missing" and "unreadable" both fall back to the caller's defaults.
+void mergeStoredConfig(Config* config) {
+    if (!config) return;
+    std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
+    if (!in) return;
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    *config = parseConfigJson(bytes, *config);
+}
+} // namespace
+
+// The popup reads and writes only its own two numbers: it never loads the whole config, and a
+// resize never rewrites the fields the user set in the settings window.
+void loadPopupSize(int* width, int* height) {
+    Config config;
+    mergeStoredConfig(&config);
+    if (width) *width = config.popupWidth;
+    if (height) *height = config.popupHeight;
+}
+
+bool savePopupSize(int width, int height) {
+    Config config;
+    config.runtime = rt::defaultConfig();
+    config.promptsDir = defaultPromptsDir();
+    mergeStoredConfig(&config);
+    if (width >= kPopupWidthMin && width <= kPopupWidthMax) config.popupWidth = width;
+    if (height >= kPopupHeightMin && height <= kPopupHeightMax) config.popupHeight = height;
+    return saveConfig(config);
+}
+
+void adoptPopupSize(Config* config) {
+    if (!config) return;
+    Config onDisk;                       // defaults, then whatever the file really says
+    mergeStoredConfig(&onDisk);
+    config->popupWidth = onDisk.popupWidth;
+    config->popupHeight = onDisk.popupHeight;
 }
 
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {

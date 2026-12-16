@@ -15,9 +15,15 @@ constexpr wchar_t kClass[] = L"ReadingAssistantPopup";
 constexpr UINT_PTR kToastTimer = 1;
 constexpr UINT_PTR kNoticeTimer = 2;
 constexpr UINT_PTR kHintTimer = 3;
+constexpr UINT_PTR kLeaveTimer = 4;
 constexpr UINT kEditTargetId = 101;
 constexpr UINT kEditContextId = 102;
 constexpr UINT kHintDelayMs = 300;
+// Grace period between the cursor leaving the result window and it closing: long enough to
+// survive a quick pass across the window, short enough to feel like 欧路's floating lookup.
+constexpr UINT kLeaveDelayMs = 400;
+// Width of the resize bands of the result window, in logical px (see Popup::resizeEdgeFor).
+constexpr int kResizeGrip = 6;
 constexpr wchar_t kSavedLabel[] = L"已收藏 ✓";
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -123,6 +129,45 @@ bool Popup::manualSubmitKey(UINT vk, bool ctrlDown, bool oneLineField) {
     return ctrlDown || oneLineField;
 }
 
+// "Close the window once the cursor leaves it" as a pure transition table (see popup.h).
+// The one rule that matters: the window appears next to the selection while the cursor is
+// still on the selected text, so being outside is not a leave until the cursor has been inside
+// at least once. Everything else is a suppression: 固定, a resize drag, the manual form.
+Popup::LeaveResult Popup::leaveEvent(LeaveState* state, LeaveEvent event, bool pinned,
+                                     bool resultScreen) {
+    if (!state) return LeaveIdle;
+    switch (event) {
+    case LeaveShown:               // a fresh window: the cursor has not been inside yet
+        state->entered = false;
+        state->armed = false;
+        state->dragging = false;
+        return LeaveIdle;
+    case LeaveEnter:
+        state->entered = true;
+        if (!state->armed) return LeaveIdle;
+        state->armed = false;
+        return LeaveCancelHide;
+    case LeaveLeave:
+        if (!resultScreen || pinned || state->dragging || !state->entered || state->armed)
+            return LeaveIdle;
+        state->armed = true;
+        return LeaveArmHide;
+    case LeaveGrace:
+        if (!state->armed) return LeaveIdle;
+        state->armed = false;
+        if (!resultScreen || pinned || state->dragging) return LeaveIdle;
+        return LeaveHide;
+    case LeaveDragBegin:
+        state->dragging = true;
+        state->armed = false;
+        return LeaveCancelHide;
+    case LeaveDragEnd:
+        state->dragging = false;
+        return LeaveIdle;
+    }
+    return LeaveIdle;
+}
+
 Popup::Popup(HINSTANCE instance, Controller* controller)
     : instance_(instance), controller_(controller), theme_(readTheme()) {
     store_ = controller_ ? controller_->store() : nullptr;
@@ -188,6 +233,13 @@ bool Popup::create() {
     dpi_ = GetDpiForWindow(hwnd_);
     if (!dpi_) dpi_ = 96;
     createFonts();
+    // Remember the size the user dragged the window to last time (popupWidth / popupHeight
+    // in config.json). A config without those keys keeps the 420x304 default.
+    {
+        int width = 0, height = 0;
+        loadPopupSize(&width, &height);
+        applySize(width, height);
+    }
     // Borderless EDIT children: the frame is drawn by the popup (drawField) and the
     // background comes from WM_CTLCOLOREDIT, so the fields match the dark/light theme
     // instead of the square white system field.
@@ -397,9 +449,14 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         return L;
     }
 
-    // Result
-    L.width = sc(420);
+    // Result: the window is as wide and as tall as the user dragged it (420x304 logical px
+    // by default). Every row except the body viewport has a constant height, so the viewport
+    // takes whatever is left over: the title row and the mode row stay at the top and the
+    // footer stays on the bottom edge at any size.
+    const int totalH = sizeH_ > 0 ? sc(sizeH_) : sc(kPopupHeightDefault);
+    L.width = sizeW_ > 0 ? sc(sizeW_) : sc(kPopupWidthDefault);
     const int content = L.width - 2 * PAD;
+    const int btnH = sc(32);
     int y = PAD;
 
     // 1. Title row: selection on the left, context tag + close on the right.
@@ -441,9 +498,12 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     }
     y += chipRowH + sc(8);
 
-    // 3. Body viewport: a fixed height, so the rows below never move while text streams in,
-    //    while the context preview is open, or when the answer is empty (error / loading).
-    const int viewportH = sc(124);
+    // 3. Body viewport: the window height minus everything that never changes (title row,
+    //    mode row, meta line, footer, padding). Streaming text, an open context preview and
+    //    an empty answer (error / loading) all live inside it, so nothing else ever moves.
+    const int metaH = lineHeight(dc, fontSmall_);
+    const int belowBody = sc(6) + metaH + sc(8) + sc(1) + sc(8) + btnH + PAD;
+    const int viewportH = std::max(sc(40), totalH - y - belowBody);
     L.body = {PAD, y, L.width - PAD, y + viewportH};
     int cy = 0;
     if (contextOpen_ && hasContextExtra()) {
@@ -509,11 +569,10 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     y += viewportH + sc(6);
 
     // 4. Meta line: notice on the left, timing / cache hint on the right.
-    L.meta = {PAD, y, L.width - PAD, y + lineHeight(dc, fontSmall_)};
+    L.meta = {PAD, y, L.width - PAD, y + metaH};
     y = L.meta.bottom + sc(8);
 
     // 5. Footer: one constant row, every slot is 32px tall in every mode and phase.
-    const int btnH = sc(32);
     L.footerDivider = {PAD, y, L.width - PAD, y + sc(1)};
     y += sc(1) + sc(8);
     L.footer = {PAD, y, L.width - PAD, y + btnH};
@@ -534,16 +593,22 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         L.hits.push_back({{right1 - primaryW, y, right1, y + btnH}, slots[3].cmd, slots[3].label, slots[3].enabled});
     }
 
-    // 6. "…" menu floats above the footer inside the body area: the window never resizes.
+    // 6. "…" menu floats above the footer: the window never resizes for it. A window the user
+    //    dragged to another size gets one extra entry that puts the default size back.
     if (menuOpen_) {
         const int itemH = sc(32), padY = sc(6);
-        const int panelW = textWidth(dc, fontChip_, L"打开生词本") + sc(44);
-        const int panelH = padY * 2 + itemH * 3;
+        std::vector<std::pair<int, const wchar_t*>> items = {
+            {CmdContext, L"查看原句"}, {CmdManual, L"手动查询"}, {CmdLearning, L"打开生词本"}};
+        const bool customSize = (sizeW_ > 0 && sizeW_ != kPopupWidthDefault) ||
+                                (sizeH_ > 0 && sizeH_ != kPopupHeightDefault);
+        if (customSize) items.push_back({CmdResetSize, L"重置窗口大小"});
+        int panelW = 0;
+        for (const auto& item : items)
+            panelW = std::max(panelW, textWidth(dc, fontChip_, item.second));
+        panelW += sc(44);
+        const int panelH = padY * 2 + itemH * int(items.size());
         const int bottom = L.footerDivider.top - sc(6);
         L.menu = {PAD, bottom - panelH, PAD + panelW, bottom};
-        const std::pair<int, const wchar_t*> items[3] = {{CmdContext, L"查看原句"},
-                                                         {CmdManual, L"手动查询"},
-                                                         {CmdLearning, L"打开生词本"}};
         int iy = L.menu.top + padY;
         for (const auto& [cmd, label] : items) {
             const RECT r{L.menu.left + sc(4), iy, L.menu.right - sc(4), iy + itemH};
@@ -574,6 +639,7 @@ void Popup::placeBeside(const RECT& anchor, int width, int height) {
     const HMONITOR monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
     GetMonitorInfoW(monitor, &mi);
     const RECT& work = mi.rcWork;
+    fitToWorkArea(work, &width, &height);   // a size dragged on a bigger monitor still fits here
     const int margin = sc(8), gap = sc(12);
     int x = clampInt(anchor.left, work.left + margin, std::max(work.left + margin, work.right - width - margin));
     int y = anchor.bottom + gap;
@@ -594,16 +660,156 @@ void Popup::placeNearCursor(int width, int height) {
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
+void Popup::fitToWorkArea(const RECT& work, int* width, int* height) {
+    // A size the user chose on a bigger monitor (or before a DPI change) never overflows the
+    // work area of the monitor the window is on now: it shrinks and stays shrunk.
+    const int maxW = std::min(sc(kPopupWidthMax),
+                              std::max(sc(kPopupWidthMin), int(work.right - work.left)));
+    const int maxH = std::min(sc(kPopupHeightMax),
+                              std::max(sc(kPopupHeightMin), int(work.bottom - work.top)));
+    if (*width > maxW) {
+        *width = maxW;
+        sizeW_ = clampInt(MulDiv(*width, 96, int(dpi_)), kPopupWidthMin, kPopupWidthMax);
+    }
+    if (*height > maxH) {
+        *height = maxH;
+        sizeH_ = clampInt(MulDiv(*height, 96, int(dpi_)), kPopupHeightMin, kPopupHeightMax);
+    }
+}
+
 void Popup::clampIntoWorkArea(int width, int height) {
     RECT current{};
     GetWindowRect(hwnd_, &current);
-    MONITORINFO mi{sizeof(MONITORINFO)};
-    GetMonitorInfoW(MonitorFromRect(&current, MONITOR_DEFAULTTONEAREST), &mi);
-    const RECT& work = mi.rcWork;
+    const RECT work = workArea();
+    fitToWorkArea(work, &width, &height);
     const int margin = sc(8);
     int x = clampInt(current.left, work.left + margin, std::max(work.left + margin, work.right - width - margin));
     int y = clampInt(current.top, work.top + margin, std::max(work.top + margin, work.bottom - height - margin));
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+}
+
+// ---------- floating window geometry ----------
+
+RECT Popup::workArea() const {
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    bool ok = false;
+    if (hwnd_) {
+        ok = GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi) != FALSE;
+    } else {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        ok = GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi) != FALSE;
+    }
+    if (!ok || mi.rcWork.right <= mi.rcWork.left || mi.rcWork.bottom <= mi.rcWork.top) {
+        const RECT fallback{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        return fallback;
+    }
+    return mi.rcWork;
+}
+
+// The size the user chose is kept in logical px at 96 dpi, so it scales with the DPI. Every
+// path that changes it goes through here: the minimum keeps the title row, the mode row and
+// the footer usable, the maximum is the work area of the current monitor (capped by the hard
+// limits the config file enforces too, so a size that fits the screen can always be stored).
+void Popup::applySize(int logicalWidth, int logicalHeight) {
+    const RECT work = workArea();
+    const int maxW = clampInt(MulDiv(int(work.right - work.left), 96, int(dpi_)),
+                              kPopupWidthMin, kPopupWidthMax);
+    const int maxH = clampInt(MulDiv(int(work.bottom - work.top), 96, int(dpi_)),
+                              kPopupHeightMin, kPopupHeightMax);
+    const int wantW = logicalWidth > 0 ? logicalWidth : kPopupWidthDefault;
+    const int wantH = logicalHeight > 0 ? logicalHeight : kPopupHeightDefault;
+    sizeW_ = clampInt(wantW, kPopupWidthMin, maxW);
+    sizeH_ = clampInt(wantH, kPopupHeightMin, maxH);
+}
+
+int Popup::resizeEdgeFor(POINT client, const RECT& clientRect, int grip) {
+    if (grip <= 0) return EdgeNone;
+    if (client.x < clientRect.left || client.y < clientRect.top ||
+        client.x >= clientRect.right || client.y >= clientRect.bottom)
+        return EdgeNone;
+    int edge = EdgeNone;
+    if (client.x >= clientRect.right - grip) edge |= EdgeRight;
+    if (client.y >= clientRect.bottom - grip) edge |= EdgeBottom;
+    return edge;
+}
+
+int Popup::resizeEdgeAt(POINT client) const {
+    if (screen_ != Screen::Result || !hwnd_) return EdgeNone;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    return resizeEdgeFor(client, rc, sc(kResizeGrip));
+}
+
+// Grabbing an edge takes the capture instead of entering a non-client move loop: no
+// WM_NCLBUTTONDOWN, so the window is never activated by a resize (WM_MOUSEACTIVATE answers
+// MA_NOACTIVATE for the same band).
+void Popup::beginResize(int edge, POINT) {
+    if (!hwnd_ || resizing_ || !edge) return;
+    resizing_ = true;
+    resizeEdge_ = edge;
+    GetCursorPos(&resizeStartCursor_);
+    GetWindowRect(hwnd_, &resizeStartRect_);
+    SetCapture(hwnd_);
+    feedLeave(LeaveDragBegin);
+}
+
+void Popup::updateResize() {
+    if (!resizing_) return;
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    int w = int(resizeStartRect_.right - resizeStartRect_.left);
+    int h = int(resizeStartRect_.bottom - resizeStartRect_.top);
+    if (resizeEdge_ & EdgeRight) w += cursor.x - resizeStartCursor_.x;
+    if (resizeEdge_ & EdgeBottom) h += cursor.y - resizeStartCursor_.y;
+    // The drag only ever moves the bottom-right corner: the top-left corner stays where the
+    // popup was placed next to the selection. applySize clamps, refresh repaints and resizes.
+    applySize(MulDiv(w, 96, int(dpi_)), MulDiv(h, 96, int(dpi_)));
+    refresh();
+}
+
+void Popup::endResize() {
+    if (!resizing_) return;
+    resizing_ = false;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    feedLeave(LeaveDragEnd);
+    // Remember the size the user chose; a reset goes back to the defaults. A press on the band
+    // that never moved writes nothing, so a stray click on the edge costs no disk write.
+    const bool moved = sc(sizeW_) != int(resizeStartRect_.right - resizeStartRect_.left) ||
+                       sc(sizeH_) != int(resizeStartRect_.bottom - resizeStartRect_.top);
+    if (moved && sizeW_ > 0 && sizeH_ > 0) savePopupSize(sizeW_, sizeH_);
+    // The capture swallowed the WM_MOUSELEAVE of the drag, so the cursor is evaluated here:
+    // releasing the button outside the window closes it like any other leave.
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    RECT window{};
+    GetWindowRect(hwnd_, &window);
+    if (!PtInRect(&window, cursor)) feedLeave(LeaveLeave);
+    refresh();
+}
+
+// ---------- mouse-leave auto hide ----------
+
+void Popup::resetLeave() {
+    if (hwnd_) KillTimer(hwnd_, kLeaveTimer);
+    feedLeave(LeaveShown);
+}
+
+Popup::LeaveResult Popup::feedLeave(LeaveEvent event) {
+    const LeaveResult result = leaveEvent(&leave_, event, pinned_, screen_ == Screen::Result);
+    if (hwnd_) {
+        if (result == LeaveArmHide) SetTimer(hwnd_, kLeaveTimer, kLeaveDelayMs, nullptr);
+        else if (result == LeaveCancelHide) KillTimer(hwnd_, kLeaveTimer);
+    }
+    return result;
+}
+
+void Popup::hideFromLeave() {
+    const bool busy = phase_ == Phase::Querying || phase_ == Phase::LoadingModel;
+    const bool wasResult = screen_ == Screen::Result;
+    hide();
+    // Same teardown as losing the focus: a generation in flight is cancelled.
+    if (wasResult && busy && controller_) controller_->cancel();
 }
 
 void Popup::syncEditVisibility(const Layout& L) {
@@ -709,6 +915,23 @@ void Popup::drawCheck(HDC dc, int left, int centerY, COLORREF color) const {
     MoveToEx(dc, left, centerY, nullptr);
     LineTo(dc, left + w, centerY + sc(4));
     LineTo(dc, left + sc(10), centerY - sc(4));
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+// Three nested diagonal strokes in the bottom-right corner: the only hint that the result
+// window can be dragged bigger. Drawn inside the padding, so it never touches a button.
+void Popup::drawResizeGrip(HDC dc, const RECT& client) const {
+    if (screen_ != Screen::Result) return;
+    const int inset = sc(4), step = sc(3);
+    HPEN pen = CreatePen(PS_SOLID, 1, theme_.line);
+    const HGDIOBJ old = SelectObject(dc, pen);
+    for (int i = 0; i < 3; ++i) {
+        const int x = int(client.right) - inset - i * step;
+        const int y = int(client.bottom) - inset - i * step;
+        MoveToEx(dc, x - step, y, nullptr);
+        LineTo(dc, x + 1, y - step);
+    }
     SelectObject(dc, old);
     DeleteObject(pen);
 }
@@ -840,6 +1063,7 @@ void Popup::paint(HDC target) {
     } else {
         paintResult(dc, L, rc);
     }
+    drawResizeGrip(dc, rc);
 
     BitBlt(target, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, oldBitmap);
@@ -1059,6 +1283,12 @@ void Popup::execute(int cmd) {
         }
         break;
     case CmdPin: pinned_ = !pinned_; refresh(); break;
+    case CmdResetSize:
+        menuOpen_ = false;
+        applySize(kPopupWidthDefault, kPopupHeightDefault);
+        savePopupSize(sizeW_, sizeH_);
+        refresh();
+        break;
     case CmdClose: hide(); break;
     case CmdManual:
         menuOpen_ = false;
@@ -1203,6 +1433,7 @@ void Popup::showToast(const std::wstring& message) {
     ShowWindow(editContext_, SW_HIDE);
     toast_ = message;
     screen_ = Screen::Toast;
+    resetLeave();
     HDC dc = GetDC(hwnd_);
     const Layout L = computeLayout(dc);
     ReleaseDC(hwnd_, dc);
@@ -1217,6 +1448,7 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
     const bool wasVisible = screen_ != Screen::Hidden;
     if (screen_ == Screen::Toast) KillTimer(hwnd_, kToastTimer);
     screen_ = Screen::Manual;
+    resetLeave();
     manualError_ = false;
     // Only a real notice (capture issue / validation error) is shown; an empty hint means
     // no instruction block above the fields.
@@ -1244,6 +1476,11 @@ void Popup::hide() {
     KillTimer(hwnd_, kToastTimer);
     KillTimer(hwnd_, kNoticeTimer);
     KillTimer(hwnd_, kHintTimer);
+    KillTimer(hwnd_, kLeaveTimer);
+    if (resizing_) {                        // a hide in the middle of a drag: drop the capture
+        resizing_ = false;
+        if (GetCapture() == hwnd_) ReleaseCapture();
+    }
     notice_.clear();
     screen_ = Screen::Hidden;
     hoverCmd_ = CmdNone;
@@ -1251,6 +1488,7 @@ void Popup::hide() {
     hintCmd_ = CmdNone;
     menuOpen_ = false;
     scrollY_ = 0;
+    resetLeave();                           // the next show starts with "the cursor is outside"
     ShowWindow(editTarget_, SW_HIDE);
     ShowWindow(editContext_, SW_HIDE);
     ShowWindow(hwnd_, SW_HIDE);
@@ -1285,6 +1523,9 @@ void Popup::onUpdate(const Update& u) {
         saved_ = false; cacheHit_ = false; menuOpen_ = false; hintCmd_ = CmdNone;
         phase_ = Phase::Querying;
         screen_ = Screen::Result;
+        // A new result window starts with "the cursor has not been inside yet", so it never
+        // closes on its own while the cursor is still sitting on the selected text.
+        resetLeave();
         anchor_ = u.anchor; hasAnchor_ = u.hasAnchor;
         HDC dc = GetDC(hwnd_);
         const Layout L = computeLayout(dc);
@@ -1353,6 +1594,7 @@ void Popup::testInject(int scenario) {
     hintCmd_ = hoverCmd_ = pressedCmd_ = CmdNone;
     scrollY_ = 0;
     screen_ = Screen::Result;
+    resetLeave();
 
     const std::wstring tryingContext = L"The plan looked simple. She found his attitude rather trying. Nobody argued.";
     if (scenario == 10) {                  // the manual query form, filled in
@@ -1479,6 +1721,7 @@ void Popup::testOpenManual(const std::wstring& selected, const std::wstring& con
     menuOpen_ = contextOpen_ = pinned_ = false;
     hoverCmd_ = pressedCmd_ = hintCmd_ = CmdNone;
     screen_ = Screen::Manual;
+    resetLeave();
     snapshot_.selected = selected;
     snapshot_.context = context;
 }
@@ -1496,18 +1739,29 @@ void Popup::testSetMode(Mode mode) {
     if (hwnd_) refresh();
 }
 
-Popup::ProbeLayout Popup::testLayout() {
+Popup::ProbeLayout Popup::testLayout(int logicalWidth, int logicalHeight) {
     ProbeLayout out;
     if (!testHook_) return out;
     if (!fontBody_) createFonts();
+    // A probe can ask for another size without keeping it: the layout is pure geometry.
+    const int savedW = sizeW_, savedH = sizeH_;
+    if (logicalWidth > 0) sizeW_ = logicalWidth;
+    if (logicalHeight > 0) sizeH_ = logicalHeight;
     HDC dc = GetDC(nullptr);
-    if (!dc) return out;
+    if (!dc) { sizeW_ = savedW; sizeH_ = savedH; return out; }
     const Layout L = computeLayout(dc);
     ReleaseDC(nullptr, dc);
+    sizeW_ = savedW; sizeH_ = savedH;
     out.width = L.width;
     out.height = L.height;
+    out.titleRow = L.titleRow;
+    out.chipRow = L.chipRow;
+    out.body = L.body;
+    out.meta = L.meta;
     out.footer = L.footer;
     out.divider = L.footerDivider;
+    out.editTarget = L.editTarget;
+    out.editContext = L.editContext;
     out.hint = L.manualHint;
     for (const auto& hit : L.hits)
         out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled, hit.primary});
@@ -1516,6 +1770,26 @@ Popup::ProbeLayout Popup::testLayout() {
             out.rows.push_back({block.style, block.label, block.text, block.r.top, block.r.bottom,
                                 block.labelR.right, block.textR.left});
     return out;
+}
+
+void Popup::testResize(int logicalWidth, int logicalHeight) {
+    if (!testHook_) return;
+    applySize(logicalWidth, logicalHeight);
+    if (hwnd_) refresh();
+}
+
+void Popup::testSetPinned(bool pinned) {
+    if (!testHook_) return;
+    pinned_ = pinned;
+    if (hwnd_) refresh();
+}
+
+Popup::LeaveResult Popup::testLeave(LeaveEvent event) {
+    if (!testHook_) return LeaveIdle;
+    // Mirrors the window path: the grace timer firing is what closes the window.
+    const LeaveResult result = feedLeave(event);
+    if (result == LeaveHide) hideFromLeave();
+    return result;
 }
 
 // ---------- window procedures ----------
@@ -1582,12 +1856,17 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_APP + 31:
         if (testHook_) testInject(int(w));
         return 0;
+    // Test hook only: resize to (w, l) logical px through the same clamp a mouse drag uses.
+    case WM_APP + 32:
+        if (testHook_) testResize(int(w), int(l));
+        return 0;
     case WM_APP_UPDATE: {
         const auto* update = reinterpret_cast<Update*>(l);
         if (update) { onUpdate(*update); delete update; }
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (resizing_) { updateResize(); return 0; }   // the capture feeds the drag
         POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         const Hit* hit = hitAt(pt);
         const int cmd = hit ? hit->cmd : int(CmdNone);
@@ -1604,6 +1883,8 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&track);
         }
+        // From here on the window may close when the cursor leaves it (never while pinned).
+        feedLeave(LeaveEnter);
         return 0;
     }
     case WM_MOUSELEAVE:
@@ -1614,21 +1895,43 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             hintCmd_ = CmdNone;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
+        // Arms the grace timer: the window closes ~400 ms later unless the cursor comes back.
+        feedLeave(LeaveLeave);
         return 0;
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT) {
             POINT pt{};
             GetCursorPos(&pt);
             ScreenToClient(hwnd_, &pt);
-            SetCursor(LoadCursorW(nullptr, hitAt(pt) ? IDC_HAND : IDC_ARROW));
+            const bool hit = hitAt(pt) != nullptr;
+            const int edge = resizing_ ? resizeEdge_ : (hit ? EdgeNone : resizeEdgeAt(pt));
+            if (edge) {
+                const wchar_t* id = edge == (EdgeRight | EdgeBottom) ? IDC_SIZENWSE
+                                  : edge == EdgeRight ? IDC_SIZEWE : IDC_SIZENS;
+                SetCursor(LoadCursorW(nullptr, id));
+            } else {
+                SetCursor(LoadCursorW(nullptr, hit ? IDC_HAND : IDC_ARROW));
+            }
             return TRUE;
         }
         break;
-    case WM_LBUTTONDOWN:
-        onClick(POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+    case WM_LBUTTONDOWN: {
+        const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (resizing_) return 0;
+        if (!hitAt(pt)) {
+            // No button lives in the edge bands: this press starts a resize drag instead.
+            const int edge = resizeEdgeAt(pt);
+            if (edge) { beginResize(edge, pt); return 0; }
+        }
+        onClick(pt);
         return 0;
+    }
     case WM_LBUTTONUP:
+        if (resizing_) { endResize(); return 0; }
         if (pressedCmd_) { pressedCmd_ = CmdNone; InvalidateRect(hwnd_, nullptr, FALSE); }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (resizing_ && reinterpret_cast<HWND>(l) != hwnd_) endResize();
         return 0;
     case WM_MOUSEWHEEL: {
         if (screen_ == Screen::Result) {
@@ -1666,7 +1969,8 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         if (screen_ == Screen::Manual) return MA_ACTIVATE;
         if (screen_ == Screen::Toast) return MA_NOACTIVATE;
         POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-        if (hitAt(pt)) return MA_NOACTIVATE;   // buttons work without stealing focus
+        if (hitAt(pt)) return MA_NOACTIVATE;      // buttons work without stealing focus
+        if (resizeEdgeAt(pt)) return MA_NOACTIVATE;   // an edge drag works without focus too
         return MA_ACTIVATE;
     }
     case WM_ACTIVATE: {
@@ -1701,6 +2005,19 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             if (!modeChipHint(hoverCmd_).empty() && hintCmd_ != hoverCmd_) {
                 hintCmd_ = hoverCmd_;
                 InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (w == kLeaveTimer) {
+            KillTimer(hwnd_, kLeaveTimer);
+            if (feedLeave(LeaveGrace) == LeaveHide) {
+                // The cursor can come back between the leave and this tick: only a cursor that
+                // really is outside the window closes it.
+                POINT cursor{};
+                GetCursorPos(&cursor);
+                RECT window{};
+                GetWindowRect(hwnd_, &window);
+                if (!PtInRect(&window, cursor)) hideFromLeave();
             }
             return 0;
         }

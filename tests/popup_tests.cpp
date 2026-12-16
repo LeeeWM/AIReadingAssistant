@@ -1,4 +1,5 @@
 #include "check.h"
+#include "app/config.h"
 #include "app/popup.h"
 #include <string>
 #include <vector>
@@ -380,6 +381,303 @@ int main() {
         CHECK(!Popup::manualSubmitKey(VK_RETURN, false, false));   // newline in 原句 stays one
         CHECK(!Popup::manualSubmitKey('A', true, true));
         CHECK(!Popup::manualSubmitKey(VK_ESCAPE, true, true));
+    }
+
+    // ---- resizing: only the body viewport follows the window, the chrome stays put ----
+    {
+        popup.testResize(0, 0);                    // start from the default 420x304 (96 dpi)
+        popup.testInject(1);                       // word result
+        auto def = popup.testLayout();
+        CHECK(def.width == 420 && def.height == 304);
+        CHECK(def.body.bottom - def.body.top == 124);
+
+        // Dragged wider (720x304): the rows keep their heights, the body gets wider, the
+        // footer stays on the bottom edge with the right-hand pair against the right padding.
+        auto wide = popup.testLayout(720, 304);
+        CHECK(wide.width == 720 && wide.height == 304);
+        CHECK(wide.titleRow.left == def.titleRow.left && wide.titleRow.top == def.titleRow.top);
+        CHECK(wide.titleRow.bottom == def.titleRow.bottom);
+        CHECK(wide.titleRow.right == 720);              // the title row spans the wider window
+        CHECK(wide.chipRow.top == def.chipRow.top && wide.chipRow.bottom == def.chipRow.bottom);
+        CHECK(wide.chipRow.right == 720 - 14);
+        CHECK(wide.body.left == 14 && wide.body.right == 720 - 14);
+        CHECK(wide.body.bottom - wide.body.top == def.body.bottom - def.body.top);
+        CHECK(wide.body.bottom <= wide.meta.top && wide.meta.bottom <= wide.divider.top);
+        CHECK(wide.footer.bottom == 304 - 14);
+        auto wideFooter = footerOf(wide);
+        CHECK(wideFooter.size() == 4);
+        CHECK(wideFooter[0].rect.left == 14);
+        CHECK(wideFooter[3].rect.right == 720 - 14);
+        CHECK(wideFooter[1].rect.right < wideFooter[2].rect.left);   // never collide
+        for (const auto& hit : wideFooter) {
+            CHECK(hit.rect.bottom - hit.rect.top >= 32);
+            CHECK(hit.rect.top == wideFooter[0].rect.top);
+            CHECK(hit.rect.bottom == wideFooter[0].rect.bottom);
+        }
+
+        // Dragged taller (420x520): the body viewport takes all the new height, everything
+        // below it — meta line, footer rule, one-row footer — moves down with the bottom edge.
+        auto tall = popup.testLayout(420, 520);
+        CHECK(tall.width == 420 && tall.height == 520);
+        CHECK(same(tall.titleRow, def.titleRow));
+        CHECK(same(tall.chipRow, def.chipRow));        // same size: the top rows are identical
+        CHECK(tall.body.top == def.body.top);
+        CHECK(tall.body.bottom - tall.body.top == 124 + (520 - 304));
+        CHECK(tall.meta.top == tall.body.bottom + 6);
+        CHECK(tall.footer.bottom == 520 - 14);
+        CHECK(tall.footer.bottom <= 520);
+        auto tallFooter = footerOf(tall);
+        CHECK(tallFooter.size() == 4);
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(tallFooter[i].rect.left == footerBase[i].rect.left);
+            CHECK(tallFooter[i].rect.right == footerBase[i].rect.right);
+            CHECK(tallFooter[i].rect.bottom - tallFooter[i].rect.top >= 32);
+            CHECK(tallFooter[i].rect.top == tallFooter[0].rect.top);
+        }
+
+        // One size never leaks into another: the probe does not keep what it was asked for.
+        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 304);
+    }
+
+    // ---- minimum size: still a usable title row, mode row, viewport and footer ----
+    {
+        popup.testResize(100, 50);                 // far below the minimum
+        auto tiny = popup.testLayout();
+        CHECK(tiny.width == 340 && tiny.height == 220);
+        CHECK(tiny.titleRow.top == 14);
+        CHECK(tiny.titleRow.bottom <= tiny.chipRow.top);
+        CHECK(tiny.chipRow.bottom <= tiny.body.top);
+        CHECK(tiny.body.bottom <= tiny.meta.top);
+        CHECK(tiny.meta.bottom <= tiny.divider.top);
+        CHECK(tiny.footer.bottom == 220 - 14);
+        CHECK(tiny.body.bottom - tiny.body.top >= 40);
+        auto tinyFooter = footerOf(tiny);
+        CHECK(tinyFooter.size() == 4);
+        for (const auto& hit : tinyFooter) {
+            CHECK(hit.rect.bottom - hit.rect.top >= 32);
+            CHECK(hit.rect.top == tinyFooter[0].rect.top);
+            CHECK(hit.rect.right <= 340 - 14);
+        }
+        CHECK(tinyFooter[1].rect.right < tinyFooter[2].rect.left);   // no overlap at 340
+        // The close button and all five mode chips still fit inside the window.
+        CHECK(find(tiny, cmd::kClose)->rect.right == 340 - 14);
+        for (int i = 0; i < 5; ++i) {
+            const Popup::ProbeHit* chip = find(tiny, cmd::kWord + i);
+            CHECK(chip != nullptr);
+            CHECK(chip->rect.right <= 340 - 14);
+            CHECK(chip->rect.bottom - chip->rect.top >= 32);
+        }
+        // The answer rows wrap inside the narrower body instead of running out of the window.
+        popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的，难相处的，让人受不了的\n整句：她发现他的态度相当令人心烦。");
+        auto tinyRows = popup.testLayout();
+        CHECK(tinyRows.rows.size() == 3);
+        for (const auto& row : tinyRows.rows) CHECK(row.textLeft < 340 - 14);
+
+        // The size the drag would store is the clamped one, and it is remembered.
+        popup.testResize(3000, 2000);
+        auto huge = popup.testLayout();
+        CHECK(huge.width <= GetSystemMetrics(SM_CXSCREEN));
+        CHECK(huge.height <= GetSystemMetrics(SM_CYSCREEN));
+        CHECK(huge.width >= 340 && huge.height >= 220);
+        // Whatever the clamp produced is a size config.json accepts: savePopupSize() only
+        // stores values inside these limits, so a drag always survives a restart.
+        CHECK(huge.width >= kPopupWidthMin && huge.width <= kPopupWidthMax);
+        CHECK(huge.height >= kPopupHeightMin && huge.height <= kPopupHeightMax);
+        CHECK(popup.testLayout().width == huge.width);      // kept, not probed
+        popup.testResize(0, 0);
+        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 304);
+    }
+
+    // ---- the "…" menu in a resized window, plus the entry that puts the size back ----
+    {
+        popup.testResize(600, 420);
+        popup.testInject(1);
+        popup.testOpenMenu(true);
+        auto custom = popup.testLayout();
+        popup.testOpenMenu(false);
+        CHECK(custom.width == 600 && custom.height == 420);
+        const Popup::ProbeHit* reset = findLabel(custom, L"重置窗口大小");
+        CHECK(reset != nullptr);
+        CHECK(reset->cmd == 19);                   // CmdResetSize
+        CHECK(reset->enabled);
+        CHECK(reset->rect.bottom - reset->rect.top >= 32);
+        CHECK(reset->rect.bottom <= custom.divider.top);       // never covers the footer
+        CHECK(reset->rect.top >= 0);
+        const wchar_t* resizedItems[3] = {L"查看原句", L"手动查询", L"打开生词本"};
+        for (int i = 0; i < 3; ++i) {
+            const Popup::ProbeHit* item = findLabel(custom, resizedItems[i]);
+            CHECK(item != nullptr);
+            CHECK(item->rect.bottom <= reset->rect.top);
+            CHECK(item->rect.bottom - item->rect.top >= 32);
+        }
+        // At the default size there is nothing to reset, so the entry is not offered.
+        popup.testResize(0, 0);
+        popup.testOpenMenu(true);
+        auto standard = popup.testLayout();
+        popup.testOpenMenu(false);
+        CHECK(findLabel(standard, L"重置窗口大小") == nullptr);
+    }
+
+    // ---- the manual form keeps its own size, whatever the result window was dragged to ----
+    {
+        popup.testResize(700, 500);
+        popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
+        auto resized = popup.testLayout();
+        popup.testResize(0, 0);
+        popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
+        auto plain = popup.testLayout();
+        CHECK(resized.width == 430 && resized.height == plain.height);
+        // The two EDIT children are laid out in the same place: syncEditVisibility() moves
+        // them from these very rectangles on every refresh.
+        CHECK(same(resized.editTarget, plain.editTarget));
+        CHECK(same(resized.editContext, plain.editContext));
+        CHECK(resized.editTarget.right == 430 - 14);
+        CHECK(resized.editContext.bottom <= find(resized, cmd::kRun)->rect.top);
+        CHECK(find(resized, cmd::kRun)->rect.bottom == resized.height - 14);
+        // A result window that comes back after the manual form still remembers its size.
+        popup.testResize(600, 400);
+        popup.testInject(1);
+        CHECK(popup.testLayout().width == 600 && popup.testLayout().height == 400);
+        popup.testResize(0, 0);
+    }
+
+    // ---- resize bands: right edge, bottom edge and the bottom-right corner only ----
+    {
+        const RECT rc{0, 0, 420, 304};
+        const int grip = 6;
+        CHECK(Popup::resizeEdgeFor(POINT{200, 100}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{417, 100}, rc, grip) == Popup::EdgeRight);
+        CHECK(Popup::resizeEdgeFor(POINT{413, 100}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{414, 100}, rc, grip) == Popup::EdgeRight);  // band starts here
+        CHECK(Popup::resizeEdgeFor(POINT{413, 100}, rc, 10) == Popup::EdgeRight);
+        CHECK(Popup::resizeEdgeFor(POINT{200, 302}, rc, grip) == Popup::EdgeBottom);
+        CHECK(Popup::resizeEdgeFor(POINT{418, 303}, rc, grip) ==
+              (Popup::EdgeRight | Popup::EdgeBottom));
+        // Left and top never resize: the window only grows away from the selection.
+        CHECK(Popup::resizeEdgeFor(POINT{1, 1}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{0, 100}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{-5, 100}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{420, 100}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{200, 304}, rc, grip) == Popup::EdgeNone);
+        CHECK(Popup::resizeEdgeFor(POINT{200, 100}, rc, 0) == Popup::EdgeNone);
+        // No button of the footer sits in a grab band, so a press never turns into a drag.
+        popup.testInject(1);
+        auto l = popup.testLayout();
+        const RECT client{0, 0, l.width, l.height};
+        for (const auto& hit : footerOf(l)) {
+            const POINT center{(hit.rect.left + hit.rect.right) / 2,
+                               (hit.rect.top + hit.rect.bottom) / 2};
+            const POINT rightEdge{hit.rect.right - 1, center.y};
+            const POINT bottomEdge{center.x, hit.rect.bottom - 1};
+            CHECK(Popup::resizeEdgeFor(center, client, grip) == Popup::EdgeNone);
+            CHECK(Popup::resizeEdgeFor(rightEdge, client, grip) == Popup::EdgeNone);
+            CHECK(Popup::resizeEdgeFor(bottomEdge, client, grip) == Popup::EdgeNone);
+        }
+        // The bottom-right corner of the window itself is a grab area (and empty).
+        CHECK(Popup::resizeEdgeFor(POINT{l.width - 2, l.height - 2}, client, grip) ==
+              (Popup::EdgeRight | Popup::EdgeBottom));
+    }
+
+    // ---- mouse leave state machine (pure): the cursor must have been inside first ----
+    {
+        using E = Popup::LeaveEvent;
+        Popup::LeaveState s{};
+        // Shown while the cursor is still over the selected text: leaving changes nothing.
+        CHECK(Popup::leaveEvent(&s, E::LeaveShown, false, true) == Popup::LeaveIdle);
+        CHECK(!s.entered && !s.armed);
+        CHECK(Popup::leaveEvent(&s, E::LeaveLeave, false, true) == Popup::LeaveIdle);
+        CHECK(!s.armed);
+        // The cursor comes in: from now on leaving arms the grace timer.
+        CHECK(Popup::leaveEvent(&s, E::LeaveEnter, false, true) == Popup::LeaveIdle);
+        CHECK(s.entered);
+        CHECK(Popup::leaveEvent(&s, E::LeaveLeave, false, true) == Popup::LeaveArmHide);
+        CHECK(s.armed);
+        // Coming back before the timer fires cancels the hide.
+        CHECK(Popup::leaveEvent(&s, E::LeaveEnter, false, true) == Popup::LeaveCancelHide);
+        CHECK(!s.armed && s.entered);
+        // Leaving again and letting the timer fire closes the window.
+        CHECK(Popup::leaveEvent(&s, E::LeaveLeave, false, true) == Popup::LeaveArmHide);
+        CHECK(Popup::leaveEvent(&s, E::LeaveGrace, false, true) == Popup::LeaveHide);
+        CHECK(!s.armed);
+        // A grace tick that was not armed never closes anything.
+        CHECK(Popup::leaveEvent(&s, E::LeaveGrace, false, true) == Popup::LeaveIdle);
+        // With the cursor back inside, another leave arms again.
+        CHECK(Popup::leaveEvent(&s, E::LeaveEnter, false, true) == Popup::LeaveIdle);
+        CHECK(Popup::leaveEvent(&s, E::LeaveLeave, false, true) == Popup::LeaveArmHide);
+
+        // 固定: neither the leave nor an already armed timer closes the window.
+        Popup::LeaveState pinnedState{};
+        Popup::leaveEvent(&pinnedState, E::LeaveShown, true, true);
+        Popup::leaveEvent(&pinnedState, E::LeaveEnter, true, true);
+        CHECK(Popup::leaveEvent(&pinnedState, E::LeaveLeave, true, true) == Popup::LeaveIdle);
+        CHECK(!pinnedState.armed);
+        pinnedState.armed = true;                  // armed, then 固定 was pressed
+        CHECK(Popup::leaveEvent(&pinnedState, E::LeaveGrace, true, true) == Popup::LeaveIdle);
+        CHECK(!pinnedState.armed);
+
+        // A resize drag suppresses the hide and is re-evaluated when the button is released.
+        Popup::LeaveState drag{};
+        Popup::leaveEvent(&drag, E::LeaveShown, false, true);
+        Popup::leaveEvent(&drag, E::LeaveEnter, false, true);
+        CHECK(Popup::leaveEvent(&drag, E::LeaveDragBegin, false, true) == Popup::LeaveCancelHide);
+        CHECK(drag.dragging && !drag.armed);
+        CHECK(Popup::leaveEvent(&drag, E::LeaveLeave, false, true) == Popup::LeaveIdle);
+        drag.armed = true;                         // even an armed timer is ignored while dragging
+        CHECK(Popup::leaveEvent(&drag, E::LeaveGrace, false, true) == Popup::LeaveIdle);
+        CHECK(drag.dragging && !drag.armed);
+        CHECK(Popup::leaveEvent(&drag, E::LeaveDragEnd, false, true) == Popup::LeaveIdle);
+        CHECK(!drag.dragging);
+        // Releasing outside the window is a leave again.
+        CHECK(Popup::leaveEvent(&drag, E::LeaveLeave, false, true) == Popup::LeaveArmHide);
+        CHECK(Popup::leaveEvent(&drag, E::LeaveGrace, false, true) == Popup::LeaveHide);
+
+        // The manual form and toasts are never closed by the mouse.
+        Popup::LeaveState manual{};
+        Popup::leaveEvent(&manual, E::LeaveShown, false, false);
+        Popup::leaveEvent(&manual, E::LeaveEnter, false, false);
+        CHECK(Popup::leaveEvent(&manual, E::LeaveLeave, false, false) == Popup::LeaveIdle);
+        manual.armed = true;
+        CHECK(Popup::leaveEvent(&manual, E::LeaveGrace, false, false) == Popup::LeaveIdle);
+        // A fresh show forgets everything the cursor did before it.
+        Popup::leaveEvent(&manual, E::LeaveShown, false, true);
+        CHECK(!manual.entered && !manual.armed && !manual.dragging);
+    }
+
+    // ---- the same rules through the popup itself (test hook, no window needed) ----
+    {
+        using E = Popup::LeaveEvent;
+        popup.testInject(1);                       // word result, not pinned
+        CHECK(popup.visible());
+        // The cursor has not been inside yet: the popup never closes by itself.
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
+        CHECK(popup.visible());
+        // After the first enter it closes on leave, once the grace period has passed.
+        CHECK(popup.testLeave(E::LeaveEnter) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveArmHide);
+        CHECK(popup.visible());
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveHide);
+        CHECK(!popup.visible());
+
+        // 固定 keeps it on screen until it is unpinned again.
+        popup.testInject(1);
+        popup.testSetPinned(true);
+        CHECK(popup.testLeave(E::LeaveEnter) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
+        CHECK(popup.visible());
+        popup.testSetPinned(false);
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveArmHide);
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveHide);
+        CHECK(!popup.visible());
+
+        // The manual form is left alone: it closes on focus loss, not on mouse leave.
+        popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
+        CHECK(popup.testLeave(E::LeaveEnter) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
+        CHECK(popup.visible());
+        popup.testResize(0, 0);
     }
 
     std::cout << checks << " popup checks passed\n";

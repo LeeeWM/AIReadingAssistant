@@ -14,6 +14,17 @@ const char* lifecycleModeKeyUtf8(LifecycleMode mode);
 std::wstring lifecycleModeLabel(LifecycleMode mode);
 bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out);
 
+// Geometry of the floating lookup window, in logical px at 96 dpi (scaled by sc() at run time).
+// The window can be dragged bigger like 欧路's floating lookup window; the size the user chose
+// is remembered in config.json under popupWidth / popupHeight. A config written by an older
+// build has neither key and keeps the defaults below.
+constexpr int kPopupWidthDefault = 420;
+constexpr int kPopupHeightDefault = 304;
+constexpr int kPopupWidthMin = 340;    // title row, mode row and footer still fit
+constexpr int kPopupHeightMin = 220;
+constexpr int kPopupWidthMax = 4000;
+constexpr int kPopupHeightMax = 3000;
+
 struct Config {
     std::wstring hotkey{L"ctrl+alt+q"};
     double temperature{0.2};
@@ -21,6 +32,8 @@ struct Config {
     std::wstring promptsDir; // empty = auto-detect
     LifecycleMode lifecycle{LifecycleMode::Resident};
     int idleUnloadMinutes{10}; // Eco mode: unload after this many idle minutes (1..1440)
+    int popupWidth{kPopupWidthDefault};   // floating window width, logical px
+    int popupHeight{kPopupHeightDefault}; // floating window height, logical px
 };
 
 // %APPDATA%\ReadingAssistant\config.json
@@ -34,6 +47,15 @@ Config loadConfig();
 Config parseConfigJson(const std::string& text, const Config& defaults);
 std::string serializeConfig(const Config& config);
 bool saveConfig(const Config& config);
+// Floating window geometry only (popupWidth / popupHeight): loadPopupSize reads the file
+// without rewriting it, savePopupSize updates just those two numbers and keeps every other
+// stored value as it is. Missing or invalid keys fall back to the popup defaults.
+void loadPopupSize(int* width, int* height);
+bool savePopupSize(int width, int height);
+// The popup owns those two keys: it writes them on every resize. A save that starts from a
+// Config read at startup would put the size the user had then back on disk, so every writer
+// that is not the popup calls this first and lets the file supply the two numbers.
+void adoptPopupSize(Config* config);
 // Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" style text (at least one modifier).
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk);
 // Formats modifiers + key back to the stored lowercase form.

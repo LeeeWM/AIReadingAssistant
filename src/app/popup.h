@@ -11,10 +11,13 @@
 namespace reader::app {
 // Floating answer window: non-activating near the selected text, custom drawn with GDI.
 // Result screen rows, top to bottom: title (selection + context tag + close), mode row
-// (word/phrase/sentence | nuance/concept), fixed-height body viewport, weakest-gray meta line
+// (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
 // (timing / cache hint on the right) and a fixed single-row footer: pin + "…" on the left,
 // copy + the only primary button on the right. Every row has a constant height so the footer
-// never moves or wraps, whatever the mode, phase or label length.
+// never moves or wraps, whatever the mode, phase or label length; only the body viewport
+// grows and shrinks, which is what dragging the right / bottom edge of the window changes.
+// Like 欧路's floating lookup window the result window is resizable and closes itself when the
+// cursor leaves it, unless 固定 (pin) is on, which keeps it on screen.
 // Also hosts the manual query form (two EDIT children) and one-line toasts.
 class Popup {
 public:
@@ -42,6 +45,32 @@ public:
     // from the one-line field (the context box keeps its newline).
     static bool manualSubmitKey(UINT vk, bool ctrlDown, bool oneLineField);
 
+    // ---- floating window: resize + "hide when the mouse leaves" (欧路 style) ----
+    // Result screen only. The window is resized by dragging its right edge, its bottom edge or
+    // the bottom-right corner. The drag runs in client code on SetCapture instead of through
+    // WS_THICKFRAME + HT* hit tests: a thick frame would need a non-client area and a
+    // WM_NCLBUTTONDOWN for every grab, which activates the window and breaks the
+    // "shows and works without taking focus" contract of this popup. The chosen size is kept
+    // in config.json (popupWidth / popupHeight) and is always clamped to the minimum that
+    // still fits the title row, the mode row and the footer, and to the monitor work area.
+    enum LeaveEvent { LeaveShown, LeaveEnter, LeaveLeave, LeaveGrace, LeaveDragBegin, LeaveDragEnd };
+    enum LeaveResult { LeaveIdle, LeaveArmHide, LeaveCancelHide, LeaveHide };
+    struct LeaveState { bool entered{}, armed{}, dragging{}; };
+    // Pure state machine of "the popup hides when the cursor leaves it". The window pops up
+    // next to the selection while the cursor is still over the selected text, so a window the
+    // cursor has never entered must not hide on mouse leave (the existing focus / foreground /
+    // Esc rules keep working for it). The first LeaveEnter arms the rule from then on: leaving
+    // starts a short grace period (LeaveArmHide), coming back cancels it (LeaveCancelHide), the
+    // grace timer firing hides the window (LeaveHide). 固定 suppresses it; a resize drag
+    // suppresses it while dragging and re-evaluates on release; the manual form (not the
+    // result screen) is never closed by the mouse.
+    static LeaveResult leaveEvent(LeaveState* state, LeaveEvent event, bool pinned, bool resultScreen);
+    // Which resize band of the result window a client point falls in: 0, EdgeRight, EdgeBottom
+    // or both (the bottom-right corner). Only those two edges drag, so the window only ever
+    // grows away from the selection it was placed against.
+    enum ResizeEdge { EdgeNone = 0, EdgeRight = 1, EdgeBottom = 2 };
+    static int resizeEdgeFor(POINT client, const RECT& clientRect, int grip);
+
     // Layout probe: needs no window and never touches the screen. Only active when the
     // READING_ASSISTANT_TEST_HOOK hook is enabled.
     struct ProbeHit {
@@ -53,8 +82,9 @@ public:
         int top{}, bottom{}, labelRight{}, textLeft{};
     };
     struct ProbeLayout {
-        int width{}, height{};
-        RECT footer{}, divider{};
+        int width{}, height{};                 // device px of the probed window
+        RECT titleRow{}, chipRow{}, body{}, meta{}, footer{}, divider{};
+        RECT editTarget{}, editContext{};      // manual form: where the two EDIT children sit
         std::vector<ProbeHit> hits;
         std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
         std::wstring hint;                     // manual form: the one-line notice above the fields
@@ -66,7 +96,16 @@ public:
     // Manual query form (Screen::Manual) with the given fields and optional notice.
     void testOpenManual(const std::wstring& selected, const std::wstring& context,
                         const std::wstring& hint);
-    ProbeLayout testLayout();
+    // Layout at the current size, or at the given logical size (96 dpi) without keeping it.
+    ProbeLayout testLayout(int logicalWidth = 0, int logicalHeight = 0);
+    // Resize through the very clamp the mouse drag uses; the applied size is what
+    // savePopupSize() stores. Read it back with testLayout().
+    void testResize(int logicalWidth, int logicalHeight);
+    void testSetPinned(bool pinned);
+    LeaveState testLeaveState() const { return leave_; }
+    // Feeds the state machine exactly like the window messages do and returns what it decided;
+    // a LeaveHide closes the popup, as the grace timer does in the running app.
+    LeaveResult testLeave(LeaveEvent event);
 
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
@@ -74,7 +113,7 @@ private:
         CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
-        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18
+        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19
     };
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
     // A block of text inside the body viewport, positioned in content coordinates.
@@ -135,6 +174,18 @@ private:
     void placeBeside(const RECT& anchor, int width, int height);
     void placeNearCursor(int width, int height);
     void clampIntoWorkArea(int width, int height);
+    // ---- floating window: user size, edge drag, mouse-leave auto hide ----
+    RECT workArea() const;                              // work area of the current monitor
+    void applySize(int logicalWidth, int logicalHeight); // clamp to min / work area, store
+    void fitToWorkArea(const RECT& work, int* width, int* height);   // shrink + remember
+    int resizeEdgeAt(POINT client) const;                // 0, or kEdgeRight | kEdgeBottom
+    void beginResize(int edge, POINT client);
+    void updateResize();
+    void endResize();
+    void drawResizeGrip(HDC dc, const RECT& client) const;
+    void resetLeave();                                  // the window was (re)shown
+    LeaveResult feedLeave(LeaveEvent event);
+    void hideFromLeave();                               // same teardown as a focus loss
 
     // painting
     void paint(HDC target);
@@ -216,6 +267,13 @@ private:
     RECT titleRow_{};
     std::vector<Hit> hits_;
     bool trackingMouse_{};
+    // User chosen window size in logical px at 96 dpi; 0 means the default 420x304.
+    int sizeW_{}, sizeH_{};
+    bool resizing_{};                  // an edge drag is in progress (SetCapture held)
+    int resizeEdge_{};                 // kEdgeRight / kEdgeBottom bit mask of that drag
+    POINT resizeStartCursor_{};
+    RECT resizeStartRect_{};
+    LeaveState leave_{};               // mouse-leave state machine (see leaveEvent)
     HWND anchorWindow_{};
     bool testHook_{};
 };

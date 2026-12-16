@@ -137,6 +137,132 @@ int main() {
               roundTrip.lifecycle == LifecycleMode::Eco && roundTrip.idleUnloadMinutes == 15);
     }
 
+    // --- floating window geometry (popupWidth / popupHeight) in config.json ---
+    {
+        Config defaults;
+        // The default size the result window is designed for, and the minimum that still fits
+        // the title row, the mode row and the footer.
+        int defaultW = kPopupWidthDefault, defaultH = kPopupHeightDefault;
+        int minW = kPopupWidthMin, minH = kPopupHeightMin;
+        CHECK(defaults.popupWidth == 420 && defaults.popupHeight == 304);
+        CHECK(defaultW == 420 && defaultH == 304);
+        CHECK(minW == 340 && minH == 220);
+
+        // A config from an older build has neither key: the defaults apply.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.popupWidth == 420 && legacy.popupHeight == 304);
+
+        // A stored size is read back and written out again.
+        const Config sized = parseConfigJson("{\"popupWidth\":620,\"popupHeight\":480}", defaults);
+        CHECK(sized.popupWidth == 620 && sized.popupHeight == 480);
+        const std::string text = serializeConfig(sized);
+        CHECK(text.find("\"popupWidth\": 620") != std::string::npos);
+        CHECK(text.find("\"popupHeight\": 480") != std::string::npos);
+        const Config back = parseConfigJson(text, defaults);
+        CHECK(back.popupWidth == 620 && back.popupHeight == 480);
+
+        // Out of range, fractional and wrong-typed values keep the default: a hand-edited file
+        // can never squeeze the window below the rows it has to draw.
+        CHECK(parseConfigJson("{\"popupWidth\":100}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":0}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":-500}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":99999}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":620.5}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":\"620\"}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupHeight\":50}", defaults).popupHeight == 304);
+        CHECK(parseConfigJson("{\"popupHeight\":99999}", defaults).popupHeight == 304);
+        // Exactly the bounds is accepted.
+        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":220}", defaults).popupWidth == 340);
+        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":220}", defaults).popupHeight == 220);
+
+        // The popup writes only its own two numbers: everything else in the file survives.
+        wchar_t oldAppData[2048]{};
+        const DWORD oldLen = GetEnvironmentVariableW(L"APPDATA", oldAppData, 2048);
+        wchar_t tempRoot[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tempRoot);
+        const std::filesystem::path tempDir =
+            std::filesystem::path(tempRoot) / (L"ReadingAssistantPopupSizeTest-" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+        SetEnvironmentVariableW(L"APPDATA", tempDir.c_str());
+
+        // No file yet: the defaults come back and nothing is created by reading.
+        int width = 0, height = 0;
+        loadPopupSize(&width, &height);
+        CHECK(width == 420 && height == 304);
+        CHECK(!std::filesystem::exists(configPath()));
+        // Writing creates the file with the whole config, the two numbers included.
+        CHECK(savePopupSize(640, 460));
+        CHECK(std::filesystem::exists(configPath()));
+        loadPopupSize(&width, &height);
+        CHECK(width == 640 && height == 460);
+        {
+            std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
+            const std::string written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(written.find("\"popupWidth\": 640") != std::string::npos);
+            CHECK(written.find("\"popupHeight\": 460") != std::string::npos);
+            CHECK(written.find("\"hotkey\": \"ctrl+alt+q\"") != std::string::npos);
+        }
+        // A file with the user's own values: a resize keeps them, only the size changes.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"hotkey\":\"ctrl+q\",\"temperature\":0.3,\"engine\":\"C:/x/llama-server.exe\","
+                   "\"lifecycle\":\"eco\",\"idle_unload_minutes\":5,\"popupWidth\":700,\"popupHeight\":500}";
+        }
+        loadPopupSize(&width, &height);
+        CHECK(width == 700 && height == 500);
+        CHECK(savePopupSize(520, 380));
+        const Config afterResize = loadConfig();
+        CHECK(afterResize.popupWidth == 520 && afterResize.popupHeight == 380);
+        CHECK(afterResize.hotkey == L"ctrl+q" && afterResize.temperature == 0.3);
+        CHECK(afterResize.lifecycle == LifecycleMode::Eco && afterResize.idleUnloadMinutes == 5);
+        // A size below the minimum is refused rather than stored.
+        CHECK(savePopupSize(100, 100));
+        loadPopupSize(&width, &height);
+        CHECK(width == 520 && height == 380);
+        // The settings window and the tray menu save a Config they read at startup: the size
+        // it had then must not put a resize done since back to the old value.
+        {
+            Config stale;                       // what the app loaded before the drag
+            stale.hotkey = L"ctrl+q";
+            stale.temperature = 0.3;
+            CHECK(stale.popupWidth == 420 && stale.popupHeight == 304);
+            Config next = stale;
+            adoptPopupSize(&next);              // the file owns the two popup keys
+            CHECK(next.popupWidth == 520 && next.popupHeight == 380);
+            next.lifecycle = LifecycleMode::Eco;
+            CHECK(saveConfig(next));
+            const Config after = loadConfig();
+            CHECK(after.popupWidth == 520 && after.popupHeight == 380);
+            CHECK(after.lifecycle == LifecycleMode::Eco && after.temperature == 0.3);
+            CHECK(after.hotkey == L"ctrl+q");
+        }
+        // A file written by an older build (no popup keys) keeps the defaults.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"hotkey\":\"ctrl+q\",\"temperature\":0.3}";
+        }
+        loadPopupSize(&width, &height);
+        CHECK(width == 420 && height == 304);
+        // A settings save on top of that old file keeps the defaults too, not stale numbers.
+        {
+            Config stale;
+            stale.popupWidth = 900;
+            stale.popupHeight = 700;
+            adoptPopupSize(&stale);
+            CHECK(stale.popupWidth == 420 && stale.popupHeight == 304);
+        }
+
+        if (oldLen) {
+            std::wstring old(oldAppData, oldLen);
+            SetEnvironmentVariableW(L"APPDATA", old.c_str());
+        } else {
+            SetEnvironmentVariableW(L"APPDATA", nullptr);
+        }
+        std::filesystem::remove_all(tempDir, ec);
+    }
+
     // --- saveConfig / loadConfig under a temporary APPDATA ---
     {
         wchar_t oldAppData[2048]{};
