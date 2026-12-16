@@ -27,7 +27,7 @@ add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
 add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
                src/app/popup.cpp src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
-               src/app/log.cpp src/app/resources.cpp src/app/app.rc)
+               src/app/speech.cpp src/app/log.cpp src/app/resources.cpp src/app/app.rc)
 # rc.exe resolves "app.ico" next to app.rc, not next to the build directory.
 set_source_files_properties(src/app/app.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
 target_link_libraries(ReadingAssistant PRIVATE inference query reading comctl32 shell32 gdi32 dxgi psapi dwmapi)
@@ -64,10 +64,10 @@ if(BUILD_TESTING)
 endif()
 
 # Phase 5 learning features: offline dictionary, learning storage, vocabulary/history UI.
-add_library(learning src/dictionary/lexicon.cpp src/storage/learning.cpp)
+add_library(learning src/dictionary/lexicon.cpp src/dictionary/eudic.cpp src/storage/learning.cpp)
 target_include_directories(learning PUBLIC src)
 target_link_libraries(learning PUBLIC reading)
-target_link_libraries(ReadingAssistant PRIVATE learning comdlg32)
+target_link_libraries(ReadingAssistant PRIVATE learning comdlg32 sapi)
 target_link_libraries(ReaderAsk PRIVATE learning)
 if(BUILD_TESTING)
   add_executable(learning_tests tests/learning_tests.cpp)
@@ -81,8 +81,15 @@ if(BUILD_TESTING)
   add_test(NAME home COMMAND home_tests)
   set_tests_properties(home PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
-  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/controller.cpp
+  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/speech.cpp src/app/controller.cpp
                  src/app/config.cpp src/app/log.cpp)
-  target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32)
+  target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi)
   add_test(NAME popup COMMAND popup_tests)
+  # The test reads tests/fixtures/eudic-sample.db by relative path.
+  set_tests_properties(popup PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  # 欧路词典 index reader (词源 + 综合): query, degradation, without any window.
+  add_executable(eudic_tests tests/eudic_tests.cpp)
+  target_link_libraries(eudic_tests PRIVATE learning)
+  add_test(NAME eudic COMMAND eudic_tests)
+  set_tests_properties(eudic PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()

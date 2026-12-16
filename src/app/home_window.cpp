@@ -245,6 +245,10 @@ void HomeWindow::refreshData() {
         }
     }
     if (hooks_.loadSettings) settingsCurrent_ = hooks_.loadSettings();
+    // 欧路词典 index: only its two entry counts are needed here (status line of the card).
+    if (!eudic_.loaded()) eudic_.open(dictionary::EudicIndex::defaultPath());
+    eudicEtymology_ = eudic_.entryCount(dictionary::EudicSource::Etymology);
+    eudicComprehensive_ = eudic_.entryCount(dictionary::EudicSource::Comprehensive);
     applySearchFilter();
     if (vocabSel_ >= int(vocab_.size())) vocabSel_ = vocab_.empty() ? -1 : int(vocab_.size()) - 1;
     if (vocabSel_ < 0 && !vocab_.empty()) vocabSel_ = int(filtered_.empty() ? 0 : filtered_.front());
@@ -1040,7 +1044,16 @@ void HomeWindow::drawHistory(HDC dc, const RECT& area) {
 
 void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     const int x = area.left + sc(kPad), right = area.right - sc(kPad);
-    int y = area.top + sc(kHeaderH);
+    // The card stack scrolls when it does not fit (small window, or 高级 opened): the footer
+    // with 保存设置 stays where it is, and the cards are clipped to the band between the
+    // header and the footer. `y` carries the scroll offset, so every hit rect is a client rect.
+    const int footH = sc(36);
+    const int footY = area.bottom - sc(kPad) - footH;
+    const int bandTop = area.top + sc(kHeaderH), bandBottom = footY - sc(8);
+    const int scroll = clampedScroll(ScrollSettings);
+    const int savedDc = SaveDC(dc);
+    IntersectClipRect(dc, area.left, bandTop, area.right, bandBottom);
+    int y = bandTop - scroll;
 
     // card 1: hotkey
     const RECT c1{x, y, right, y + sc(98)};
@@ -1139,25 +1152,72 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
         idleEnabled_ = false;
     }
 
-    // card 4: dictionary & data folder
+    // card 4: dictionary & data folder (offline dictionary.json + the 欧路词典 index)
     y = c3.bottom + sc(12);
-    const RECT c4{x, y, right, y + sc(92)};
+    const RECT c4{x, y, right, y + sc(112)};
     card(dc, c4);
     text(dc, fontCard_, L"离线词典", RECT{x + sc(22), c4.top + sc(14), x + sc(300), c4.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
     std::wstring dictDetail;
     const std::wstring dictMain = home::dictionaryStatus(lexicon_, &dictDetail);
     const std::wstring dictLine = lexicon_.size() > 0
-        ? L"已加载 " + dictMain + L" · " + dictDetail
-        : L"未加载 · 将 dictionary.json 放到 %APPDATA%\\ReadingAssistant 可显示音标与基础释义";
-    text(dc, fontSmall_, dictLine, RECT{x + sc(22), c4.top + sc(44), right - sc(176), c4.top + sc(66)},
+        ? L"dictionary.json：已加载 " + dictMain + L" · " + dictDetail
+        : L"dictionary.json：未加载（音标兜底来源，可选）";
+    text(dc, fontSmall_, dictLine, RECT{x + sc(22), c4.top + sc(42), right - sc(176), c4.top + sc(62)},
          theme_.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    button(dc, RECT{right - sc(22) - sc(128), c4.top + sc(30), right - sc(22), c4.top + sc(62)},
+    text(dc, fontSmall_, home::eudicStatus(eudicEtymology_, eudicComprehensive_),
+         RECT{x + sc(22), c4.top + sc(66), right - sc(22), c4.top + sc(86)}, theme_.muted,
+         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    button(dc, RECT{right - sc(22) - sc(128), c4.top + sc(36), right - sc(22), c4.top + sc(68)},
            L"打开配置文件夹", CmdOpenFolder, BtnSecondary);
 
+    // card 5: 朗读 — 点击朗读 / 一查词就朗读 (Windows local speech, works offline)
+    y = c4.bottom + sc(12);
+    const RECT c5{x, y, right, y + sc(136)};
+    card(dc, c5);
+    text(dc, fontCard_, L"朗读", RECT{x + sc(22), c5.top + sc(14), x + sc(300), c5.top + sc(36)},
+         theme_.ink, DT_LEFT | DT_SINGLELINE);
+    text(dc, fontSmall_, home::readAloudHint(pendingReadAloud_),
+         RECT{x + sc(22), c5.top + sc(40), right - sc(22), c5.top + sc(60)}, theme_.muted,
+         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const RECT speakBox{x + sc(22), c5.top + sc(68), x + sc(22) + sc(340), c5.top + sc(68) + sc(36)};
+    roundBox(dc, speakBox, sc(10), theme_.field, theme_.fieldBorder);
+    struct SpeakSeg { ReadAloud mode; std::wstring label; int cmd; };
+    const SpeakSeg speaks[2] = {
+        {ReadAloud::Click, readAloudLabel(ReadAloud::Click), CmdReadAloudClick},
+        {ReadAloud::Auto, readAloudLabel(ReadAloud::Auto), CmdReadAloudAuto}};
+    const int speakW = (speakBox.right - speakBox.left - sc(6)) / 2;
+    for (int i = 0; i < 2; ++i) {
+        const RECT sr{speakBox.left + sc(3) + i * speakW, speakBox.top + sc(3),
+                      speakBox.left + sc(3) + (i + 1) * speakW, speakBox.bottom - sc(3)};
+        const bool active = pendingReadAloud_ == speaks[i].mode;
+        const bool hover = mouseInside_ && PtInRect(&sr, mouse_);
+        if (active) roundBox(dc, sr, sc(8), theme_.accent, theme_.accent);
+        else if (hover) roundBox(dc, sr, sc(8), theme_.hover, theme_.hover);
+        text(dc, fontBold_, speaks[i].label, sr,
+             active ? theme_.onAccent : (hover ? theme_.ink : theme_.muted),
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        addHit(sr, speaks[i].cmd);
+    }
+    text(dc, fontSmall_, L"发音用 Windows 本地语音（离线，优先 Microsoft Zira）；config.json 的 voice 可指定其他已装语音。",
+         RECT{x + sc(22), c5.top + sc(110), right - sc(22), c5.top + sc(130)}, theme_.faint,
+         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // The scrolling band ends here: clip, then drop the hits that scrolled out of sight.
+    const int contentEnd = c5.bottom;
+    RestoreDC(dc, savedDc);
+    drawScrollbar(dc, ScrollSettings,
+                  RECT{right + sc(6), bandTop, right + sc(14), bandBottom}, bandBottom - bandTop,
+                  contentEnd - bandTop);
+    const int contentTop = bandTop;
+    hits_.erase(std::remove_if(hits_.begin(), hits_.end(),
+                               [&](const Hit& h) {
+                                   if (h.r.top < contentTop || h.r.bottom > contentEnd) return false;
+                                   return h.r.bottom <= contentTop + scroll || h.r.top >= bandBottom;
+                               }),
+                hits_.end());
+
     // footer: save + status
-    const int footH = sc(36);
-    const int footY = area.bottom - sc(kPad) - footH;
     const RECT saveR{right - sc(104), footY, right, footY + footH};
     button(dc, saveR, L"保存设置", CmdSaveSettings, BtnPrimary);
     std::wstring statusLine = settingsError_;
@@ -1217,6 +1277,7 @@ void HomeWindow::loadSettingsFields() {
     SettingsValues current = hooks_.loadSettings ? hooks_.loadSettings() : settingsCurrent_;
     settingsCurrent_ = current;
     pendingLifecycle_ = current.lifecycle;
+    pendingReadAloud_ = current.readAloud;
     SetWindowTextW(editHotkey_, current.hotkey.c_str());
     wchar_t buf[32];
     std::swprintf(buf, 32, L"%.2g", current.temperature);
@@ -1234,6 +1295,10 @@ void HomeWindow::saveSettings() {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    // validateSettings only reads the three text fields; the two 朗读 values are picked here
+    // rather than typed, so they are copied over from the segmented control.
+    values.readAloud = pendingReadAloud_;
+    values.voice = settingsCurrent_.voice;
     if (hooks_.applySettings && !hooks_.applySettings(values, &error)) {
         settingsError_ = error.empty() ? L"保存失败" : error;
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1441,6 +1506,8 @@ void HomeWindow::onWheel(WPARAM w, LPARAM l) {
             scrollTo(ScrollHistoryDetail, scroll_[ScrollHistoryDetail] - notches * step);
         else if (!IsRectEmpty(&listView_) && PtInRect(&listView_, pt))
             scrollTo(ScrollHistoryList, scroll_[ScrollHistoryList] - notches * step);
+    } else if (section_ == HomeSection::Settings) {
+        scrollTo(ScrollSettings, scroll_[ScrollSettings] - notches * step);
     }
 }
 
@@ -1488,6 +1555,8 @@ void HomeWindow::execute(int cmd, int data) {
         home::toggleAdvanced(settingsView_);
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
+    case CmdReadAloudClick: pendingReadAloud_ = ReadAloud::Click; InvalidateRect(hwnd_, nullptr, FALSE); break;
+    case CmdReadAloudAuto: pendingReadAloud_ = ReadAloud::Auto; InvalidateRect(hwnd_, nullptr, FALSE); break;
     case CmdSaveSettings: saveSettings(); break;
     case CmdOpenFolder: openConfigFolder(); break;
     case CmdVocabItem:

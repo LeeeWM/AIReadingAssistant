@@ -71,6 +71,9 @@ std::wstring trimBlanks(const std::wstring& text) {
     while (b > a && blank(text[b - 1])) --b;
     return text.substr(a, b - a);
 }
+std::wstring wideOf(const std::string& text) {
+    try { return fromUtf8(text); } catch (...) { return {}; }
+}
 // DrawText drops the character after a lone LF, so model output ("line1\nline2") is turned into
 // a real CRLF pair before it is measured or drawn.
 std::wstring withCrlf(const std::wstring& text) {
@@ -178,6 +181,10 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
     if (overrideLength && overrideLength < 2048) dictionaryPath.assign(overridePath, overrideLength);
     else dictionaryPath = appDataDir() + L"\\dictionary.json";
     lexicon_->loadFile(dictionaryPath);
+    // 欧路词典 index (词源 + 综合). No index file = the 词典 area is simply not shown.
+    eudic_.open(dictionary::EudicIndex::defaultPath());
+    loadReadAloud(&readAloud_, &voice_);
+    speech_ = speech::systemBackend();
     if (controller_) {
         const auto& meta = lexicon_->metadata();
         std::string version;
@@ -212,9 +219,10 @@ void Popup::createFonts() {
     fontFocus_ = makeFont(17, 400);   // 本句义 / 译文: body colour, one size up
     fontSmall_ = makeFont(12, 400);
     fontChip_ = makeFont(14, 400);
+    fontDict_ = makeFont(13, 400);    // 词典 area: one size below the answer, above the meta
 }
 void Popup::destroyFonts() {
-    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_}) {
+    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_, &fontDict_}) {
         if (*f) { DeleteObject(*f); *f = nullptr; }
     }
 }
@@ -476,7 +484,27 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     } else {
         L.tag = {L.close.left, y, L.close.left, y};
     }
-    L.title = {PAD, y, int(std::max<LONG>(PAD, L.tag.left - sc(8))), y + titleRowH};
+    // 朗读: the speaker button sits left of the context tag, the IPA left of the speaker. Both
+    // own a fixed slice of the row, so a long word is what gets ellipsized - never the
+    // transcription, and the mode row / footer below never move.
+    if (canSpeak()) {
+        const int speakSize = sc(28);
+        const int speakTop = y + (titleRowH - speakSize) / 2;
+        L.speak = {L.tag.left - sc(4) - speakSize, speakTop, L.tag.left - sc(4), speakTop + speakSize};
+        L.hits.push_back({L.speak, CmdSpeak, L"朗读", true});
+    } else {
+        L.speak = {L.tag.left, y, L.tag.left, y};
+    }
+    int titleRight = int(std::max<LONG>(PAD, (canSpeak() ? L.speak.left : L.tag.left) - sc(8)));
+    if (!ipaText_.empty()) {
+        const int room = titleRight - PAD;
+        const int ipaW = std::min(textWidth(dc, fontSmall_, ipaText_), std::max(0, room / 2));
+        if (ipaW > 0) {
+            L.ipa = {titleRight - ipaW, y, titleRight, y + titleRowH};
+            titleRight = int(std::max<LONG>(PAD, L.ipa.left - sc(6)));
+        }
+    }
+    L.title = {PAD, y, titleRight, y + titleRowH};
     y += titleRowH + sc(6);
 
     // 2. Mode row: 单词 短语 句子 │ 细读 概念, the two groups split by a 1px rule.
@@ -552,6 +580,9 @@ Popup::Layout Popup::computeLayout(HDC dc) {
             L.blocks.push_back(std::move(block));
             cy += h + (i + 1 < rows_.size() ? sc(6) : 0);
         }
+        // 词典 area: the second place of the answer, right below the AI explanation. 词源
+        // (优词英语词源词典) first, then the comprehensive book (英汉大词典（第2版）).
+        appendDictBlocks(dc, content, &cy, &L);
         if (!status.empty()) {
             cy += sc(6);
             const int sh = textHeight(dc, fontSmall_, status, content, true);
@@ -627,6 +658,39 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     L.height = y + btnH + PAD;
     hits_ = L.hits;
     return L;
+}
+
+// Blocks of the 词典 area, in content coordinates: a rule, the book name (plus the headword
+// the book really matched when it is an inflection) and the cleaned plain text of the entry.
+// Nothing is added when neither book knows the word, so the popup looks exactly like before.
+void Popup::appendDictBlocks(HDC dc, int content, int* y, Layout* L) const {
+    for (int i = 0; i < dictionary::kEudicSourceCount; ++i) {
+        const dictionary::EudicEntry& entry = eudicLookup_.entry[i];
+        if (!entry.found || entry.body.empty()) continue;
+        int cy = *y;
+        cy += sc(8);
+        L->blocks.push_back({{0, cy, content, cy + sc(1)}, BlockDictRule});
+        cy += sc(1) + sc(8);
+        std::wstring label = entry.title.empty()
+                                 ? dictionary::eudicSourceLabel(static_cast<dictionary::EudicSource>(i))
+                                 : wideOf(entry.title);
+        const std::wstring headword = wideOf(entry.headword);
+        if (!headword.empty() &&
+            dictionary::normalizeKey(headword) != dictionary::normalizeKey(trimBlanks(snapshot_.selected)))
+            label += L" · " + headword;
+        const int titleH = lineHeight(dc, fontSmall_);
+        Block title{{0, cy, content, cy + titleH}, BlockDictTitle};
+        title.text = std::move(label);
+        L->blocks.push_back(std::move(title));
+        cy += titleH + sc(4);
+        std::wstring body = wideOf(entry.body);
+        const int bodyH = textHeight(dc, fontDict_, body, content, true);
+        Block block{{0, cy, content, cy + bodyH}, BlockDictBody};
+        block.text = std::move(body);
+        L->blocks.push_back(std::move(block));
+        cy += bodyH;
+        *y = cy;
+    }
 }
 
 void Popup::resizeTo(int width, int height, bool placeBesideAnchor) {
@@ -828,6 +892,7 @@ void Popup::syncEditVisibility(const Layout& L) {
 }
 
 void Popup::refresh() {
+    if (!hwnd_) return;                 // a probe-only popup has no window to resize or repaint
     HDC dc = GetDC(hwnd_);
     const Layout L = computeLayout(dc);
     ReleaseDC(hwnd_, dc);
@@ -917,6 +982,41 @@ void Popup::drawCheck(HDC dc, int left, int centerY, COLORREF color) const {
     LineTo(dc, left + sc(10), centerY - sc(4));
     SelectObject(dc, old);
     DeleteObject(pen);
+}
+
+// Speaker glyph of the 朗读 button: a driver box plus a cone, with two sound arcs while it is
+// idle. While the word is being read the button shows a stop square instead, because clicking
+// it again stops the reading.
+void Popup::drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const {
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (reading) {
+        const RECT stop{cx - sc(4), cy - sc(4), cx + sc(4) + 1, cy + sc(4) + 1};
+        fillRound(dc, stop, sc(2), color);
+        return;
+    }
+    HBRUSH brush = CreateSolidBrush(color);
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    const HGDIOBJ oldBrush = SelectObject(dc, brush);
+    const HGDIOBJ oldPen = SelectObject(dc, pen);
+    const RECT box{cx - sc(8), cy - sc(3), cx - sc(4), cy + sc(3)};
+    FillRect(dc, &box, brush);
+    POINT cone[3] = {{cx - sc(5), cy}, {cx + sc(1), cy - sc(7)}, {cx + sc(1), cy + sc(7)}};
+    Polygon(dc, cone, 3);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+    DeleteObject(brush);
+    // Sound arcs to the right of the cone.
+    HPEN arcPen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
+    const HGDIOBJ oldArc = SelectObject(dc, arcPen);
+    for (int i = 0; i < 2; ++i) {
+        const int span = sc(4 + i * 4);
+        const RECT box2{cx + sc(1), cy - span, cx + sc(1) + span * 2, cy + span};
+        Arc(dc, box2.left, box2.top, box2.right, box2.bottom, box2.left, cy - span / 2,
+            box2.left, cy + span / 2);
+    }
+    SelectObject(dc, oldArc);
+    DeleteObject(arcPen);
 }
 
 // Three nested diagonal strokes in the bottom-right corner: the only hint that the result
@@ -1085,6 +1185,10 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
         fillRound(dc, L.tag, sc(10), theme_.hover);
         drawText(dc, fontSmall_, tag, L.tag, theme_.muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
+    // ---- IPA of the headword: gray small text in the title row, right of the word ----
+    if (!ipaText_.empty() && L.ipa.right > L.ipa.left)
+        drawText(dc, fontSmall_, ipaText_, L.ipa, theme_.muted,
+                 DT_RIGHT | DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE);
 
     // ---- mode row ----
     for (int i = 0; i < 5; ++i)
@@ -1115,6 +1219,20 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
             }
             case BlockDict:
                 drawText(dc, fontSmall_, dictLine_, r, theme_.muted, DT_WORDBREAK);
+                break;
+            case BlockDictRule: {
+                HBRUSH brush = CreateSolidBrush(theme_.line);
+                FillRect(dc, &r, brush);
+                DeleteObject(brush);
+                break;
+            }
+            case BlockDictTitle:
+                // Book name of one 词典 entry, in the accent colour: it is a source, not text.
+                drawText(dc, fontSmall_, block.text, r, theme_.accent,
+                         DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+                break;
+            case BlockDictBody:
+                drawText(dc, fontDict_, block.text, r, theme_.ink, DT_WORDBREAK);
                 break;
             case BlockBody:
                 if (block.style == RowPlain) {   // no recognised label: the answer as written
@@ -1195,6 +1313,14 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
             drawEllipsis(dc, hit.r, menuOpen_ || hoverCmd_ == CmdMore ? theme_.ink : theme_.muted);
             break;
         case CmdCopy: case CmdPin: drawPill(dc, hit, false); break;
+        case CmdSpeak: {
+            const bool reading = speaking();
+            if (hit.cmd == pressedCmd_) fillRound(dc, hit.r, sc(8), theme_.pressed);
+            else if (hit.cmd == hoverCmd_ || reading) fillRound(dc, hit.r, sc(8), theme_.hover);
+            drawSpeaker(dc, hit.r, reading || hit.cmd == hoverCmd_ ? theme_.ink : theme_.muted,
+                        reading);
+            break;
+        }
         case CmdSave: case CmdStop: case CmdRetry: case CmdLoad: drawPill(dc, hit, true); break;
         case CmdContext: case CmdManual: case CmdLearning:
             if (menuOpen_) drawMenuItem(dc, hit);
@@ -1282,6 +1408,12 @@ void Popup::execute(int cmd) {
             refresh();
         }
         break;
+    case CmdSpeak:
+        // Click to read, click again to stop: the button is the only control in 点击朗读 mode.
+        if (speaking()) stopSpeaking();
+        else speakWord();
+        refresh();
+        break;
     case CmdPin: pinned_ = !pinned_; refresh(); break;
     case CmdResetSize:
         menuOpen_ = false;
@@ -1304,11 +1436,63 @@ void Popup::execute(int cmd) {
 
 void Popup::refreshDictionary() {
     lookup_ = {};
+    eudicLookup_ = {};
     dictLine_.clear();
-    if (lexicon_ && haveSnapshot_) {
+    ipaText_.clear();
+    if (!haveSnapshot_) return;
+    if (lexicon_) {
         lookup_ = lexicon_->lookup(snapshot_.selected);
         if (lookup_.found) dictLine_ = dictionary::formatBrief(lookup_);
     }
+    // The 词典 area belongs to the word / phrase modes: a sentence has no headword to look up.
+    // dictionary.json stays the IPA fallback when the 欧路 books (or their index) say nothing.
+    if (canSpeak()) {
+        eudicLookup_ = eudic_.lookup(snapshot_.selected);
+        std::vector<std::string> ipa = eudicLookup_.ipa();
+        if (ipa.empty()) ipa = lookup_.ipa;
+        for (const auto& item : ipa) {
+            if (item.empty()) continue;
+            if (!ipaText_.empty()) ipaText_ += L" ";
+            try { ipaText_ += fromUtf8(item); } catch (...) {}
+        }
+    }
+}
+
+// ---------- 朗读 ----------
+
+bool Popup::canSpeak() const {
+    return haveSnapshot_ && !trimBlanks(snapshot_.selected).empty() &&
+           (snapshot_.mode == Mode::Word || snapshot_.mode == Mode::Phrase);
+}
+
+std::wstring Popup::spokenText() const {
+    return canSpeak() ? trimBlanks(snapshot_.selected) : std::wstring();
+}
+
+bool Popup::speaking() const { return speech_ && speech_->speaking(); }
+
+void Popup::speakWord() {
+    const std::wstring text = spokenText();
+    if (text.empty() || !speech_) return;
+    speech_->speak(text, voice_);
+}
+
+void Popup::stopSpeaking() {
+    if (speech_) speech_->stop();
+}
+
+void Popup::setReadAloud(ReadAloud mode, const std::wstring& voice) {
+    readAloud_ = mode;
+    voice_ = voice;
+}
+
+void Popup::setSpeechBackend(std::shared_ptr<speech::Backend> backend) {
+    if (speaking()) stopSpeaking();
+    speech_ = std::move(backend);
+}
+
+void Popup::maybeAutoSpeak() {
+    if (readAloud_ == ReadAloud::Auto) speakWord();   // only word / phrase answers speak
 }
 
 void Popup::saveVocabulary() {
@@ -1318,6 +1502,7 @@ void Popup::saveVocabulary() {
     try { entry.selected = utf8(snapshot_.selected); } catch (...) { return; }
     try { entry.answer = utf8(body_); } catch (...) { return; }
     entry.ipa = joinList(lookup_.ipa, " / ");
+    if (entry.ipa.empty()) entry.ipa = joinList(eudicLookup_.ipa(), " / ");
     entry.partOfSpeech = joinList([&] {
         std::vector<std::string> parts;
         for (const auto& sense : lookup_.senses)
@@ -1369,6 +1554,8 @@ void Popup::switchMode(Mode mode) {
     }
     body_.clear(); error_.clear(); notice_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
     phase_ = Phase::Querying; scrollY_ = 0; saved_ = false; cacheHit_ = false; menuOpen_ = false;
+    // A whole sentence is never read out: leaving the word modes stops a running reading.
+    if (mode != Mode::Word && mode != Mode::Phrase) stopSpeaking();
     controller_->beginSnapshot(next);
     refresh();
 }
@@ -1473,6 +1660,7 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
 
 void Popup::hide() {
     if (screen_ == Screen::Hidden) return;
+    stopSpeaking();                         // a closed window must not keep talking
     KillTimer(hwnd_, kToastTimer);
     KillTimer(hwnd_, kNoticeTimer);
     KillTimer(hwnd_, kHintTimer);
@@ -1540,6 +1728,9 @@ void Popup::onUpdate(const Update& u) {
         }
         if (!owns(GetForegroundWindow())) anchorWindow_ = GetForegroundWindow();
         InvalidateRect(hwnd_, nullptr, FALSE);
+        // 一查词就朗读: start reading the word as soon as the answer appears. 点击朗读 never
+        // speaks on its own; sentence / reading modes never read a whole passage.
+        maybeAutoSpeak();
         return;
     }
     case UpdateKind::Delta:
@@ -1762,13 +1953,19 @@ Popup::ProbeLayout Popup::testLayout(int logicalWidth, int logicalHeight) {
     out.divider = L.footerDivider;
     out.editTarget = L.editTarget;
     out.editContext = L.editContext;
+    out.title = L.title;
+    out.ipa = L.ipa;
     out.hint = L.manualHint;
     for (const auto& hit : L.hits)
         out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled, hit.primary});
-    for (const auto& block : L.blocks)
+    for (const auto& block : L.blocks) {
         if (block.kind == BlockBody)
             out.rows.push_back({block.style, block.label, block.text, block.r.top, block.r.bottom,
                                 block.labelR.right, block.textR.left});
+        else if (block.kind == BlockDictTitle || block.kind == BlockDictBody)
+            out.dict.push_back({block.kind == BlockDictTitle ? 0 : 1, block.text, block.r.top,
+                                block.r.bottom});
+    }
     return out;
 }
 
@@ -1790,6 +1987,16 @@ Popup::LeaveResult Popup::testLeave(LeaveEvent event) {
     const LeaveResult result = feedLeave(event);
     if (result == LeaveHide) hideFromLeave();
     return result;
+}
+
+void Popup::testAutoSpeak() {
+    if (!testHook_) return;
+    maybeAutoSpeak();
+}
+
+void Popup::testCommand(int cmd) {
+    if (!testHook_) return;
+    execute(cmd);
 }
 
 // ---------- window procedures ----------

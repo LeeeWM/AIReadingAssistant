@@ -25,6 +25,14 @@ constexpr int kPopupHeightMin = 220;
 constexpr int kPopupWidthMax = 4000;
 constexpr int kPopupHeightMax = 3000;
 
+// Whether a lookup reads the selected word out loud on its own. 点击朗读 (the default) only
+// answers the speaker button of the popup; 一查词就朗读 also starts speaking as soon as a
+// word / phrase answer appears. Sentence and reading modes never read themselves.
+enum class ReadAloud { Click = 0, Auto = 1 };
+const char* readAloudKeyUtf8(ReadAloud mode);   // "click" / "auto"
+std::wstring readAloudLabel(ReadAloud mode);    // 点击朗读 / 一查词就朗读
+bool parseReadAloud(const std::wstring& text, ReadAloud* out);
+
 struct Config {
     std::wstring hotkey{L"ctrl+alt+q"};
     double temperature{0.2};
@@ -34,6 +42,10 @@ struct Config {
     int idleUnloadMinutes{10}; // Eco mode: unload after this many idle minutes (1..1440)
     int popupWidth{kPopupWidthDefault};   // floating window width, logical px
     int popupHeight{kPopupHeightDefault}; // floating window height, logical px
+    // Pronunciation: Windows local speech (SAPI) by default. `voice` is a name fragment of
+    // an installed voice ("Zira", "David"); empty picks the best English one.
+    ReadAloud readAloud{ReadAloud::Click};
+    std::wstring voice;
 };
 
 // %APPDATA%\ReadingAssistant\config.json
@@ -52,6 +64,8 @@ bool saveConfig(const Config& config);
 // stored value as it is. Missing or invalid keys fall back to the popup defaults.
 void loadPopupSize(int* width, int* height);
 bool savePopupSize(int width, int height);
+// 朗读 fallback for a config.json written by an older build (no readAloud / voice key).
+void loadReadAloud(ReadAloud* mode, std::wstring* voice);
 // The popup owns those two keys: it writes them on every resize. A save that starts from a
 // Config read at startup would put the size the user had then back on disk, so every writer
 // that is not the popup calls this first and lets the file supply the two numbers.

@@ -232,6 +232,32 @@ int main() {
         CHECK(parseConfigJson("{broken", defaults).hotkey == L"ctrl+alt+q");
     }
 
+    // --- 朗读 settings: 点击朗读 / 一查词就朗读, and the 欧路词典 index status line ---
+    {
+        CHECK(readAloudLabel(ReadAloud::Click) == L"点击朗读");
+        CHECK(readAloudLabel(ReadAloud::Auto) == L"一查词就朗读");
+        CHECK(readAloudHint(ReadAloud::Click).find(L"喇叭") != std::wstring::npos);
+        CHECK(readAloudHint(ReadAloud::Auto).find(L"自动朗读") != std::wstring::npos);
+        CHECK(readAloudHint(ReadAloud::Auto).find(L"句子") != std::wstring::npos);
+        CHECK(readAloudHint(ReadAloud::Click) != readAloudHint(ReadAloud::Auto));
+
+        // No index: the card tells the user how to build one.
+        const std::wstring none = eudicStatus(0, 0);
+        CHECK(none.find(L"未索引") != std::wstring::npos);
+        CHECK(none.find(L"import_eudic_dicts.py") != std::wstring::npos);
+        // Both books indexed: both counts are shown.
+        const std::wstring both = eudicStatus(26557, 223792);
+        CHECK(both.find(L"优词词源 26557 条") != std::wstring::npos);
+        CHECK(both.find(L"英汉大词典 223792 条") != std::wstring::npos);
+        // Only one book: no dangling separator.
+        const std::wstring one = eudicStatus(100, 0);
+        CHECK(one.find(L"优词词源 100 条") != std::wstring::npos);
+        CHECK(one.find(L"·") == std::wstring::npos);
+        const std::wstring other = eudicStatus(0, 50);
+        CHECK(other.find(L"英汉大词典 50 条") != std::wstring::npos);
+        CHECK(other.find(L"优词") == std::wstring::npos);
+    }
+
     std::cout << checks << " home checks passed\n";
     return 0;
 }

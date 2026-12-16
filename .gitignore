@@ -19,6 +19,9 @@ __pycache__/
 *.gguf*
 *.sqlite*
 *.db*
+# The 欧路词典 index of a real user stays out of the repository; the synthetic test fixture
+# (invented entries, built by tools/make_eudic_fixture.py) is part of the test suite.
+!tests/fixtures/eudic-sample.db
 *.key
 *.pem
 .env*

@@ -37,6 +37,10 @@ std::vector<size_t> filterVocabulary(const std::vector<storage::VocabEntry>& ite
 std::wstring dictionaryStatus(const dictionary::Lexicon& lexicon, std::wstring* detail);
 std::wstring lifecycleHint(LifecycleMode mode);
 std::wstring vocabMeta(const storage::VocabEntry& entry);
+// Status line of the 欧路词典 index (词源 + 综合) in the settings card.
+std::wstring eudicStatus(int etymologyEntries, int comprehensiveEntries);
+// One-line explanation under the 朗读 segmented control.
+std::wstring readAloudHint(ReadAloud mode);
 
 // ---- overview page ----
 // The three stat tiles share one width and sit exactly `gap` apart. Any leftover

@@ -297,8 +297,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     HomeHooks hooks;
     hooks.icon = app.icon;
     hooks.loadSettings = [&app]() {
-        return SettingsValues{app.config.hotkey, app.config.temperature, app.config.lifecycle,
-                              app.config.idleUnloadMinutes};
+        SettingsValues values;
+        values.hotkey = app.config.hotkey;
+        values.temperature = app.config.temperature;
+        values.lifecycle = app.config.lifecycle;
+        values.idleUnloadMinutes = app.config.idleUnloadMinutes;
+        values.readAloud = app.config.readAloud;
+        values.voice = app.config.voice;
+        return values;
     };
     hooks.applySettings = [&app](const SettingsValues& values, std::wstring* error) {
         UINT mods = 0, vk = 0;
@@ -329,6 +335,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         next.temperature = values.temperature;
         next.lifecycle = values.lifecycle;
         next.idleUnloadMinutes = values.idleUnloadMinutes;
+        next.readAloud = values.readAloud;
+        next.voice = values.voice;
         if (!saveConfig(next)) {
             unregisterHotkey(app);
             app.hotkeyMods = oldMods;
@@ -341,6 +349,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         app.controller->setTemperature(values.temperature);
         app.controller->setLifecycleMode(values.lifecycle);
         app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
+        // 朗读 takes effect at once: the popup switches between 点击朗读 and 一查词就朗读 without
+        // a restart.
+        if (app.popup) app.popup->setReadAloud(values.readAloud, values.voice);
         logEvent(L"settings saved");
         return true;
     };

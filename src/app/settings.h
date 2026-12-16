@@ -10,6 +10,8 @@ struct SettingsValues {
     double temperature{0.2};
     LifecycleMode lifecycle{LifecycleMode::Resident};
     int idleUnloadMinutes{10};
+    ReadAloud readAloud{ReadAloud::Click};   // 点击朗读 / 一查词就朗读
+    std::wstring voice;                       // SAPI voice name fragment, empty = best English
 };
 
 // Validates user input before applying. Pure so it can be unit-tested; the hub window

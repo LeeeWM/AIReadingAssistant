@@ -85,6 +85,27 @@ bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out) {
     return true;
 }
 
+const char* readAloudKeyUtf8(ReadAloud mode) {
+    return mode == ReadAloud::Auto ? "auto" : "click";
+}
+
+std::wstring readAloudLabel(ReadAloud mode) {
+    return mode == ReadAloud::Auto ? L"一查词就朗读" : L"点击朗读";
+}
+
+bool parseReadAloud(const std::wstring& text, ReadAloud* out) {
+    std::wstring lower;
+    for (wchar_t c : text) {
+        if (!std::iswspace(c)) lower += static_cast<wchar_t>(towlower(c));
+    }
+    ReadAloud mode = ReadAloud::Click;
+    if (lower == L"auto") mode = ReadAloud::Auto;
+    else if (lower == L"click") mode = ReadAloud::Click;
+    else return false;
+    if (out) *out = mode;
+    return true;
+}
+
 Config parseConfigJson(const std::string& text, const Config& defaults) {
     Config config = defaults;
     const auto parsed = json::parse(text);
@@ -118,6 +139,12 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         v && v->isNumber() && v->number >= kPopupHeightMin && v->number <= kPopupHeightMax &&
         v->number == static_cast<int>(v->number))
         config.popupHeight = static_cast<int>(v->number);
+    // Pronunciation. A config written by an older build has neither key: 点击朗读 + the default
+    // English voice. An unknown value is ignored the same way.
+    if (const auto* v = parsed->find("readAloud"); v && v->isString())
+        parseReadAloud(wideFromUtf8(v->string), &config.readAloud);
+    if (const auto* v = parsed->find("voice"); v && v->isString())
+        config.voice = wideFromUtf8(v->string);
     return config;
 }
 
@@ -132,7 +159,9 @@ std::string serializeConfig(const Config& config) {
            "  \"lifecycle\": " + json::quote(std::string(lifecycleModeKeyUtf8(config.lifecycle))) + ",\n"
            "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + ",\n"
            "  \"popupWidth\": " + std::to_string(config.popupWidth) + ",\n"
-           "  \"popupHeight\": " + std::to_string(config.popupHeight) + "\n}\n";
+           "  \"popupHeight\": " + std::to_string(config.popupHeight) + ",\n"
+           "  \"readAloud\": " + json::quote(std::string(readAloudKeyUtf8(config.readAloud))) + ",\n"
+           "  \"voice\": " + json::quote(toUtf8(config.voice)) + "\n}\n";
 }
 
 bool saveConfig(const Config& config) {
@@ -190,6 +219,13 @@ bool savePopupSize(int width, int height) {
     if (width >= kPopupWidthMin && width <= kPopupWidthMax) config.popupWidth = width;
     if (height >= kPopupHeightMin && height <= kPopupHeightMax) config.popupHeight = height;
     return saveConfig(config);
+}
+
+void loadReadAloud(ReadAloud* mode, std::wstring* voice) {
+    Config config;
+    mergeStoredConfig(&config);
+    if (mode) *mode = config.readAloud;
+    if (voice) *voice = config.voice;
 }
 
 void adoptPopupSize(Config* config) {

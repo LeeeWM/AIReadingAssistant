@@ -263,6 +263,44 @@ int main() {
         std::filesystem::remove_all(tempDir, ec);
     }
 
+    // --- 朗读: readAloud (click / auto) + voice in config.json ---
+    {
+        Config defaults;
+        // 点击朗读 is the default: a fresh install never starts talking on its own.
+        CHECK(defaults.readAloud == ReadAloud::Click);
+        CHECK(defaults.voice.empty());
+        CHECK(std::string(readAloudKeyUtf8(ReadAloud::Click)) == "click");
+        CHECK(std::string(readAloudKeyUtf8(ReadAloud::Auto)) == "auto");
+        CHECK(readAloudLabel(ReadAloud::Click) == L"点击朗读");
+        CHECK(readAloudLabel(ReadAloud::Auto) == L"一查词就朗读");
+        ReadAloud mode{};
+        CHECK(parseReadAloud(L"auto", &mode) && mode == ReadAloud::Auto);
+        CHECK(parseReadAloud(L" Auto ", &mode) && mode == ReadAloud::Auto);
+        CHECK(parseReadAloud(L"click", &mode) && mode == ReadAloud::Click);
+        CHECK(!parseReadAloud(L"shout", &mode));            // unknown value: nothing changes
+
+        // A config from an older build has neither key: 点击朗读 + the default voice.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.readAloud == ReadAloud::Click);
+        CHECK(legacy.voice.empty());
+        // Stored values are read back, written out and read back again.
+        const Config autoRead =
+            parseConfigJson("{\"readAloud\":\"auto\",\"voice\":\"Microsoft David Desktop\"}", defaults);
+        CHECK(autoRead.readAloud == ReadAloud::Auto);
+        CHECK(autoRead.voice == L"Microsoft David Desktop");
+        const std::string text = serializeConfig(autoRead);
+        CHECK(text.find("\"readAloud\": \"auto\"") != std::string::npos);
+        CHECK(text.find("\"voice\": \"Microsoft David Desktop\"") != std::string::npos);
+        const Config back = parseConfigJson(text, defaults);
+        CHECK(back.readAloud == ReadAloud::Auto);
+        CHECK(back.voice == L"Microsoft David Desktop");
+        // Wrong types and unknown values keep the defaults instead of breaking the popup.
+        CHECK(parseConfigJson("{\"readAloud\":\"shout\"}", defaults).readAloud == ReadAloud::Click);
+        CHECK(parseConfigJson("{\"readAloud\":5}", defaults).readAloud == ReadAloud::Click);
+        CHECK(parseConfigJson("{\"voice\":7}", defaults).voice.empty());
+        CHECK(serializeConfig(defaults).find("\"readAloud\": \"click\"") != std::string::npos);
+    }
+
     // --- saveConfig / loadConfig under a temporary APPDATA ---
     {
         wchar_t oldAppData[2048]{};

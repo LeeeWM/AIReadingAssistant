@@ -1,5 +1,7 @@
 #pragma once
 #include "app/controller.h"
+#include "app/speech.h"
+#include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
 #include "storage/learning.h"
 #include <windows.h>
@@ -10,14 +12,19 @@
 
 namespace reader::app {
 // Floating answer window: non-activating near the selected text, custom drawn with GDI.
-// Result screen rows, top to bottom: title (selection + context tag + close), mode row
-// (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
+// Result screen rows, top to bottom: title (selection + IPA + speaker + context tag + close),
+// mode row (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
 // (timing / cache hint on the right) and a fixed single-row footer: pin + "…" on the left,
 // copy + the only primary button on the right. Every row has a constant height so the footer
 // never moves or wraps, whatever the mode, phase or label length; only the body viewport
 // grows and shrinks, which is what dragging the right / bottom edge of the window changes.
 // Like 欧路's floating lookup window the result window is resizable and closes itself when the
 // cursor leaves it, unless 固定 (pin) is on, which keeps it on screen.
+// The body viewport carries the AI answer first and, below it, the 词典 area: the 词源 book
+// (优词英语词源词典) and the comprehensive one (英汉大词典（第2版）) read out of the offline
+// Eudic index. No index file, no dictionary area: nothing else in the window changes.
+// The speaker button next to the title reads the word with the Windows local voice; 一查词就
+// 朗读 additionally starts it on every new word / phrase answer.
 // Also hosts the manual query form (two EDIT children) and one-line toasts.
 class Popup {
 public:
@@ -36,6 +43,14 @@ public:
     // Hub window hooks: "生词本" opens the library section, saved words refresh it.
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
+    // 朗读: 点击朗读 / 一查词就朗读 (`voice` names an installed SAPI voice, empty = best
+    // English one). Applied immediately when the settings window saves.
+    void setReadAloud(ReadAloud mode, const std::wstring& voice = {});
+    // Swaps the text-to-speech backend (tests inject a recorder, the app uses systemBackend()).
+    void setSpeechBackend(std::shared_ptr<speech::Backend> backend);
+    // What the speaker button would read right now; empty in the modes that never speak.
+    std::wstring spokenText() const;
+    bool speaking() const;
 
     // Palette of the two manual-query input fields, painted by the popup itself because the
     // EDIT children carry no border. Pure so both themes can be asserted without a window.
@@ -81,12 +96,19 @@ public:
         int style{}; std::wstring label, text;
         int top{}, bottom{}, labelRight{}, textLeft{};
     };
+    // One line of the 词典 area: kind 0 = book name / matched headword, 1 = its plain text.
+    struct ProbeDict {
+        int kind{}; std::wstring text;
+        int top{}, bottom{};
+    };
     struct ProbeLayout {
         int width{}, height{};                 // device px of the probed window
         RECT titleRow{}, chipRow{}, body{}, meta{}, footer{}, divider{};
         RECT editTarget{}, editContext{};      // manual form: where the two EDIT children sit
+        RECT title{}, ipa{};                   // word text and IPA inside the title row
         std::vector<ProbeHit> hits;
         std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
+        std::vector<ProbeDict> dict;           // 词典 area below the answer, top to bottom
         std::wstring hint;                     // manual form: the one-line notice above the fields
     };
     void testInject(int scenario);         // representative Result state, 1..9
@@ -106,6 +128,10 @@ public:
     // Feeds the state machine exactly like the window messages do and returns what it decided;
     // a LeaveHide closes the popup, as the grace timer does in the running app.
     LeaveResult testLeave(LeaveEvent event);
+    // Runs the 一查词就朗读 step a new answer does (word / phrase modes only).
+    void testAutoSpeak();
+    // Runs one popup command exactly like a click does (WM_APP+30 without a window).
+    void testCommand(int cmd);
 
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
@@ -113,11 +139,15 @@ private:
         CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
-        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19
+        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19,
+        CmdSpeak = 20
     };
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
     // A block of text inside the body viewport, positioned in content coordinates.
-    enum BlockKind { BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4 };
+    enum BlockKind {
+        BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4,
+        BlockDictTitle = 5, BlockDictBody = 6, BlockDictRule = 7
+    };
     struct Block {
         RECT r{}; int kind{};
         // BlockBody only: one "标签：内容" row of the word / sentence answer.
@@ -132,6 +162,7 @@ private:
     struct Layout {
         int width{}, height{};
         RECT titleRow{}, title{}, tag{}, close{};
+        RECT ipa{}, speak{};            // IPA text and speaker button in the title row
         RECT chips[5]{};
         RECT chipRow{}, divider{};
         RECT body{};
@@ -169,6 +200,9 @@ private:
     int textWidth(HDC dc, HFONT font, const std::wstring& text) const;
     int lineHeight(HDC dc, HFONT font) const;
     Layout computeLayout(HDC dc);
+    // 词典 area of the result screen: rule + book name + plain text, appended to *L->blocks
+    // below the answer rows. `*y` is the running content offset of the body viewport.
+    void appendDictBlocks(HDC dc, int content, int* y, Layout* L) const;
     void refresh();                    // recompute size, reposition if needed, repaint
     void resizeTo(int width, int height, bool placeBesideAnchor);
     void placeBeside(const RECT& anchor, int width, int height);
@@ -196,6 +230,8 @@ private:
     void fillRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
     void strokeRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
     void drawCross(HDC dc, const RECT& r, COLORREF color) const;
+    // Speaker glyph of the 朗读 button; a small filled square while it is reading.
+    void drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const;
     void drawEllipsis(HDC dc, const RECT& r, COLORREF color) const;
     void drawCheck(HDC dc, int left, int centerY, COLORREF color) const;
     void drawPill(HDC dc, const Hit& hit, bool primary);
@@ -221,6 +257,11 @@ private:
     void saveVocabulary();
     void openLearning();
     void refreshDictionary();
+    // 朗读 (speaker button + 一查词就朗读): the two actions behind spokenText().
+    bool canSpeak() const;                    // the modes that own a word to read out
+    void speakWord();
+    void stopSpeaking();
+    void maybeAutoSpeak();                    // 一查词就朗读: speaks on a new word / phrase answer
     void runManual();
     void showToast(const std::wstring& message);
     void syncEditVisibility(const Layout& layout);
@@ -231,13 +272,19 @@ private:
     Controller* controller_;
     storage::LearningStore* store_{};
     std::unique_ptr<dictionary::Lexicon> lexicon_;
+    dictionary::EudicIndex eudic_;                 // offline 欧路 index (词源 + 综合)
     std::function<void()> openLibrary_;
     std::function<void()> dataChanged_;
     dictionary::Lookup lookup_{};
+    dictionary::EudicLookup eudicLookup_{};
     std::wstring dictLine_{};
+    std::wstring ipaText_{};                       // IPA shown in the title row
+    ReadAloud readAloud_{ReadAloud::Click};
+    std::wstring voice_;
+    std::shared_ptr<speech::Backend> speech_;
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
-    HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{};
+    HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{}, fontDict_{};
     HBRUSH fieldBrush_{};              // WM_CTLCOLOREDIT background of the manual fields
     COLORREF fieldBrushColor_{};
     UINT dpi_{96};

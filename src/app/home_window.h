@@ -2,6 +2,7 @@
 #include "app/controller.h"
 #include "app/home_model.h"
 #include "app/settings.h"
+#include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
 #include "storage/learning.h"
 #include <windows.h>
@@ -52,11 +53,12 @@ private:
         CmdToggleHistory, CmdToggleSentence, CmdToggleCache,
         CmdModeResident, CmdModeEco, CmdModeManual,
         CmdTemp02, CmdTemp04, CmdTemp07, CmdToggleAdvanced,
+        CmdReadAloudClick, CmdReadAloudAuto,
         CmdSaveSettings, CmdOpenFolder,
         CmdVocabItem, CmdHistoryItem
     };
     enum ButtonKind { BtnPrimary, BtnSecondary, BtnGhost, BtnDanger };
-    enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollAreaCount };
+    enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollSettings, ScrollAreaCount };
     struct Hit { RECT r; int cmd; int data; };
 
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -183,7 +185,12 @@ private:
     // settings fields
     SettingsValues settingsCurrent_{};
     LifecycleMode pendingLifecycle_{LifecycleMode::Resident};
+    ReadAloud pendingReadAloud_{ReadAloud::Click};
     std::wstring settingsError_;
+    // 欧路词典 index (词源 + 综合): entry counts, only for the status line of the settings card.
+    dictionary::EudicIndex eudic_;
+    int eudicEtymology_{};
+    int eudicComprehensive_{};
     // 高级 group of the settings page (sampling temperature), collapsed until opened.
     home::SettingsView settingsView_{};
     // A lookup has finished successfully at least once: the 怎么用 card folds away.

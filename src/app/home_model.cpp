@@ -171,6 +171,27 @@ std::wstring lifecycleHint(LifecycleMode mode) {
     }
 }
 
+// Status line of the 欧路词典 index in the settings card. The two books are what the popup
+// prints as its 词典 area; without the index the area is simply not shown.
+std::wstring eudicStatus(int etymologyEntries, int comprehensiveEntries) {
+    if (etymologyEntries <= 0 && comprehensiveEntries <= 0)
+        return L"欧路词典未索引 · 运行 tools/import_eudic_dicts.py 后显示词源与综合词典";
+    std::wstring line = L"欧路词典已索引：";
+    if (etymologyEntries > 0)
+        line += L"优词词源 " + std::to_wstring(etymologyEntries) + L" 条";
+    if (comprehensiveEntries > 0) {
+        if (etymologyEntries > 0) line += L" · ";
+        line += L"英汉大词典 " + std::to_wstring(comprehensiveEntries) + L" 条";
+    }
+    return line;
+}
+
+std::wstring readAloudHint(ReadAloud mode) {
+    if (mode == ReadAloud::Auto)
+        return L"每次查词结果出来就自动朗读单词（句子与细读模式不朗读）。";
+    return L"只在你点击浮窗标题行的喇叭时朗读。";
+}
+
 std::wstring vocabMeta(const storage::VocabEntry& entry) {
     std::wstring meta = modeLabel(entry.mode);
     const std::wstring when = wide(entry.created);

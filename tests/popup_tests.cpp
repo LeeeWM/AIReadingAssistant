@@ -13,9 +13,32 @@ constexpr int kWord = 1, kPhrase = 2, kSentence = 3, kNuance = 4, kConcept = 5;
 constexpr int kContext = 6, kCopy = 7, kStop = 8, kRetry = 9, kSave = 10, kLearning = 11;
 constexpr int kPin = 12, kClose = 13, kManual = 14, kRun = 15, kManualClose = 16;
 constexpr int kLoad = 17, kMore = 18;
+constexpr int kSpeak = 20;
 } // namespace cmd
 
 namespace {
+// Records what the popup asked it to read instead of touching a sound card: 朗读 is asserted
+// on the calls, never on audio.
+class FakeSpeech : public speech::Backend {
+public:
+    bool speak(const std::wstring& text, const std::wstring& voice) override {
+        spoken.push_back(text);
+        voiceAsked = voice;
+        reading = true;
+        return true;
+    }
+    void stop() override {
+        ++stops;
+        reading = false;
+    }
+    bool speaking() const override { return reading; }
+
+    std::vector<std::wstring> spoken;
+    std::wstring voiceAsked;
+    int stops{};
+    bool reading{};
+};
+
 bool same(const RECT& a, const RECT& b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
@@ -39,8 +62,13 @@ const Popup::ProbeHit* findLabel(const Popup::ProbeLayout& l, const std::wstring
 } // namespace
 
 int main() {
+    // The 词典 area must never depend on the books the machine running the tests happens to
+    // have: point the reader at the synthetic fixture (tests/fixtures/eudic-sample.db).
+    _wputenv_s(L"READING_ASSISTANT_EUDIC_DB", L"tests/fixtures/eudic-sample.db");
     Popup popup(GetModuleHandleW(nullptr), nullptr);
     popup.enableTestHook();
+    auto speechFake = std::make_shared<FakeSpeech>();
+    popup.setSpeechBackend(speechFake);
 
     // ---- mode chips were renamed: 单词 短语 句子 │ 细读 概念 ----
     popup.testInject(1);
@@ -678,6 +706,117 @@ int main() {
         CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
         CHECK(popup.visible());
         popup.testResize(0, 0);
+    }
+
+    // ---- 词典 area: second place of the answer, right below the AI explanation ----
+    // Driven by tests/fixtures/eudic-sample.db (invented entries): 词源 + 综合, book name above
+    // each book's plain text, IPA in the title row, speaker button beside it.
+    {
+        popup.testInject(1);                       // word "trying"
+        auto l = popup.testLayout();
+        std::vector<Popup::ProbeDict> titles, bodies;
+        for (const auto& item : l.dict) (item.kind == 0 ? titles : bodies).push_back(item);
+        CHECK(titles.size() == 2 && bodies.size() == 2);
+        CHECK(titles[0].text == L"优词英语词源词典");            // 词源 first
+        CHECK(titles[1].text == L"英汉大词典（第2版）");           // 综合 second
+        CHECK(bodies[0].text.find(L"词根词缀") != std::wstring::npos);
+        CHECK(bodies[1].text.find(L"测试释义") != std::wstring::npos);
+        CHECK(!l.rows.empty());
+        // Below the answer, never above it: the AI explanation stays the first place.
+        CHECK(titles[0].top > l.rows.back().bottom);
+        CHECK(bodies[0].top >= titles[0].bottom && bodies[0].bottom <= titles[1].top);
+        CHECK(bodies[1].bottom > bodies[1].top);
+        // The dictionary area sits in the scrolling body viewport, inside the content width.
+        for (const auto& item : l.dict)
+            CHECK(item.bottom > item.top && item.bottom - item.top > 0);
+        // Nothing about the fixed rows moved: this is the same window as without a dictionary.
+        CHECK(l.height == base.height);
+        CHECK(same(l.footer, base.footer));
+        CHECK(same(l.chipRow, base.chipRow));
+        CHECK(l.titleRow.bottom - l.titleRow.top == base.titleRow.bottom - base.titleRow.top);
+
+        // IPA: gray small text in the title row, between the word and the speaker button.
+        const Popup::ProbeHit* speak = find(l, cmd::kSpeak);
+        CHECK(speak != nullptr);
+        CHECK(speak->rect.top >= l.titleRow.top && speak->rect.bottom <= l.titleRow.bottom);
+        CHECK(speak->rect.top == l.titleRow.top + (l.titleRow.bottom - l.titleRow.top - (speak->rect.bottom - speak->rect.top)) / 2);
+        CHECK(l.ipa.right > l.ipa.left);
+        CHECK(l.ipa.top >= l.titleRow.top && l.ipa.bottom <= l.titleRow.bottom);
+        CHECK(l.title.right <= l.ipa.left);
+        CHECK(l.ipa.right <= speak->rect.left);
+        CHECK(speak->rect.right <= find(l, cmd::kClose)->rect.left);
+        // A long word ellipsizes: the IPA and the speaker keep their own space.
+        auto narrow = popup.testLayout(340);
+        CHECK(narrow.ipa.right > narrow.ipa.left && narrow.ipa.left >= narrow.titleRow.left);
+        CHECK(find(narrow, cmd::kSpeak) != nullptr);
+    }
+
+    // ---- no dictionary for a word no book knows, and none for a whole sentence ----
+    {
+        popup.testInject(4);                       // "bank", not in the eudic fixture
+        auto miss = popup.testLayout();
+        CHECK(miss.dict.empty());
+        CHECK(find(miss, cmd::kSpeak) != nullptr);  // 单词 mode always offers the speaker
+        CHECK(miss.ipa.right == miss.ipa.left);     // no IPA to show
+        CHECK(same(miss.footer, base.footer));
+
+        popup.testInject(2);                       // sentence mode
+        auto sentence = popup.testLayout();
+        CHECK(sentence.dict.empty());
+        CHECK(find(sentence, cmd::kSpeak) == nullptr);  // a passage is never read out
+        CHECK(sentence.ipa.right == sentence.ipa.left);
+
+        popup.testInject(9);                       // phrase "for granted"
+        auto phrase = popup.testLayout();
+        CHECK(find(phrase, cmd::kSpeak) != nullptr);
+        CHECK(popup.spokenText() == L"for granted");
+    }
+
+    // ---- 朗读: click mode only answers the button, auto mode speaks on its own ----
+    {
+        popup.testInject(1);                       // "trying"
+        CHECK(popup.spokenText() == L"trying");
+        speechFake->spoken.clear();
+        speechFake->stops = 0;
+
+        popup.setReadAloud(ReadAloud::Click, L"Zira");
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.empty());         // 点击朗读 never speaks by itself
+
+        popup.testCommand(cmd::kSpeak);            // the speaker button
+        CHECK(speechFake->spoken.size() == 1 && speechFake->spoken[0] == L"trying");
+        CHECK(speechFake->voiceAsked == L"Zira");  // the chosen voice is passed through
+        CHECK(popup.speaking());
+
+        popup.testCommand(cmd::kSpeak);            // clicking again stops the reading
+        CHECK(speechFake->spoken.size() == 1);
+        CHECK(speechFake->stops == 1);
+        CHECK(!popup.speaking());
+        popup.testCommand(cmd::kSpeak);            // and a third click reads it once more
+        CHECK(speechFake->spoken.size() == 2);
+
+        popup.setReadAloud(ReadAloud::Auto, L"");
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.size() == 3 && speechFake->spoken[2] == L"trying");
+
+        // A sentence, 细读 or 概念 answer is never read out automatically.
+        popup.testInject(2);
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.size() == 3);
+        popup.testSetMode(Mode::Nuance);
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.size() == 3);
+        popup.testInject(1);                       // back to a single word
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.size() == 4 && speechFake->spoken[3] == L"trying");
+
+        // Closing the window stops the reading instead of talking on.
+        CHECK(popup.speaking());                    // the automatic read is still running
+        const int stopsBefore = speechFake->stops;
+        popup.hide();
+        CHECK(speechFake->stops == stopsBefore + 1);
+        CHECK(!popup.speaking());
+        popup.setReadAloud(ReadAloud::Click, L"");
     }
 
     std::cout << checks << " popup checks passed\n";
