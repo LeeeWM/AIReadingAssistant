@@ -56,12 +56,13 @@
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| Release 构建 + CTest | 通过（7/7：selection / app / settings / runtime / controller / project / learning） | [开发进度](progress.md) Round 1 复核；本次发布改动后重跑见交付记录 |
+| Release 构建 + CTest | 通过（8/8：selection / app / hover / settings / runtime / controller / project / learning） | [开发进度](progress.md) Round 2 复核 |
 | 推理基准 | 4B Q5_K_M temp 0.2：dev 9/9、holdout 6/6；显存约 4.6 GiB、约 75–80 tok/s | [基准结果](benchmark-results.md)（15 条基础模式样本） |
+| Phase 4 质量与性能 | 140 条六类构造样本，4B temp 0.2 通过 137/140；三组温度与 9B 对照；150 次连续查询/取消/空闲/重载压测完成 | [质量报告](quality-report.md) |
 | 真实应用取词 | Edge/Chrome 网页、Chrome 内置 PDF 单词、Rodel Reader EPUB 通过；Edge 内置 PDF 自动路径拦截并回退手动 | [兼容性矩阵](compatibility.md) |
 | 打包与校验 | `scripts/package.ps1` 生成目录包（47 个文件、约 957 MB，含本机 CUDA12 运行时与文档），`-VerifyDir` 与包内 `verify.ps1` 全部文件 SHA-256/大小校验通过；在临时空 `APPDATA` 下包内 `ReaderAsk.exe` 自动发现包内 `runtime\` 并用 `trying` 样本完成查询（tpl=word，约 3 s 加载 + 0.63 s 生成）；`configure.ps1` 写入路径后 `granted` 样例（tpl=idiom）也通过 | 本次交付（dist 不入库，可复现命令见上） |
 | 离线断网验收 | 本机链路/回环/打包校验已验证；**物理断网后完整人工界面验收未完成** | [离线验收](offline-acceptance.md) 第 4 节 |
-| 质量与性能完整验收 | 未完成：测试集仅 15/130 条，Nuance/Concept 与量化对照未做真实模型语义复核与长时压测 | [开发进度](progress.md) Round 1 缺口 |
+| 质量与性能完整验收 | 部分完成：140 条六类样本已人工复核；4B Q6_K/Q4_K_M 量化未测，真实界面端到端耗时未重跑 | [质量报告](quality-report.md) 第 5 节 |
 
 复现步骤：
 
@@ -80,7 +81,7 @@ python benchmarks\runtime.py
 
 1. 结果缓存存储层已实现并测试，但查询控制器尚未接入自动命中/写入；界面勾选暂不改变查询行为。
 2. 生命周期（常驻/节能/手动）已实现并通过假服务/控制器单测，但尚未在退出 LM Studio、断开外网、独立目录真实 `llama-server` 条件下完成启动/查词/卸载/恢复及托盘/设置/浮窗人工操作复核。
-3. 质量测试集仍 15 条（目标 130 条且六类分别达标），Nuance/Concept 无真实模型语义复核；长期稳定性和快速切换压测不足。
+3. 质量测试集已扩到 140 条（六类达标），4B Q6_K/Q4_K_M 量化未测；样本仍是构造语料，长期稳定性与真实界面端到端耗时仍需复测；鼠标悬停取词仅单测通过，真实页面悬停取词待人工验证。
 4. 真实实体键盘热键、设置窗口鼠标操作、睡眠/S3/S4 恢复、生词本/历史窗口人工点击与导出、真实授权词典导入、重复卸载/加载压测仅单测/静态检查/假服务验证。
 5. 取词范围：已验证环境之外的阅读器（Firefox、Word、Drawboard/PDFgear、多显示器混合 DPI）未测试；无 TextPattern 的窗口退回手动粘贴；不支持扫描件/OCR。
 6. 生词本条目暂未保存选区范围与可选阅读来源字段。

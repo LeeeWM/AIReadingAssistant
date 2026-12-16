@@ -131,3 +131,37 @@
 - **独立运行组件发现**：`rt::defaultConfig()` 优先发现 `<exe>\runtime\llama-server.exe`（运行库在同目录或 `runtime\vendor\`），支持 `READING_ASSISTANT_ENGINE/VENDOR/MODEL` 覆盖，再回退到开发机 LM Studio 后端与模型路径；支持 `<exe>\models\Qwen3.5-4B-Q5_K_M.gguf`。自管服务仍只绑定 `127.0.0.1` 随机端口、随机 Bearer、Job 清理，不触碰外部服务。
 - **自动化验证**：`.\scriptsuild.ps1` 7/7 通过（selection / app / settings / runtime / controller / project / learning）。`settings_tests` 新增模式/空闲时长校验、配置读写与资源快照检查；`controller_tests` 新增手动不自动加载/显式加载续跑、节能空闲卸载与提示加载、常驻不空闲卸载、手动恢复不重载；`runtime_tests` 新增进程号与环境覆盖发现；`project` 新增生命周期与资源监控接线静态检查。
 - **未验证 / 限制**：以上生命周期用本机假服务和控制器直接调用验证；尚未在退出 LM Studio、断开外网、把运行时与模型放入独立目录的真实 `llama-server` 环境中做启动/查词/取消/卸载/恢复/退出实测，也未用鼠标操作真实托盘菜单、设置窗口、浮窗「加载模型」按钮或做真实休眠恢复。资源行中的显存为 DXGI 报告的全机本地显存占用/预算，不是单进程精确显存。
+
+## 2026-12-16 · 鼠标悬停取词（按键触发）
+
+- **行为**：主程序 `capture()` 在选区为空或元素不支持 TextPattern 时，按键触发回退到 `RangeFromPoint` 读取指针下英文单词（支持内部撇号/连字符），并把完整前一句、后一句纳入同一 `Snapshot` 语境（仍受 1280 字节 UTF-8 预算限制，先当前句再前句后句）；有可用选区时行为不变。核对前台窗口、焦点元素与指针位置，密码/敏感元数据、PDF 拦截规则沿用原路径，不读剪贴板、不监听鼠标、不新增常驻线程。详见 [悬停取词](hover-lookup.md)。
+- **验证**：`tests/hover_tests.cpp` 42 项检查已接入 CTest（`hover`）；`.\scripts\build.ps1` 8/8 通过。
+- **未验证**：真实 Edge/Chrome/Rodel 页面不划选仅悬停后按热键的端到端；多显示器/混合 DPI 指针坐标。
+
+## 2026-12-16 · Phase 4 扩展质量集与压力测试
+
+- **测试集与报告**：`benchmarks/cases_phase4.json` 扩到 140 条构造样本（普通词汇 24 / 熟词生义 30 / 固定搭配 22 / 长难句 22 / 文学语气 22 / 学术概念 20，dev 95 / holdout 45），覆盖 Word/Phrase/Sentence/Nuance/Concept；人工按 `must/allow/reject` 逐条复核记录在 `benchmarks/phase4-review.json`，汇总脚本 `benchmarks/quality_summary.py`，报告 [质量报告](quality-report.md)。
+- **结果**：4B Q5_K_M temp 0.2 通过 137/140（六类均达标），temp 0.4 137/140（`saw her through` 误解），temp 0.7 135/140；9B Q4_K_M temp 0.2 140/140 但显存多约 1.8 GiB、速度约 62–66 tok/s。默认保持 4B Q5_K_M + temp 0.2。服务端 P50/P95（4B temp 0.2）：total 353/1000 ms、first_body 102/151 ms。
+- **压力测试**：`benchmarks/stress.py` 150 次连续查询全部成功、8 次取消在首个正文后 0.09–0.19 ms 断开且不计完成、20 秒空闲 CPU 仅增 0.046 s、3 轮重载无残留进程。`tests/test_phase4.py` 检查样本数量/字段/类别达标、提示词版本与报告关键结论。
+- **未验证**：4B Q6_K/Q4_K_M 量化（本机无文件）；真实界面端到端耗时；缓存命中耗时。
+
+## 2026-12-16 · Phase 6 便携打包与文档
+
+- **打包脚本**：`scripts/package.ps1` 生成 `dist/ReadingAssistant-<版本>-win-x64`，包含三个 exe、10 个提示词模板、文档、构造样本、`configure.ps1`、`verify.ps1`、`manifest.json`、`SHA256SUMS.txt`；可选复制本机 llama.cpp CUDA12 运行时/模型或 `-Zip`，`-VerifyDir` 逐文件校验 SHA-256 与大小。不联网下载，`dist/` 不入库。
+- **文档**：新增 [使用手册](user-manual.md)、[发布说明](release.md)、[离线验收](offline-acceptance.md)、[第三方许可说明](../THIRD-PARTY-NOTICES.md)。
+- **验证**：已用 `-VerifyDir` 复核现有 `dist/ReadingAssistant-0.1.0-win-x64`（47 个文件校验通过）；`scripts/package.ps1` 的实际打包/包内 `ReaderAsk` 查询记录见发布说明。
+- **未验证**：物理断网后按离线验收表第 1–9 项完成完整人工界面验收。
+
+## 2026-12-16 · Round 2 交付复核（Foxtrot）
+
+- **构建与测试**：`main` 工作区重新运行 `.\scripts\build.ps1`（Release，MSVC 19.44 / Windows SDK 10.0.26100），CTest 8/8 通过（selection / app / hover / settings / runtime / controller / project / learning）；`python -m unittest discover -s tests -v` 27 项通过；`python benchmarks\quality_summary.py` 复算结果与质量报告一致。
+- **复核修复**：
+  1. `tests/hover_tests.cpp` 原先未加入 `CMakeLists.txt`/CTest，已注册为 `hover` 测试（42 checks），README 与验证文档同步。
+  2. `benchmarks/quality_summary.py` 在 Windows 非 UTF-8 控制台（cp1252）打印中文类别名时抛 `UnicodeEncodeError`，已改用 UTF-8 输出并在 `test_phase4.py` 增加回归断言。
+  3. 更新发布说明/使用手册/悬停文档中过期的 Phase 4 质量结论与测试清单，补充 Round 2 进度记录。
+- **代码审查**：核对悬停取词的来源/焦点/指针校验与敏感区拦截，未发现越权读取、读取剪贴板或自动推理路径；生命周期 modes、资源监控、独立运行时发现与假服务控制器测试一致；打包脚本仅复制本机文件、不联网、`dist/`/`output/` 仍被忽略。
+- **仍存在的验收缺口**：
+  1. 结果缓存仍未接入 `Controller` 查询链路（界面勾选不命中/不写入）。
+  2. 真实实体键盘热键、悬停取词、设置窗口/托盘/生词本鼠标操作、睡眠恢复、真实授权词典导入与重复卸载/加载仅有单测/静态检查/假服务证据。
+  3. 物理断网后的完整离线人工验收（离线验收表 1–9）与真实界面端到端耗时未完成；4B Q6_K/Q4_K_M 量化未测。
+- **结论**：Round 2 交付可编译、8 项 CTest 与 27 项 Python 测试全绿，Phase 3/4/6 与悬停取词的主要实现和文档已就位，剩余缺口已明确记录，可继续交付试用。

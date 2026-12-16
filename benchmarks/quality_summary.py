@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import statistics
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "benchmarks/cases_phase4.json"
@@ -61,7 +62,14 @@ def summarize(run_entry, base=ROOT):
     return out
 
 
+def safe_stdout():
+    # Windows 默认控制台代码页（如 cp1252）无法输出中文类别名，统一改用 UTF-8。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main():
+    safe_stdout()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--review", type=Path, default=REVIEW)
     p.add_argument("--output", type=Path)

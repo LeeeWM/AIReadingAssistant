@@ -73,6 +73,10 @@ class Phase4Tests(unittest.TestCase):
         self.assertIn("Phase 4", benchmark)
         self.assertIn("quality-report.md", benchmark)
         self.assertTrue(callable(stress.main))
+        summary = (ROOT / "benchmarks/quality_summary.py").read_text(encoding="utf-8")
+        self.assertIn("reconfigure(encoding=\"utf-8\"", summary)
+        # 非 UTF-8 控制台（Windows cp1252）下打印中文类别也不应抛 UnicodeEncodeError。
+        self.assertTrue(callable(quality_summary.safe_stdout))
 
 
 if __name__ == "__main__":

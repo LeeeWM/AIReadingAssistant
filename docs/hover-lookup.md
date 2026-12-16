@@ -26,8 +26,12 @@
 
 ## 验证记录
 
-- 2026-12-16：`reading` 库与 `ReaderProbe` 编译通过；`tests/hover_tests.cpp` 以 MSVC Release 配置直接编译运行通过（42 checks）。`scripts/build.ps1` 全量构建当时被其他并行线程正在修改的 `src/app/config.cpp` 暂时阻断，未计入本项失败。
+- 2026-12-16：`tests/hover_tests.cpp` 已加入 `CMakeLists.txt` 与 CTest（测试名 `hover`），`scripts/build.ps1` 全量构建与 CTest 8/8 通过（42 hover checks）。
 - 尚未完成：真实 Edge/Chrome 页面中不划选、仅悬停后按热键的人工/端到端验证；Rodel Reader WebView2 悬停验证；多显示器/混合 DPI 下的指针坐标与浮窗锚点；无 TextPattern 的阅读器仍走手动粘贴。
+
+## 接入位置
+
+- 主程序取词路径 `capture()` 在选区为空或该元素不支持 TextPattern 时自动回退到指针悬停路径；有可用选区时行为完全不变。
 
 ## 使用与限制
 

@@ -18,7 +18,7 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 
 完整操作、托盘与错误处理见[使用手册](docs/user-manual.md)；打包内容、模型/运行时校验与已知限制见[发布说明](docs/release.md)；断网验证步骤见[离线验收](docs/offline-acceptance.md)。
 
-1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）。
+1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）；也可不划选、把鼠标停在单词上直接按快捷键（悬停取词，见 [悬停取词](docs/hover-lookup.md)）。
 2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子 / 文学细读 / 学术概念，查看原句、复制、收藏、打开“生词本”、固定、停止、关闭（Esc）。“生词本”窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
 3. 右键托盘图标可「手动查询…」「设置…」「暂停取词」「卸载模型」「退出」。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（如 `ctrl+alt+q`）和温度（0–2），保存即生效。
 4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件；离线词典放到 `%APPDATA%\ReadingAssistant\dictionary.json`（格式见 [离线词典格式](docs/dictionary-format.md)，未放置时省略 IPA/基础释义），学习数据保存在同目录 `learning.db`。
@@ -29,7 +29,7 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 ## 构建与测试
 
 ```powershell
-.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / settings / runtime / controller / project / learning）
+.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / project / learning）
 python -m unittest discover -s tests -v # 仅仓库测试
 ```
 
