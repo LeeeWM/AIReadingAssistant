@@ -1,4 +1,5 @@
 #include "capture/automation.h"
+#include "capture/hover.h"
 #include <objbase.h>
 #include <tlhelp32.h>
 #include <oleauto.h>
@@ -262,6 +263,173 @@ Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
     return result;
 }
 
+struct HoverProbe {
+    Capture capture;
+};
+
+HoverProbe fromPointRange(Range* point, bool editOnly, POINT cursor) {
+    ComPtr<Range> whole;
+    if (FAILED(point->Clone(&whole)) || !whole) return {{Issue::Unsupported}};
+    int leftMoved{}, rightMoved{};
+    if (FAILED(whole->MoveEndpointByUnit(start, TextUnit_Character, -neighborhood, &leftMoved)) ||
+        FAILED(whole->MoveEndpointByUnit(end, TextUnit_Character, neighborhood, &rightMoved)))
+        return {{Issue::Unsupported}};
+    auto context = read(whole.Get(), 2*neighborhood + 256);
+    if (!context || context->size() > size_t(2*neighborhood + 256)) return {{Issue::Unsupported}};
+    ComPtr<Range> prefix;
+    if (FAILED(whole->Clone(&prefix)) || !prefix ||
+        FAILED(prefix->MoveEndpointByRange(end, point, start))) return {{Issue::Unsupported}};
+    auto left = read(prefix.Get(), int(neighborhood + 128));
+    if (!left || left->size() > context->size()) return {{Issue::Unsupported}};
+    const size_t offset = left->size();
+    auto word = hoverWordAt(*context, offset);
+    if (!word) return {{Issue::Empty}};
+    const bool leftClipped = -leftMoved >= neighborhood;
+    const bool rightClipped = rightMoved >= neighborhood;
+
+    RECT anchor{};
+    ComPtr<Range> wordRange;
+    if (SUCCEEDED(point->Clone(&wordRange)) && wordRange &&
+        SUCCEEDED(wordRange->ExpandToEnclosingUnit(TextUnit_Word)))
+        anchor = coordinates(wordRange.Get());
+    if (IsRectEmpty(&anchor)) anchor = coordinates(point);
+    // Reject a pointer sitting clearly outside the word UIA chose (for example in a margin where
+    // the provider still returns the nearest range).
+    if (!IsRectEmpty(&anchor)) {
+        RECT hitRect = anchor;
+        InflateRect(&hitRect, 2, 2);
+        if (!PtInRect(&hitRect, cursor)) return {{Issue::Empty}};
+    }
+
+    Selection selection = editOnly
+        ? bare(View(*context).substr(word->start, word->end - word->start))
+        : hoverLocate(*context, offset, leftClipped, rightClipped, true);
+    if (selection.issue == Issue::Ok) {
+        Capture result{std::move(selection)};
+        result.rect = anchor;
+        result.verifiedRange = !editOnly;
+        result.before = word->start;
+        result.after = context->size() - word->end;
+        return {std::move(result)};
+    }
+    return {{selection.issue}};
+}
+
+Capture inspectHoverElement(IUIAutomation* automation, Element* atPoint, HWND source,
+                            HWND providerRoot, POINT point, CaptureInfo& info) {
+    if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    RECT rootRect{};
+    if (!GetWindowRect(providerRoot, &rootRect) || !PtInRect(&rootRect, point))
+        return {{Issue::Unsupported}};
+    ComPtr<Element> focusBefore;
+    const bool hadFocus = providerRoot == source
+        ? SUCCEEDED(automation->GetFocusedElement(&focusBefore)) && focusBefore
+        : focusedIn(automation, providerRoot, focusBefore);
+    if (!hadFocus) return {{Issue::Switched}};
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(automation->get_RawViewWalker(&walker)) || !walker) return {{Issue::Unsupported}};
+
+    ComPtr<IUIAutomationTextPattern> pattern;
+    bool sameWindow = false, foundEdit = false;
+    ComPtr<Element> current = atPoint;
+    for (int depth = 0; current && depth < 32; ++depth) {
+        CONTROLTYPEID type{};
+        UIA_HWND native{};
+        if (FAILED(current->get_CurrentControlType(&type)) ||
+            FAILED(current->get_CurrentNativeWindowHandle(&native))) return {{Issue::Unsupported}};
+        auto window = reinterpret_cast<HWND>(native);
+        if (depth == 0) info.focused = type;
+        if (!belongs(window, providerRoot)) return {{Issue::Switched}};
+        if (sensitive(current.Get(), type)) return {{Issue::Protected}};
+        if (type == UIA_DocumentControlTypeId) {
+            BStr title, cls;
+            current->get_CurrentName(&title.value);
+            current->get_CurrentClassName(&cls.value);
+            Text id = Text(title.view()) + L" " + Text(cls.view());
+            for (auto& c : id) c = static_cast<wchar_t>(towlower(c));
+            info.pdf |= id.find(L".pdf") != Text::npos || id.starts_with(L"pdf document") ||
+                        id.find(L"pdfroot") != Text::npos || id.find(L"pdf-viewer") != Text::npos;
+        }
+        if (!pattern && !foundEdit) {
+            current->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern));
+            if (pattern) info.provider = type;
+            if (type == UIA_EditControlTypeId) foundEdit = true;
+        }
+        if (window) {
+            sameWindow = true;
+            if (pattern || foundEdit || window == providerRoot) break;
+        }
+        ComPtr<Element> parent;
+        if (FAILED(walker->GetParentElement(current.Get(), &parent))) break;
+        current = std::move(parent);
+    }
+    if (!sameWindow || !pattern) return {{Issue::Unsupported}};
+    if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    ComPtr<Range> pointRange;
+    if (FAILED(pattern->RangeFromPoint(point, &pointRange)) || !pointRange)
+        return {{Issue::Unsupported}};
+    info.ranges = 1;
+    if (unsafeDocument(info)) return {{Issue::UntrustedDocument}};
+    ComPtr<Element> enclosing;
+    if (SUCCEEDED(pointRange->GetEnclosingElement(&enclosing)) && enclosing) {
+        if (FAILED(enclosing->get_CurrentControlType(&info.enclosing))) return {{Issue::Unsupported}};
+        if (sensitive(enclosing.Get(), info.enclosing)) return {{Issue::Protected}};
+    }
+    auto probe = fromPointRange(pointRange.Get(),
+        foundEdit || info.enclosing == UIA_EditControlTypeId, point);
+
+    ComPtr<Element> still;
+    BOOL same{};
+    const bool refocused = providerRoot == source
+        ? SUCCEEDED(automation->GetFocusedElement(&still)) && still
+        : focusedIn(automation, providerRoot, still);
+    if (!refocused ||
+        FAILED(automation->CompareElements(focusBefore.Get(), still.Get(), &same)) || !same)
+        return {{Issue::Switched}};
+    if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    return std::move(probe.capture);
+}
+
+Capture inspectHover(IUIAutomation* automation, HWND source, POINT point, CaptureInfo& info) {
+    if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    DWORD hostPid{};
+    GetWindowThreadProcessId(source, &hostPid);
+    ComPtr<Element> hit;
+    if (SUCCEEDED(automation->ElementFromPoint(point, &hit)) && hit) {
+        UIA_HWND native{};
+        if (SUCCEEDED(hit->get_CurrentNativeWindowHandle(&native)) && native) {
+            HWND root = GetAncestor(reinterpret_cast<HWND>(native), GA_ROOT);
+            if (root == source || relatedBrowserWindow(root, source, hostPid)) {
+                CaptureInfo local;
+                auto result = inspectHoverElement(automation, hit.Get(), source, root, point, local);
+                if (result.selection.issue != Issue::Unsupported) {
+                    info = local;
+                    return result;
+                }
+            }
+        }
+    }
+    ComPtr<Element> focused;
+    if (SUCCEEDED(automation->GetFocusedElement(&focused)) && focused) {
+        auto result = inspectHoverElement(automation, focused.Get(), source, source, point, info);
+        if (result.selection.issue != Issue::Unsupported) return result;
+    }
+    HWND browser = findBrowserWindow(source, hostPid);
+    if (browser) {
+        ComPtr<Element> inner;
+        if (focusedIn(automation, browser, inner)) {
+            CaptureInfo local;
+            auto nested = inspectHoverElement(automation, inner.Get(), source, browser, point, local);
+            if (nested.selection.issue != Issue::Unsupported &&
+                nested.selection.issue != Issue::Switched) {
+                info = local;
+                return nested;
+            }
+        }
+    }
+    return {{Issue::Unsupported}};
+}
+
 Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
     ComPtr<Element> focused;
     if (FAILED(automation->GetFocusedElement(&focused)) || !focused) return {{Issue::Unsupported}};
@@ -287,6 +455,33 @@ bool unsafeDocument(const CaptureInfo& info) {
     return info.pdf || (info.focused == UIA_GroupControlTypeId && info.provider == UIA_DocumentControlTypeId);
 }
 
+Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics) {
+    if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
+    ComPtr<IUIAutomation> automation;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&automation)))) return {{Issue::Unsupported}};
+    ComPtr<IUIAutomation2> tuned;
+    if (SUCCEEDED(automation.As(&tuned))) {
+        tuned->put_ConnectionTimeout(700);
+        tuned->put_TransactionTimeout(900);
+    }
+    CaptureInfo local;
+    auto result = inspectHover(automation.Get(), source, point, diagnostics ? *diagnostics : local);
+    if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    return result;
+}
+
+Capture captureHover(HWND source, CaptureInfo* diagnostics) {
+    if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
+    POINT point{};
+    if (!GetCursorPos(&point)) return {{Issue::Unsupported}};
+    auto result = captureHoverAt(source, point, diagnostics);
+    POINT after{};
+    if (GetCursorPos(&after) && (after.x != point.x || after.y != point.y))
+        return {{Issue::Switched}};
+    return result;
+}
+
 Capture capture(HWND source, CaptureInfo* diagnostics) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
@@ -298,8 +493,65 @@ Capture capture(HWND source, CaptureInfo* diagnostics) {
         tuned->put_TransactionTimeout(900);
     }
     CaptureInfo local;
-    auto result = inspect(automation.Get(), source, diagnostics ? *diagnostics : local);
+    CaptureInfo& info = diagnostics ? *diagnostics : local;
+    auto result = inspect(automation.Get(), source, info);
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    // Hotkey-triggered hover fallback: only when there is no usable selection, read the word
+    // under the mouse pointer with its surrounding sentence context. Never runs on its own.
+    if (result.selection.issue == Issue::Empty || result.selection.issue == Issue::Unsupported) {
+        POINT point{};
+        if (GetCursorPos(&point)) {
+            CaptureInfo hoverInfo;
+            auto hover = captureHoverAt(source, point, &hoverInfo);
+            if (hover.selection.issue == Issue::Ok ||
+                hover.selection.issue == Issue::Protected ||
+                hover.selection.issue == Issue::UntrustedDocument ||
+                hover.selection.issue == Issue::Switched) {
+                info = hoverInfo;
+                return hover;
+            }
+            if (result.selection.issue == Issue::Unsupported &&
+                hover.selection.issue != Issue::Unsupported) {
+                info = hoverInfo;
+                return hover;
+            }
+        }
+    }
     return result;
+}
+std::optional<Span> hoverWordAt(View text, size_t offset) {
+    auto wordChar = [](wchar_t c) {
+        return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+               (c >= L'0' && c <= L'9') || (c >= 0x80 && iswalpha(c));
+    };
+    auto connector = [](wchar_t c) {
+        return c == L'\'' || c == L'\u2019' || c == L'-' || c == L'\u2010' || c == L'\u2011';
+    };
+    auto wordAt = [&](size_t i) { return i < text.size() && wordChar(text[i]); };
+    size_t at = offset;
+    if (!wordAt(at)) {
+        if (offset > 0 && wordAt(offset - 1)) at = offset - 1;
+        else return std::nullopt;
+    }
+    size_t a = at, b = at + 1;
+    while (a > 0) {
+        if (wordChar(text[a - 1])) --a;
+        else if (connector(text[a - 1]) && a >= 2 && wordAt(a - 2)) --a;
+        else break;
+    }
+    while (b < text.size()) {
+        if (wordChar(text[b])) ++b;
+        else if (connector(text[b]) && b + 1 < text.size() && wordAt(b + 1)) ++b;
+        else break;
+    }
+    return Span{a, b};
+}
+
+Selection hoverLocate(View context, size_t offset, bool leftClipped, bool rightClipped,
+                      bool surround) {
+    auto word = hoverWordAt(context, offset);
+    if (!word) return {Issue::Empty};
+    return locate(context.substr(word->start, word->end - word->start), context, *word,
+                  leftClipped, rightClipped, surround);
 }
 } // namespace reader

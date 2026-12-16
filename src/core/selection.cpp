@@ -217,7 +217,8 @@ Selection bare(View s) {
     return {Issue::Ok, {Text(s), Text(s), {0, s.size()}, Level::None, classify(s)}};
 }
 
-Selection locate(View selected, View context, Span p, bool leftClipped, bool rightClipped) {
+Selection locate(View selected, View context, Span p, bool leftClipped, bool rightClipped,
+                 bool surround) {
     auto fallback = bare(selected);
     if (!fallback) return fallback;
     if (p.start > p.end || p.end > context.size() ||
@@ -270,8 +271,10 @@ Selection locate(View selected, View context, Span p, bool leftClipped, bool rig
         followingEnd = next.second;
         if (followingComplete) following = trim(context.substr(next.first, next.second - next.first));
     }
-    const bool wantPrevious = found && previousComplete && !previous.empty() && leansBack(sentenceText, mode);
-    const bool wantNext = found && followingComplete && !following.empty() && continuesNext(sentenceText);
+    const bool wantPrevious = found && previousComplete && !previous.empty() &&
+                              (surround || leansBack(sentenceText, mode));
+    const bool wantNext = found && followingComplete && !following.empty() &&
+                          (surround || continuesNext(sentenceText));
     auto fits = [&](size_t from, size_t to) {
         return to <= context.size() && utf8Size(context.substr(from, to - from)) <= maxContextBytes;
     };

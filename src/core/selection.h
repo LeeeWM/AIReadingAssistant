@@ -50,6 +50,6 @@ View label(Level level);
 View label(Mode mode);
 Selection bare(View text);
 Selection locate(View selected, View context, Span position,
-                 bool leftClipped = false, bool rightClipped = false);
+                 bool leftClipped = false, bool rightClipped = false, bool surround = false);
 Selection manual(View selected, View context, std::optional<Span> explicitlyMarked = {});
 } // namespace reader
