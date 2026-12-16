@@ -7,7 +7,7 @@
 - 后端：自管 `llama-server.exe`（LM Studio 2.86.1 随附的 llama.cpp CUDA 12 后端，见 [实施决策](decisions.md)），`--offline --no-webui --no-slots --no-mmproj --reasoning off --flash-attn on -c 2048 --parallel 1 --log-disable`，绑定 127.0.0.1 随机端口与随机凭据。
 - 模型：Qwen3.5-4B Q5_K_M（SHA-256 见 decisions.md），对照 Qwen3.5-9B Q4_K_M。一次只加载一个。
 - 采样：temperature 0.2 / 0.4 / 0.7，`top_p=0.8 top_k=20 min_p=0`，`repeat_penalty=1.0`，0.7 时 `presence_penalty=1.5`，`seed=42`，`enable_thinking=false`。超时 30 s。
-- 提示词版本 `c4d93f90b042`（`benchmarks/run.py` 对 8 个 `prompts/*.txt` 计算的 SHA-256 前 12 位）。
+- 提示词版本 `c4d93f90b042`（当时 `benchmarks/run.py` 对 8 个 `prompts/*.txt` 计算的 SHA-256 前 12 位；Phase 4 起纳入 nuance/concept，共 10 个模板，版本为 `ce5e1cfe46f5`）。
 - 每个请求都核对 `reasoning_events == 0`、`reasoning_tokens` 为空或 0，答案含中文；任何一项不满足记为 `invalid` 而非成功。本轮 `status` 全部为 `ok`。
 
 ## 耗时与显存（4B Q5_K_M，`output/4b-private-v8.json` 等）
@@ -52,6 +52,15 @@
 - 4B 的 Q6_K / Q4_K_M 没测，采样只测了三组，未测 4096 上下文、取消延迟、长稳和系统总占用。
 - 语义结论是人工按要点复核，没有自动化判定；有争议的样例保留在上面。
 - 早先经 LM Studio 原生 `/api/v1/chat` 的 `output/*-v1..v6.json` 与 `4b-lm-v6.json` 仅供历史对照：本机 LM Studio 开了敏感数据日志，不再用于日常路径（见 [实施决策](decisions.md)）。
+
+## Phase 4 扩展评估（2026-12-16）
+
+测试集从 15 条扩到 140 条（`benchmarks/cases_phase4.json`，六类各自达标），并补充三组温度、9B 对照、连续查询/取消/空闲/重载压力测试。完整分项成绩、人工语义复核与限制见 [Phase 4 质量与性能报告](quality-report.md)；人工复核记录在 `benchmarks/phase4-review.json`，汇总脚本为 `benchmarks/quality_summary.py`。要点：
+
+- 4B Q5_K_M temp 0.2 通过 137/140（六类全部达到目标）；temp 0.4 同为 137/140 但把 `saw her through` 误解；temp 0.7 为 135/140，出现编造义项与 `epistemic` 概念错误。9B Q4_K_M temp 0.2 为 140/140，但常驻显存多约 1.8 GiB、输出约 62–66 tok/s（4B 约 85–89 tok/s）。默认保持 **4B Q5_K_M + temp 0.2**。
+- 服务端 P50/P95：4B temp 0.2 全部 140 条 total 353/1000 ms、first_body 102/151 ms；Word 266/369 ms、Phrase 295/350 ms、Sentence 935/1401 ms、Nuance 619/774 ms、Concept 668/791 ms。
+- 150 次连续查询全部成功，中位 315 ms；8 次取消在首个正文后 0.09–0.19 ms 断开且不计成功；20 秒空闲进程 CPU 仅增 0.046 s；3 轮重载加载 2.17–2.26 s、退出后显存回到约 858 MiB 且无残留进程。
+- 未测 4B Q6_K / Q4_K_M（本机无文件，需确认下载数 GB）；缓存命中与真实界面端到端耗时未在本轮重测。
 
 ## 复现
 

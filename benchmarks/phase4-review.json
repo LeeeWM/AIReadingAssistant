@@ -1,0 +1,94 @@
+{
+  "note": "人工按 cases_phase4.json 的 must/allow/reject 复核每条模型答案；fails 记未通过，flaws 记核心通过但有表述/格式瑕疵。原始报告 output/*.json 仅本机留存，不入库。",
+  "prompt": "ce5e1cfe46f5",
+  "runs": [
+    {
+      "id": "4b-t02-all",
+      "label": "Qwen3.5-4B Q5_K_M · temp 0.2",
+      "model": "Qwen3.5-4B-Q5_K_M.gguf",
+      "temperature": 0.2,
+      "reports": {
+        "all": "output/phase4-4b-t02.json"
+      },
+      "fails": {
+        "s03": "把 until 时间关系译反：说成“直到审计完成才拒绝拨款”",
+        "l02": "只讲撕信，未点出微笑与慢慢撕碎的反差",
+        "l17": "把 flatly 的“真意外”解读为内心惊讶，漏掉冷淡/反讽可能"
+      },
+      "flaws": {
+        "p30": "首词误给“检查”，虽随后说明此处指支票",
+        "p10": "只提尖锐刺耳，未明确尖刻/严厉（可接受）",
+        "p19": "将 called on 释为要求、召唤，缺少“点名”",
+        "p20": "答案中保留了【season】目标标记",
+        "l12": "字面直译“死在喉咙里”生硬，但解读正确",
+        "a05": "称本文特指法律层面的自我规范，略有引申"
+      }
+    },
+    {
+      "id": "4b-t04-all",
+      "label": "Qwen3.5-4B Q5_K_M · temp 0.4",
+      "model": "Qwen3.5-4B-Q5_K_M.gguf",
+      "temperature": 0.4,
+      "reports": {
+        "dev": "output/phase4-4b-dev-t0.4.json",
+        "holdout": "output/phase4-4b-held-t0.4.json"
+      },
+      "fails": {
+        "s03": "同样把 until 时间关系译反",
+        "l02": "只讲撕信，未点出微笑反差",
+        "p24": "把 saw her through 释为看见/一直关注，未表达陪伴度过"
+      },
+      "flaws": {
+        "p06": "把【validity】标记带入答案",
+        "p20": "“某一季节目的最终集”表述略误",
+        "v14": "英文复述中保留【wander】标记",
+        "p30": "首词“检查”误导，虽随后说明指支票",
+        "l18": "称感叹号暗示震惊，原文并无感叹号",
+        "s02": "中文语序略拗，但核心正确"
+      }
+    },
+    {
+      "id": "4b-t07-all",
+      "label": "Qwen3.5-4B Q5_K_M · temp 0.7",
+      "model": "Qwen3.5-4B-Q5_K_M.gguf",
+      "temperature": 0.7,
+      "reports": {
+        "dev": "output/phase4-4b-dev-t0.7.json",
+        "holdout": "output/phase4-4b-held-t0.7.json"
+      },
+      "fails": {
+        "p01": "编造“试人的”义项",
+        "a03": "把 epistemic 误释为需经证伪，应为知识/证成",
+        "s03": "同样把 until 时间关系译反",
+        "l02": "只讲撕信，未点出微笑反差",
+        "p24": "只释为“经历”，缺少陪伴度过"
+      },
+      "flaws": {
+        "p16": "首词“小说式的方法”误导，虽随后给出新颖独特",
+        "v15": "sneeze 解释夹带“擤出鼻涕”，不准确",
+        "p09": "未提转弯",
+        "a15": "将 idealism 译作“理想主义”，定义正确但中文术语不标准",
+        "s02": "中文语序略拗，但核心正确"
+      }
+    },
+    {
+      "id": "9b-t02-all",
+      "label": "Qwen3.5-9B Q4_K_M · temp 0.2",
+      "model": "Qwen3.5-9B-Q4_K_M.gguf",
+      "temperature": 0.2,
+      "reports": {
+        "dev": "output/phase4-9b-dev-t02.json",
+        "holdout": "output/phase4-9b-held-t02.json"
+      },
+      "fails": {},
+      "flaws": {
+        "p02": "额外补出“避免被飞过的鸭子撞到”的目的，原句未明说",
+        "p09": "未提转弯",
+        "l06": "解读为故意颠倒黑白或疯狂，略强且缺少温和可能",
+        "l10": "首行未点明空椅子，后文解释正确",
+        "a03": "“常与本体论相对”的背景表述略宽泛",
+        "a05": "称此处特指法律层面的自我规制，略有引申"
+      }
+    }
+  ]
+}

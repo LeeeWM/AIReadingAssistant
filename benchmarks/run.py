@@ -12,8 +12,17 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {"word": 96, "phrase": 128, "sentence": 384}
-CASES = json.loads((ROOT / "benchmarks/cases.json").read_text(encoding="utf-8"))
+MODES = {"word": 96, "phrase": 128, "sentence": 384, "nuance": 256, "concept": 384}
+PROMPT_PARTS = [*MODES, "ambiguous", "dialogue", "idiom", "repeated"]
+
+
+def load_cases(path=None):
+    source = Path(path) if path else ROOT / "benchmarks/cases.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    return data["cases"] if isinstance(data, dict) else data
+
+
+CASES = load_cases()
 
 
 def prompt(mode):
@@ -22,7 +31,7 @@ def prompt(mode):
 
 
 def revision():
-    raw = "\n".join(prompt(m) for m in [*MODES, "ambiguous", "repeated", "dialogue", "idiom"])
+    raw = "\n".join(prompt(m) for m in PROMPT_PARTS)
     return hashlib.sha256(raw.encode()).hexdigest()[:12]
 
 
@@ -61,7 +70,7 @@ def fixture(case, probe=None):
     if mode == "sentence" and not (left or right):
         data = "整句："+esc(word)
     elif level == "none":
-        template = "ambiguous" if mode != "sentence" else mode
+        template = "ambiguous" if mode in ("word", "phrase") else mode
         data = "无语境，选中内容："+esc(word)
     else:
         data = "原句："+esc(left)+target+esc(right)
@@ -111,7 +120,8 @@ def run(case, model, backend, port, temp, probe=None, cancel=False, token=None):
     args, span = body(case, model, backend, temp, probe)
     content = json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode()
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-    result = dict(id=case["id"], mode=case["mode"], span=span, temperature=temp,
+    result = dict(id=case["id"], mode=case["mode"], category=case.get("category", ""),
+                  split=case.get("split", ""), span=span, temperature=temp,
                   input_bytes=len(content), status="interrupted", reasoning_events=0)
     if probe:
         result["uia_ms"] = probe["ms"]
@@ -208,7 +218,8 @@ def run(case, model, backend, port, temp, probe=None, cancel=False, token=None):
 
 
 def evaluate(a, token=None):
-    selected = [c for c in CASES if c["split"] == a.split and (not a.capture or c["id"] == a.capture)]
+    selected = [c for c in CASES if (a.split == "all" or c["split"] == a.split)
+                and (not a.capture or c["id"] == a.capture)]
     if not selected:
         raise ValueError("No cases to evaluate")
     if a.backend == "lm":
@@ -220,7 +231,8 @@ def evaluate(a, token=None):
         if a.model not in instances:
             raise ValueError("Load the named model first")
     report = dict(date=dt.datetime.now().astimezone().isoformat(timespec="seconds"), backend=a.backend,
-                  model=a.model, prompt=revision(), split=a.split, rows=[])
+                  model=a.model, prompt=revision(), split=a.split,
+                  cases=str(a.cases_path) if getattr(a, "cases_path", None) else None, rows=[])
     if a.cancel:
         test = next(c for c in CASES if c["id"] == "proposal")
         report["cancel"] = run(test, a.model, a.backend, a.port, a.temperatures[0], cancel=True, token=token)
@@ -240,15 +252,20 @@ def evaluate(a, token=None):
 
 
 def main():
+    global CASES
+    argv = sys.argv[1:]
+    if "--cases" in argv:
+        CASES = load_cases(argv[argv.index("--cases")+1])
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--backend", choices=["lm", "llama"], default="lm")
     p.add_argument("--port", type=int, default=8121)
     p.add_argument("--model", default="reader-local")
     p.add_argument("--managed", choices=["4b", "9b"])
     p.add_argument("--temperatures", type=float, nargs="+", default=[0.2, 0.4, 0.7])
-    p.add_argument("--split", choices=["dev", "holdout"], default="dev")
+    p.add_argument("--split", choices=["dev", "holdout", "all"], default="dev")
+    p.add_argument("--cases", dest="cases_path", type=Path)
     p.add_argument("--repeat", type=int, default=1)
-    p.add_argument("--capture", choices=[v["id"] for v in CASES])
+    p.add_argument("--capture")
     p.add_argument("--cancel", action="store_true")
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args()
