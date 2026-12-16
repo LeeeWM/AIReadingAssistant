@@ -72,7 +72,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("缓存未接入查询链路", progress)
         self.assertIn("三种生命周期模式", progress)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("controller / learning", readme)
+        self.assertIn("project / learning", readme)
 
     def test_private_and_generated_files_ignored(self):
         if not (ROOT / ".git").exists():
