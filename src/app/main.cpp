@@ -3,6 +3,7 @@
 #include "app/controller.h"
 #include "app/log.h"
 #include "app/popup.h"
+#include "app/settings.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <cwchar>
@@ -13,7 +14,7 @@ using namespace reader::app;
 namespace {
 constexpr UINT kHotkeyId = 1;
 constexpr UINT kTrayMessage = WM_APP + 7;
-constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004;
+constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004, kMenuSettings = 1005;
 constexpr wchar_t kHostClass[] = L"ReadingAssistantHost";
 
 struct App {
@@ -21,6 +22,7 @@ struct App {
     PromptSet prompts;
     Popup* popup{};
     Controller* controller{};
+    SettingsWindow* settings{};
     HWND host{};
     HICON icon{};
     NOTIFYICONDATAW nid{};
@@ -107,6 +109,7 @@ void showTrayMenu(App& app) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, modelLabel(app).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuManual, L"手动查询…");
+    AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_STRING, kMenuToggle, app.hotkeyActive ? L"暂停取词" : L"启用取词");
     AppendMenuW(menu, MF_STRING | (app.controller->modelState() == ModelState::Ready ? MF_ENABLED : MF_GRAYED),
                 kMenuUnload, L"卸载模型");
@@ -121,6 +124,9 @@ void showTrayMenu(App& app) {
     switch (cmd) {
     case kMenuManual:
         app.popup->openManual(L"", L"", L"");
+        break;
+    case kMenuSettings:
+        if (app.settings) app.settings->open({app.config.hotkey, app.config.temperature});
         break;
     case kMenuToggle:
         if (app.hotkeyActive) {
@@ -190,6 +196,49 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_app = &app;
 
     app.controller = new Controller(app.config, app.prompts, nullptr);
+    app.settings = new SettingsWindow(instance, app.host, [&app](const SettingsValues& values, std::wstring* error) {
+        UINT mods = 0, vk = 0;
+        if (!parseHotkey(values.hotkey, &mods, &vk)) {
+            if (error) *error = L"快捷键格式无效。";
+            return false;
+        }
+        const bool wasActive = app.hotkeyActive;
+        const UINT oldMods = app.hotkeyMods, oldVk = app.hotkeyVk;
+        if (wasActive) {
+            UnregisterHotKey(app.host, kHotkeyId);
+            app.hotkeyActive = false;
+        }
+        if (wasActive) {
+            if (RegisterHotKey(app.host, kHotkeyId, mods | MOD_NOREPEAT, vk)) {
+                app.hotkeyMods = mods;
+                app.hotkeyVk = vk;
+                app.hotkeyActive = true;
+            } else {
+                if (RegisterHotKey(app.host, kHotkeyId, oldMods | MOD_NOREPEAT, oldVk)) app.hotkeyActive = true;
+                if (error) *error = L"快捷键 " + values.hotkey + L" 已被其他程序占用，未保存。";
+                return false;
+            }
+        } else {
+            app.hotkeyMods = mods;
+            app.hotkeyVk = vk;
+        }
+        Config next = app.config;
+        next.hotkey = values.hotkey;
+        next.temperature = values.temperature;
+        if (!saveConfig(next)) {
+            if (wasActive && app.hotkeyActive) {
+                UnregisterHotKey(app.host, kHotkeyId);
+                app.hotkeyActive = false;
+                if (RegisterHotKey(app.host, kHotkeyId, oldMods | MOD_NOREPEAT, oldVk)) app.hotkeyActive = true;
+            }
+            if (error) *error = L"无法写入配置文件，请检查磁盘权限。";
+            return false;
+        }
+        app.config = next;
+        app.controller->setTemperature(values.temperature);
+        logEvent(L"settings saved");
+        return true;
+    });
     app.popup = new Popup(instance, app.controller);
     if (!app.popup->create()) {
         MessageBoxW(nullptr, L"无法创建浮窗窗口。", L"阅读助手", MB_OK | MB_ICONERROR);
@@ -211,9 +260,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk))
             app.hotkeyActive = true;
         else
-            notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「手动查询…」使用，或修改 config.json 的 hotkey 后重启。");
+            notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「手动查询…」使用，或在托盘菜单「设置…」里修改快捷键。");
     } else {
-        notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。");
+        notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。可在托盘菜单「设置…」里修改。");
     }
     logEvent(std::wstring(L"start version=0.1 hotkey=") +
              (app.hotkeyActive ? std::wstring(app.config.hotkey) : std::wstring(L"inactive")) +
@@ -234,6 +283,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (fgHook) UnhookWinEvent(fgHook);
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
+    delete app.settings;
+    app.settings = nullptr;
     delete app.popup;
     app.popup = nullptr;
     delete app.controller;

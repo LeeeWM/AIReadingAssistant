@@ -18,5 +18,12 @@ std::wstring appDataDir();
 std::wstring defaultPromptsDir();
 // Loads config.json, fills missing runtime paths from rt::defaultConfig(), writes the file back.
 Config loadConfig();
+// Pure helpers shared by loadConfig, the settings window and tests.
+Config parseConfigJson(const std::string& text, const Config& defaults);
+std::string serializeConfig(const Config& config);
+bool saveConfig(const Config& config);
+// Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" style text (at least one modifier).
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk);
+// Formats modifiers + key back to the stored lowercase form.
+std::wstring formatHotkey(UINT modifiers, UINT vk);
 } // namespace reader::app

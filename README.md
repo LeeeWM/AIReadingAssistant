@@ -16,8 +16,8 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 
 1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）。
 2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子，查看原句、复制、固定、停止、关闭（Esc）。
-3. 右键托盘图标可「手动查询…」「暂停取词」「卸载模型」「退出」。快捷键被占用时会有托盘气泡提示。
-4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts）。
+3. 右键托盘图标可「手动查询…」「设置…」「暂停取词」「卸载模型」「退出」。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（如 `ctrl+alt+q`）和温度（0–2），保存即生效。
+4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件。
    日志：`%LOCALAPPDATA%\ReadingAssistant\app.log`（只有耗时、状态、模板名、token 数，不含阅读正文）。
 
 常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]."`（命令行整条查询链路）。

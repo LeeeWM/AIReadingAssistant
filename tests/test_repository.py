@@ -22,6 +22,36 @@ class RepositoryTests(unittest.TestCase):
                 if "://" not in target and not target.startswith("#"):
                     self.assertTrue((md.parent / target.split("#")[0]).exists(), (md, target))
 
+    def test_settings_window_and_hotkey_entry(self):
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        settings = (ROOT / "src/app/settings.cpp").read_text(encoding="utf-8")
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
+        self.assertIn("app.settings->open", main)
+        self.assertIn("kMenuSettings", main)
+        self.assertIn("SettingsWindow", main)
+        self.assertIn("RegisterHotKey", main)
+        self.assertIn("UnregisterHotKey", main)
+        self.assertIn("saveConfig(next)", main)
+        self.assertIn("setTemperature", main)
+        self.assertIn("validateSettings", settings)
+        self.assertIn("settings saved", main)
+        self.assertIn("parseConfigJson", config)
+
+    def test_popup_copy_feedback(self):
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        self.assertIn("已复制解释", popup)
+        self.assertIn("复制失败", popup)
+        self.assertIn("kNoticeTimer", popup)
+
+    def test_compatibility_matrix_overview(self):
+        matrix = (ROOT / "docs/compatibility.md").read_text(encoding="utf-8")
+        self.assertIn("## 支持矩阵总览", matrix)
+        for name in ["Edge 159.0.4402.55", "Chrome 159.0.8154.59", "Rodel Reader",
+                     "Firefox 162.0", "Microsoft Word", "多显示器"]:
+            self.assertIn(name, matrix)
+        self.assertIn("未测试", matrix)
+        self.assertIn("部分验证", matrix)
+
     def test_private_and_generated_files_ignored(self):
         if not (ROOT / ".git").exists():
             self.skipTest("Source archive without Git metadata")

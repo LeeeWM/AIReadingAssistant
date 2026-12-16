@@ -10,6 +10,7 @@ namespace reader::app {
 namespace {
 constexpr wchar_t kClass[] = L"ReadingAssistantPopup";
 constexpr UINT_PTR kToastTimer = 1;
+constexpr UINT_PTR kNoticeTimer = 2;
 constexpr UINT kEditTargetId = 101;
 constexpr UINT kEditContextId = 102;
 constexpr wchar_t kManualHintDefault[] =
@@ -141,6 +142,7 @@ std::wstring Popup::contextPreview() const {
 }
 
 std::wstring Popup::statusText() const {
+    if (!notice_.empty()) return notice_;
     switch (phase_) {
     case Phase::LoadingModel: return L"正在加载模型…";
     case Phase::Querying: return body_.empty() ? L"查询中…" : L"";
@@ -457,7 +459,8 @@ void Popup::paint(HDC target) {
         // Status line + timing
         const std::wstring status = statusText();
         COLORREF statusColor = theme_.muted;
-        if (phase_ == Phase::Error) statusColor = theme_.error;
+        if (!notice_.empty()) statusColor = theme_.accent;
+        else if (phase_ == Phase::Error) statusColor = theme_.error;
         else if (phase_ == Phase::Cancelled || phase_ == Phase::Truncated) statusColor = theme_.warn;
         drawText(dc, fontSmall_, status, L.status, statusColor, DT_SINGLELINE | DT_END_ELLIPSIS);
         if (totalMs_ >= 0) {
@@ -508,31 +511,36 @@ void Popup::execute(int cmd) {
     case CmdPhrase: switchMode(Mode::Phrase); break;
     case CmdSentence: switchMode(Mode::Sentence); break;
     case CmdContext: contextOpen_ = !contextOpen_; refresh(); break;
-    case CmdCopy:
-        if (!body_.empty()) {
-            if (OpenClipboard(hwnd_)) {
-                EmptyClipboard();
-                const size_t bytes = (body_.size() + 1) * sizeof(wchar_t);
-                if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-                    if (void* data = GlobalLock(memory)) {
-                        memcpy(data, body_.c_str(), bytes);
-                        GlobalUnlock(memory);
-                        if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-                    } else GlobalFree(memory);
-                }
-                CloseClipboard();
+    case CmdCopy: {
+        bool copied = false;
+        if (!body_.empty() && OpenClipboard(hwnd_)) {
+            EmptyClipboard();
+            const size_t bytes = (body_.size() + 1) * sizeof(wchar_t);
+            if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+                if (void* data = GlobalLock(memory)) {
+                    memcpy(data, body_.c_str(), bytes);
+                    GlobalUnlock(memory);
+                    if (SetClipboardData(CF_UNICODETEXT, memory)) copied = true;
+                    else GlobalFree(memory);
+                } else GlobalFree(memory);
             }
+            CloseClipboard();
         }
+        notice_ = copied ? L"已复制解释" : L"复制失败";
+        SetTimer(hwnd_, kNoticeTimer, 1500, nullptr);
+        refresh();
         break;
+    }
     case CmdStop:
         if (controller_) controller_->cancel();
+        notice_.clear();
         phase_ = Phase::Cancelled;
         totalMs_ = -1;
         refresh();
         break;
     case CmdRetry:
         if (haveSnapshot_ && controller_) {
-            body_.clear(); error_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
+            body_.clear(); error_.clear(); notice_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
             phase_ = Phase::Querying; scrollY_ = 0;
             controller_->beginSnapshot(snapshot_);
             refresh();
@@ -570,7 +578,7 @@ void Popup::switchMode(Mode mode) {
     } else {
         next.mode = mode;
     }
-    body_.clear(); error_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
+    body_.clear(); error_.clear(); notice_.clear(); totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
     phase_ = Phase::Querying; scrollY_ = 0;
     controller_->beginSnapshot(next);
     refresh();
@@ -664,6 +672,8 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
 void Popup::hide() {
     if (screen_ == Screen::Hidden) return;
     KillTimer(hwnd_, kToastTimer);
+    KillTimer(hwnd_, kNoticeTimer);
+    notice_.clear();
     screen_ = Screen::Hidden;
     hoverCmd_ = CmdNone;
     scrollY_ = 0;
@@ -693,7 +703,7 @@ void Popup::onUpdate(const Update& u) {
         if (screen_ == Screen::Toast) KillTimer(hwnd_, kToastTimer);
         snapshot_ = u.snapshot;
         haveSnapshot_ = true;
-        body_.clear(); error_.clear();
+        body_.clear(); error_.clear(); notice_.clear();
         totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
         scrollY_ = 0; contextOpen_ = false;
         phase_ = Phase::Querying;
@@ -716,6 +726,7 @@ void Popup::onUpdate(const Update& u) {
     }
     case UpdateKind::Delta:
         if (phase_ == Phase::LoadingModel) phase_ = Phase::Querying;
+        notice_.clear();
         body_ += u.text;
         refresh();
         return;
@@ -847,6 +858,12 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         if (w == kToastTimer) {
             KillTimer(hwnd_, kToastTimer);
             if (screen_ == Screen::Toast) hide();
+            return 0;
+        }
+        if (w == kNoticeTimer) {
+            KillTimer(hwnd_, kNoticeTimer);
+            notice_.clear();
+            InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
         break;

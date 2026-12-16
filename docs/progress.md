@@ -55,7 +55,7 @@
 
 - 真实键盘热键（`Ctrl+Alt+Q`）需要用户在实体键盘上确认一次：本机 `SendInput` 无效，脚本只能走测试钩子。
 - 托盘菜单、手动表单打字提交、复制按钮、取消按钮、固定/失焦收起、切到别的窗口自动收起：代码已实现，未做真实交互回归（仅靠同一套命令与消息路径单测/截图间接覆盖）。
-- 其余 Phase 2 项（设置界面、快捷键修改入口、睡眠恢复）未开始。
+- 其余 Phase 2 项中，睡眠恢复未开始；设置界面与快捷键修改入口已实现（见下文 2026-12-16 设置窗口一节）。
 - 测试集仍 15 条，未扩到 130 条；Q6_K 等量化未测。
 
 ## 下一步
@@ -80,3 +80,13 @@
 - **Chrome 网页回归**：独立配置 `build/chrome-ui`，8 类样本探针全部符合预期（两个 duck 选区各自准确、granted、for granted、跨行整句、空选区提示、独立输入框仅选区、密码框拦截），焦点和剪贴板序号不变；端到端第二个 duck 浮窗 0.57 s，日志 capture 13 ms、tpl=repeated 574 ms。
 - **测试**：`tests/test_capture.py` 增加嵌入式 WebView2 子进程约束的静态回归；`.\scriptsuild.ps1` 3/3 通过。
 - **未验证**：其他 PDF 阅读器（Drawboard/PDFgear 未用构造文档复核）、非 WebView2 的 WinUI 阅读器、Firefox PDF、Chrome PDF 跨行与跨栏整段、多显示器下的 Rodel 浮窗位置。详见 [兼容性矩阵](compatibility.md) 与 [实施决策](decisions.md)。
+
+## 2026-12-16 · 设置窗口、浮窗复制反馈与兼容性矩阵总览
+
+- **设置窗口**：新增 `src/app/settings.h/.cpp`（Win32 原生窗口），从托盘菜单「设置…」打开。可修改全局快捷键（`ctrl+alt+q`、`ctrl+shift+f5`、`win+space` 等，至少一个修饰键）和采样温度（0–2）。校验逻辑为纯函数 `validateSettings()`；保存时先尝试重新注册新热键，被占用则在窗口内显示原因、不覆盖旧配置并恢复旧热键，暂停取词状态下只保存不注册。温度通过 `Controller::setTemperature()` 在下一查询生效，不重启 worker、不重载模型。
+- **配置读写**：`config.cpp` 拆出可单测的 `parseConfigJson()` / `serializeConfig()` / `saveConfig()` / `formatHotkey()`；`parseHotkey()` 忽略空白。文件损坏、字段为空或温度越界时回退默认值并重写规范化配置；`loadConfig()` 行为保持不变。启动时的快捷键冲突/格式无效气泡提示改为指引用户到托盘「设置…」。
+- **浮窗更新**：点击「复制」后在状态行显示 1.5 s 的「已复制解释」/「复制失败」提示，不切换或隐藏当前结果；新查询、停止、重试、切换模式或关闭时清除提示。
+- **测试**：新增 `tests/settings_tests.cpp`（65 项：热键解析/格式化、设置校验、配置解析/序列化、临时 `APPDATA` 下保存与加载、损坏文件回退）；`app_tests` 扩到 54 项。`scripts/build.ps1` 4/4（selection / app / settings / project），其中 `project` 新增设置入口、浮窗复制提示与兼容性矩阵总览的静态回归。
+- **兼容性矩阵**：`docs/compatibility.md` 增加「支持矩阵总览」表，按应用/文档类型汇总已验证、部分验证与未测试项（Edge/Chrome 网页、Edge/Chrome 内置 PDF、Rodel Reader EPUB；Firefox、Word、Drawboard/PDFgear、多显示器、真实键盘热键标为未测试或未验证）。
+- **未验证 / 限制**：设置窗口与托盘菜单的真实鼠标键盘交互、改键后真实按下新热键、温度修改后的模型输出对比尚未做真实界面复核（仅单元/静态测试与编译通过）；睡眠恢复仍属于后续项；实时快捷键录入仍为文本输入框而非按键捕获控件。
+

@@ -80,3 +80,21 @@
 | 密码框 | 不读取 | 15.04 | 读取前拦截 |
 
 另用测试钩子走完整浮窗：Chrome 第二个 `duck` 显示「名词，鸭子，指代飞过的那只鸟而非动作」，0.57 s，日志 capture issue=0 13 ms、query tpl=repeated ok 574 ms；焦点与剪贴板未变。Chrome 的 UIA 仍是普通网页主路径，WebView2 子进程分支只在普通焦点链路无 TextPattern 时启用。
+
+## 支持矩阵总览（2026-12-16）
+
+状态只覆盖本机已实测的版本与文档样本；未实际跑过的环境明确标为「未测试」，不计为成功。同一应用的网页与内置 PDF 分开记录，HTML 构造页见 [tests/fixtures/reading.html](../tests/fixtures/reading.html)，PDF/EPUB 见 `output/pdf/ReaderLab.*`。
+
+| 应用与版本 | 文档类型 / 样本 | 取词方式 | 结果 | 已知限制与证据 |
+|---|---|---|---|---|
+| Edge 159.0.4402.55 | 普通网页：duck×2、granted、for granted、跨行整句、空选区、表单、密码框 | UIA TextPattern | 已验证（16 例网页探针；浮窗端到端） | 焦点与剪贴板序号不变；见「普通网页」「真实 Edge 网页端到端」 |
+| Chrome 159.0.8154.59 | 普通网页：同类 8 类样本 | UIA TextPattern | 已验证（网页探针 + 浮窗回归） | 表单只取选区、密码框拦截；见「Chrome 网页回归」 |
+| Edge 159.0.4402.55 | 内置 PDF（ReaderLab.pdf 两页） | UIA TextPattern | 部分验证：自动路径受阻，手动回退可用 | UIA 选区错位，已保守拦截并打开手动复制粘贴；见「Edge 文本 PDF」 |
+| Chrome 159.0.8154.59 | 内置 PDF（ReaderLab.pdf 正文与右栏） | UIA TextPattern | 部分验证：单词可自动取词 | 跨行整句、跨栏整段未测；见「Chrome 内置 PDF」 |
+| Rodel Reader 2.2611.3.0 | EPUB（ReaderLab.epub，granted） | WinUI + WebView2 子进程 UIA | 部分验证：EPUB 单词/完整语境通过 | 仅实测一个 EPUB 样本；无 TextPattern 的 WinUI 阅读器退回手动；见「Rodel Reader EPUB」 |
+| Firefox 162.0 | 网页 / PDF | — | 未测试 | 已安装但未做取词实测 |
+| Microsoft Word | DOCX | — | 未测试 | 已安装但未做取词实测 |
+| Drawboard PDF / PDFgear | PDF | — | 未测试 | 已安装但未做构造文档复核 |
+| 其他文本编辑器 / 原生阅读器 | TXT / 其他 | — | 未测试 | 无 TextPattern 时走「无法读取选区」与手动入口 |
+| 多显示器 / 混合 DPI | 任意 | — | 未测试 | 浮窗定位代码按选区所在显示器工作区夹取，未做真实多屏回归 |
+| 真实键盘热键 | 全局 `Ctrl+Alt+Q` 及设置窗口改键 | RegisterHotKey | 未验证（设置窗口单元测试通过） | 本机合成键事件不进入前台窗口，真实按键需人工确认；见 decisions.md |

@@ -52,6 +52,8 @@ public:
     void requestUnload();
     uint64_t currentId() const { return generation_.load(); }
     ModelState modelState() const { return modelState_.load(); }
+    // Applies to the next query without restarting the worker or reloading the model.
+    void setTemperature(double temperature) { temperature_.store(temperature); }
     std::wstring lastError();
     long long modelLoadMs();
 
@@ -78,6 +80,7 @@ private:
     bool quit_{};
     std::atomic<bool> abort_{false};
     std::atomic<uint64_t> generation_{0};
+    std::atomic<double> temperature_{0.2};
     std::atomic<ModelState> modelState_{ModelState::Stopped};
     std::wstring lastError_;
     long long loadMs_{};

@@ -44,51 +44,67 @@ std::wstring defaultPromptsDir() {
     return (exe / L"prompts").wstring();
 }
 
-Config loadConfig() {
-    Config config;
-    const auto detected = rt::defaultConfig();
-    config.runtime = detected;
-    config.promptsDir = defaultPromptsDir();
+Config parseConfigJson(const std::string& text, const Config& defaults) {
+    Config config = defaults;
+    const auto parsed = json::parse(text);
+    if (!parsed || !parsed->isObject()) return config;
+    if (const auto* v = parsed->find("hotkey"); v && v->isString() && !v->string.empty())
+        config.hotkey = wideFromUtf8(v->string);
+    if (const auto* v = parsed->find("temperature");
+        v && v->isNumber() && v->number >= 0.0 && v->number <= 2.0)
+        config.temperature = v->number;
+    if (const auto* v = parsed->find("engine"); v && v->isString() && !v->string.empty())
+        config.runtime.engine = wideFromUtf8(v->string);
+    if (const auto* v = parsed->find("vendor"); v && v->isString() && !v->string.empty())
+        config.runtime.vendor = wideFromUtf8(v->string);
+    if (const auto* v = parsed->find("model"); v && v->isString() && !v->string.empty())
+        config.runtime.model = wideFromUtf8(v->string);
+    if (const auto* v = parsed->find("prompts"); v && v->isString() && !v->string.empty())
+        config.promptsDir = wideFromUtf8(v->string);
+    return config;
+}
+
+std::string serializeConfig(const Config& config) {
+    return "{\n"
+           "  \"hotkey\": " + json::quote(toUtf8(config.hotkey)) + ",\n"
+           "  \"temperature\": " + numberText(config.temperature) + ",\n" +
+           "  \"engine\": " + json::quote(toUtf8(config.runtime.engine)) + ",\n"
+           "  \"vendor\": " + json::quote(toUtf8(config.runtime.vendor)) + ",\n"
+           "  \"model\": " + json::quote(toUtf8(config.runtime.model)) + ",\n"
+           "  \"prompts\": " + json::quote(toUtf8(config.promptsDir)) + "\n}\n";
+}
+
+bool saveConfig(const Config& config) {
     const std::wstring path = configPath();
     std::error_code ec;
     std::filesystem::create_directories(appDataDir(), ec);
+    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    if (!file) return false;
+    file << serializeConfig(config);
+    return static_cast<bool>(file);
+}
+
+Config loadConfig() {
+    Config config;
+    config.runtime = rt::defaultConfig();
+    config.promptsDir = defaultPromptsDir();
     {
-        std::ifstream in(std::filesystem::path(path), std::ios::binary);
+        std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
         if (in) {
             const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (const auto parsed = json::parse(bytes); parsed && parsed->isObject()) {
-                if (const auto* v = parsed->find("hotkey"); v && v->isString() && !v->string.empty())
-                    config.hotkey = wideFromUtf8(v->string);
-                if (const auto* v = parsed->find("temperature"); v && v->isNumber())
-                    config.temperature = v->number;
-                if (const auto* v = parsed->find("engine"); v && v->isString() && !v->string.empty())
-                    config.runtime.engine = wideFromUtf8(v->string);
-                if (const auto* v = parsed->find("vendor"); v && v->isString() && !v->string.empty())
-                    config.runtime.vendor = wideFromUtf8(v->string);
-                if (const auto* v = parsed->find("model"); v && v->isString() && !v->string.empty())
-                    config.runtime.model = wideFromUtf8(v->string);
-                if (const auto* v = parsed->find("prompts"); v && v->isString() && !v->string.empty())
-                    config.promptsDir = wideFromUtf8(v->string);
-            }
+            config = parseConfigJson(bytes, config);
         }
     }
     // Normalise the file so the user can see and edit every effective value.
-    const std::string out =
-        "{\n"
-        "  \"hotkey\": " + json::quote(toUtf8(config.hotkey)) + ",\n"
-        "  \"temperature\": " + numberText(config.temperature) + ",\n" +
-        "  \"engine\": " + json::quote(toUtf8(config.runtime.engine)) + ",\n"
-        "  \"vendor\": " + json::quote(toUtf8(config.runtime.vendor)) + ",\n"
-        "  \"model\": " + json::quote(toUtf8(config.runtime.model)) + ",\n"
-        "  \"prompts\": " + json::quote(toUtf8(config.promptsDir)) + "\n}\n";
-    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
-    if (file) file << out;
+    saveConfig(config);
     return config;
 }
 
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
     std::wstring lower;
-    for (wchar_t c : text) lower += static_cast<wchar_t>(towlower(c));
+    for (wchar_t c : text) {
+        if (!std::iswspace(c)) lower += static_cast<wchar_t>(towlower(c));
+    }
     if (lower.empty()) return false;
     UINT mods = 0, key = 0;
     size_t start = 0;
@@ -115,5 +131,26 @@ bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
     *modifiers = mods;
     *vk = key;
     return true;
+}
+
+std::wstring formatHotkey(UINT modifiers, UINT vk) {
+    if (!modifiers) return {};
+    std::wstring out;
+    auto add = [&](const wchar_t* name) {
+        if (!out.empty()) out += L"+";
+        out += name;
+    };
+    if (modifiers & MOD_CONTROL) add(L"ctrl");
+    if (modifiers & MOD_ALT) add(L"alt");
+    if (modifiers & MOD_SHIFT) add(L"shift");
+    if (modifiers & MOD_WIN) add(L"win");
+    std::wstring key;
+    if (vk >= L'A' && vk <= L'Z') key = static_cast<wchar_t>(vk - L'A' + L'a');
+    else if (vk >= L'0' && vk <= L'9') key = static_cast<wchar_t>(vk);
+    else if (vk >= VK_F1 && vk <= VK_F12) key = L"f" + std::to_wstring(vk - VK_F1 + 1);
+    else if (vk == VK_SPACE) key = L"space";
+    if (key.empty()) return {};
+    if (!out.empty()) out += L"+";
+    return out + key;
 }
 } // namespace reader::app

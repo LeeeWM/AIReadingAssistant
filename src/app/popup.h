@@ -94,7 +94,7 @@ private:
     Snapshot snapshot_{};
     bool haveSnapshot_{};
     Phase phase_{Phase::Querying};
-    std::wstring body_, error_, toast_, manualHint_;
+    std::wstring body_, error_, toast_, manualHint_, notice_;
     long long totalMs_{-1}, firstMs_{-1}, tokens_{-1};
     bool pinned_{}, contextOpen_{};
     int scrollY_{};

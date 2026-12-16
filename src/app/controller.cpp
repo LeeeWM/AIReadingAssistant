@@ -11,6 +11,7 @@ using Clock = std::chrono::steady_clock;
 
 Controller::Controller(Config config, PromptSet prompts, HWND notify)
     : config_(std::move(config)), prompts_(std::move(prompts)), notify_(notify), runtime_(config_.runtime) {
+    temperature_.store(config_.temperature);
     thread_ = std::thread([this] { worker(); });
 }
 
@@ -140,7 +141,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         post(new Update(u));
     }
     const auto request = buildPayload(snapshot);
-    const auto body = buildChatRequest(request, prompts_, {.temperature = config_.temperature});
+    const auto body = buildChatRequest(request, prompts_, {.temperature = temperature_.load()});
     const auto start = Clock::now();
     long long firstMs = -1;
     auto elapsed = [&] {
