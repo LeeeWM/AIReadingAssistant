@@ -6,6 +6,7 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 - [开发进度与验证入口](docs/progress.md)
 - [使用手册](docs/user-manual.md) · [发布说明](docs/release.md) · [离线验收](docs/offline-acceptance.md)
 - [兼容性矩阵](docs/compatibility.md) · [基准结果](docs/benchmark-results.md) · [实施决策](docs/decisions.md)
+- [验收单（给需求设计方）](docs/验收单-给需求设计方.md) · [需求对照与剩余计划](docs/需求对照与剩余计划.md) · [扫描 PDF OCR 方案](docs/ocr-support-plan.md)
 - [第三方许可说明](THIRD-PARTY-NOTICES.md) · [开发约定](AGENTS.md)
 
 ## 试用（Phase 1 原型）
