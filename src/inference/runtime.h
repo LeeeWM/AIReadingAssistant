@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 
 namespace reader::rt {
@@ -22,9 +23,13 @@ public:
     LlamaRuntime& operator=(const LlamaRuntime&) = delete;
 
     // Starts the process if needed and waits for /health == 200. Blocking; call from a worker.
-    bool ensureReady(int timeoutMs, std::wstring* error);
+    // A cancelled load stops the managed child and returns false without marking a failure.
+    bool ensureReady(int timeoutMs, std::wstring* error, const std::atomic<bool>* cancel = nullptr);
+    // Cheap liveness check used before reusing a warm service and after sleep/resume.
+    bool isProcessAlive() const;
+    bool isHealthy(int timeoutMs = 700);
     void stop();
-    State state() const { return state_; }
+    State state() const { return state_.load(); }
     int port() const { return port_; }
     const std::string& token() const { return token_; }
     long long loadMs() const { return loadMs_; }
@@ -32,7 +37,7 @@ public:
 private:
     bool start(std::wstring* error);
     RuntimeConfig config_;
-    State state_{State::Stopped};
+    std::atomic<State> state_{State::Stopped};
     int port_{};
     std::string token_;
     long long loadMs_{};

@@ -27,6 +27,9 @@ struct App {
     HICON icon{};
     NOTIFYICONDATAW nid{};
     bool hotkeyActive{};
+    bool hotkeyPaused{};
+    bool hasResumeTick{};
+    ULONGLONG lastResumeTick{};
     UINT hotkeyMods{}, hotkeyVk{};
 };
 App* g_app{};
@@ -104,6 +107,34 @@ std::wstring modelLabel(const App& app) {
     }
 }
 
+bool registerStoredHotkey(App& app) {
+    if (!RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk)) return false;
+    app.hotkeyActive = true;
+    return true;
+}
+
+void unregisterHotkey(App& app) {
+    if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
+    app.hotkeyActive = false;
+}
+
+void refreshAfterResume(App& app) {
+    app.popup->hide();
+    app.controller->onResume();
+    if (app.hotkeyPaused) {
+        logEvent(L"resume hotkey=paused");
+        return;
+    }
+    unregisterHotkey(app);
+    if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk) && registerStoredHotkey(app)) {
+        logEvent(L"resume hotkey=active");
+        return;
+    }
+    notify(app, L"快捷键未恢复", L"恢复后无法注册全局快捷键 " + app.config.hotkey +
+                   L"。可通过托盘菜单「手动查询…」使用，或在「设置…」里更换快捷键。");
+    logEvent(L"resume hotkey=inactive");
+}
+
 void showTrayMenu(App& app) {
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, modelLabel(app).c_str());
@@ -111,7 +142,9 @@ void showTrayMenu(App& app) {
     AppendMenuW(menu, MF_STRING, kMenuManual, L"手动查询…");
     AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_STRING, kMenuToggle, app.hotkeyActive ? L"暂停取词" : L"启用取词");
-    AppendMenuW(menu, MF_STRING | (app.controller->modelState() == ModelState::Ready ? MF_ENABLED : MF_GRAYED),
+    const ModelState modelState = app.controller->modelState();
+    AppendMenuW(menu, MF_STRING | (modelState == ModelState::Ready || modelState == ModelState::Loading
+                                       ? MF_ENABLED : MF_GRAYED),
                 kMenuUnload, L"卸载模型");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
@@ -130,12 +163,12 @@ void showTrayMenu(App& app) {
         break;
     case kMenuToggle:
         if (app.hotkeyActive) {
-            UnregisterHotKey(app.host, kHotkeyId);
-            app.hotkeyActive = false;
-        } else if (RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk)) {
-            app.hotkeyActive = true;
+            unregisterHotkey(app);
+            app.hotkeyPaused = true;
         } else {
-            MessageBoxW(nullptr, L"快捷键仍被其他程序占用，未能启用。", L"阅读助手", MB_OK | MB_ICONWARNING);
+            app.hotkeyPaused = false;
+            if (!registerStoredHotkey(app))
+                MessageBoxW(nullptr, L"快捷键仍被其他程序占用，未能启用。", L"阅读助手", MB_OK | MB_ICONWARNING);
         }
         logEvent(std::wstring(L"hotkey ") + (app.hotkeyActive ? L"enabled" : L"paused"));
         break;
@@ -160,6 +193,17 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
         else if (LOWORD(l) == WM_LBUTTONDBLCLK) app.popup->openManual(L"", L"", L"");
         return 0;
+    case WM_POWERBROADCAST:
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
+            const ULONGLONG now = GetTickCount64();
+            if (!app.hasResumeTick || now - app.lastResumeTick > 1500) {
+                app.hasResumeTick = true;
+                app.lastResumeTick = now;
+                refreshAfterResume(app);
+            }
+            return TRUE;
+        }
+        break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -204,17 +248,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         const bool wasActive = app.hotkeyActive;
         const UINT oldMods = app.hotkeyMods, oldVk = app.hotkeyVk;
-        if (wasActive) {
-            UnregisterHotKey(app.host, kHotkeyId);
-            app.hotkeyActive = false;
-        }
-        if (wasActive) {
-            if (RegisterHotKey(app.host, kHotkeyId, mods | MOD_NOREPEAT, vk)) {
-                app.hotkeyMods = mods;
-                app.hotkeyVk = vk;
-                app.hotkeyActive = true;
-            } else {
-                if (RegisterHotKey(app.host, kHotkeyId, oldMods | MOD_NOREPEAT, oldVk)) app.hotkeyActive = true;
+        unregisterHotkey(app);
+        if (!app.hotkeyPaused) {
+            app.hotkeyMods = mods;
+            app.hotkeyVk = vk;
+            if (!registerStoredHotkey(app)) {
+                app.hotkeyMods = oldMods;
+                app.hotkeyVk = oldVk;
+                if (wasActive) registerStoredHotkey(app);
                 if (error) *error = L"快捷键 " + values.hotkey + L" 已被其他程序占用，未保存。";
                 return false;
             }
@@ -226,11 +267,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         next.hotkey = values.hotkey;
         next.temperature = values.temperature;
         if (!saveConfig(next)) {
-            if (wasActive && app.hotkeyActive) {
-                UnregisterHotKey(app.host, kHotkeyId);
-                app.hotkeyActive = false;
-                if (RegisterHotKey(app.host, kHotkeyId, oldMods | MOD_NOREPEAT, oldVk)) app.hotkeyActive = true;
-            }
+            unregisterHotkey(app);
+            app.hotkeyMods = oldMods;
+            app.hotkeyVk = oldVk;
+            if (wasActive) registerStoredHotkey(app);
             if (error) *error = L"无法写入配置文件，请检查磁盘权限。";
             return false;
         }
@@ -257,9 +297,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     Shell_NotifyIconW(NIM_ADD, &app.nid);
 
     if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk)) {
-        if (RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk))
-            app.hotkeyActive = true;
-        else
+        if (!registerStoredHotkey(app))
             notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「手动查询…」使用，或在托盘菜单「设置…」里修改快捷键。");
     } else {
         notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。可在托盘菜单「设置…」里修改。");

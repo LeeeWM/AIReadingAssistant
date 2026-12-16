@@ -50,6 +50,7 @@ public:
     void warmup();
     void cancel();
     void requestUnload();
+    void onResume();
     uint64_t currentId() const { return generation_.load(); }
     ModelState modelState() const { return modelState_.load(); }
     // Applies to the next query without restarting the worker or reloading the model.
@@ -59,14 +60,14 @@ public:
 
 private:
     struct Job {
-        enum class Type { Capture, Snapshot, Warmup, Unload } type{};
+        enum class Type { Capture, Snapshot, Warmup, Unload, Resume } type{};
         uint64_t id{};
         HWND source{};
         Snapshot snapshot{};
     };
     void worker();
     void post(Update* update);
-    void warm();
+    bool warm();
     void runQuery(uint64_t id, const Snapshot& snapshot);
 
     Config config_;
@@ -79,10 +80,12 @@ private:
     std::optional<Job> pending_;
     bool quit_{};
     std::atomic<bool> abort_{false};
+    std::atomic<bool> loadAbort_{false};
     std::atomic<uint64_t> generation_{0};
     std::atomic<double> temperature_{0.2};
     std::atomic<ModelState> modelState_{ModelState::Stopped};
     std::wstring lastError_;
     long long loadMs_{};
+    bool manuallyUnloaded_{};
 };
 } // namespace reader::app

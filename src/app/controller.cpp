@@ -21,6 +21,7 @@ Controller::~Controller() {
         quit_ = true;
     }
     abort_.store(true);
+    loadAbort_.store(true);
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
     runtime_.stop();
@@ -46,6 +47,7 @@ long long Controller::modelLoadMs() {
 uint64_t Controller::beginCapture(HWND source) {
     const uint64_t id = generation_.fetch_add(1) + 1;
     abort_.store(true);
+    loadAbort_.store(false);
     {
         std::lock_guard lock(mutex_);
         pending_ = Job{Job::Type::Capture, id, source, {}};
@@ -57,6 +59,7 @@ uint64_t Controller::beginCapture(HWND source) {
 uint64_t Controller::beginSnapshot(const Snapshot& snapshot) {
     const uint64_t id = generation_.fetch_add(1) + 1;
     abort_.store(true);
+    loadAbort_.store(false);
     {
         std::lock_guard lock(mutex_);
         pending_ = Job{Job::Type::Snapshot, id, nullptr, snapshot};
@@ -68,6 +71,7 @@ uint64_t Controller::beginSnapshot(const Snapshot& snapshot) {
 void Controller::warmup() {
     std::lock_guard lock(mutex_);
     if (pending_) return;
+    loadAbort_.store(false);
     pending_ = Job{Job::Type::Warmup, 0, nullptr, {}};
     cv_.notify_one();
 }
@@ -75,31 +79,67 @@ void Controller::warmup() {
 void Controller::cancel() {
     generation_.fetch_add(1);
     abort_.store(true);
+    loadAbort_.store(true);
 }
 
 void Controller::requestUnload() {
+    const uint64_t id = generation_.fetch_add(1) + 1;
     abort_.store(true);
+    loadAbort_.store(true);
+    modelState_.store(ModelState::Stopped);
     {
         std::lock_guard lock(mutex_);
         pending_ = Job{Job::Type::Unload, 0, nullptr, {}};
     }
     cv_.notify_one();
+    Update u;
+    u.kind = UpdateKind::Phase;
+    u.id = id;
+    u.phase = Phase::Cancelled;
+    post(new Update(u));
 }
 
-void Controller::warm() {
-    if (runtime_.state() == rt::LlamaRuntime::State::Ready) {
+void Controller::onResume() {
+    generation_.fetch_add(1);
+    abort_.store(true);
+    loadAbort_.store(true);
+    {
+        std::lock_guard lock(mutex_);
+        pending_ = Job{Job::Type::Resume, 0, nullptr, {}};
+    }
+    cv_.notify_one();
+}
+
+bool Controller::warm() {
+    if (runtime_.isProcessAlive()) {
         modelState_.store(ModelState::Ready);
-        return;
+        return true;
+    }
+    if (runtime_.state() == rt::LlamaRuntime::State::Ready) {
+        runtime_.stop();
+        modelState_.store(ModelState::Stopped);
+        logEvent(L"runtime lost");
+    }
+    if (loadAbort_.load()) {
+        modelState_.store(ModelState::Stopped);
+        return false;
     }
     modelState_.store(ModelState::Loading);
     std::wstring error;
-    if (runtime_.ensureReady(60000, &error)) {
+    if (runtime_.ensureReady(60000, &error, &loadAbort_)) {
         {
             std::lock_guard lock(mutex_);
             loadMs_ = runtime_.loadMs();
         }
+        manuallyUnloaded_ = false;
         modelState_.store(ModelState::Ready);
         logEvent(L"runtime ready load_ms=" + std::to_wstring(runtime_.loadMs()));
+        return true;
+    }
+    if (loadAbort_.load()) {
+        modelState_.store(ModelState::Stopped);
+        logEvent(L"runtime load cancelled");
+        return false;
     } else {
         {
             std::lock_guard lock(mutex_);
@@ -107,11 +147,17 @@ void Controller::warm() {
         }
         modelState_.store(ModelState::Failed);
         logEvent(L"runtime failed");
+        return false;
     }
 }
 
 void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
-    if (runtime_.state() != rt::LlamaRuntime::State::Ready) {
+    if (!runtime_.isProcessAlive()) {
+        if (runtime_.state() == rt::LlamaRuntime::State::Ready) {
+            runtime_.stop();
+            modelState_.store(ModelState::Stopped);
+            logEvent(L"runtime lost");
+        }
         {
             Update u;
             u.kind = UpdateKind::Phase;
@@ -160,6 +206,15 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
     const ChatOutcome outcome = chatStream(runtime_.port(), runtime_.token(), body, abort_, callbacks);
     const long long total = elapsed();
     if (id != generation_.load() || abort_.load()) return;
+    if (outcome.status == ChatOutcome::Status::NetworkError ||
+        outcome.status == ChatOutcome::Status::HttpError ||
+        outcome.status == ChatOutcome::Status::ServerError) {
+        if (!runtime_.isHealthy()) {
+            runtime_.stop();
+            modelState_.store(ModelState::Stopped);
+            logEvent(L"runtime lost status=" + std::to_wstring(int(outcome.status)));
+        }
+    }
     Update u;
     u.kind = UpdateKind::Phase;
     u.id = id;
@@ -209,9 +264,37 @@ void Controller::worker() {
         if (job.type == Job::Type::Warmup) { warm(); continue; }
         if (job.type == Job::Type::Unload) {
             abort_.store(true);
+            loadAbort_.store(true);
             runtime_.stop();
             modelState_.store(ModelState::Stopped);
+            manuallyUnloaded_ = true;
             logEvent(L"runtime unloaded");
+            continue;
+        }
+        if (job.type == Job::Type::Resume) {
+            abort_.store(false);
+            loadAbort_.store(false);
+            const ModelState before = modelState_.load();
+            if (manuallyUnloaded_) {
+                runtime_.stop();
+                modelState_.store(ModelState::Stopped);
+                logEvent(L"resume skipped manually_unloaded=1");
+                continue;
+            }
+            if (before == ModelState::Ready && runtime_.isHealthy()) {
+                modelState_.store(ModelState::Ready);
+                logEvent(L"resume runtime=ready");
+                continue;
+            }
+            runtime_.stop();
+            if (before == ModelState::Ready) {
+                modelState_.store(ModelState::Stopped);
+                if (warm()) logEvent(L"resume runtime=recovered");
+                else if (!loadAbort_.load()) logEvent(L"resume runtime=recovery_failed");
+            } else {
+                if (before == ModelState::Loading) modelState_.store(ModelState::Stopped);
+                logEvent(L"resume runtime=stopped");
+            }
             continue;
         }
         if (job.id != generation_.load()) continue;

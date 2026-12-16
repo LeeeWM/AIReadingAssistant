@@ -54,6 +54,99 @@ int freePort() {
     return port;
 }
 
+enum class HealthProbe { Ready, NotReady, Cancelled };
+
+// Winsock with short select slices lets model-load cancellation stop a stuck health request
+// promptly; the synchronous WinHTTP helper can otherwise hold the worker for several seconds.
+HealthProbe probeHealth(int port, const std::atomic<bool>* cancel, int timeoutMs) {
+    const auto cancelled = [&] { return cancel && cancel->load(); };
+    if (cancelled()) return HealthProbe::Cancelled;
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data)) return HealthProbe::NotReady;
+    SOCKET socketHandle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (socketHandle == INVALID_SOCKET) {
+        WSACleanup();
+        return HealthProbe::NotReady;
+    }
+    const auto finish = [&](HealthProbe result) {
+        closesocket(socketHandle);
+        WSACleanup();
+        return result;
+    };
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<u_short>(port));
+    u_long nonBlocking = 1;
+    ioctlsocket(socketHandle, FIONBIO, &nonBlocking);
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    const auto wait = [&](bool forWrite) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(socketHandle, &set);
+        timeval slice{0, 20000};
+        return select(0, forWrite ? nullptr : &set, forWrite ? &set : nullptr, nullptr, &slice);
+    };
+
+    int connected = connect(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof address);
+    if (connected != 0) {
+        if (WSAGetLastError() != WSAEWOULDBLOCK) return finish(HealthProbe::NotReady);
+        for (;;) {
+            if (cancelled()) return finish(HealthProbe::Cancelled);
+            if (Clock::now() >= deadline) return finish(HealthProbe::NotReady);
+            const int ready = wait(true);
+            if (ready > 0) {
+                int error = 0;
+                int length = sizeof error;
+                getsockopt(socketHandle, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length);
+                if (error != 0) return finish(HealthProbe::NotReady);
+                break;
+            }
+            if (ready < 0) return finish(HealthProbe::NotReady);
+        }
+    }
+
+    const char request[] = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    size_t sent = 0;
+    while (sent < sizeof request - 1) {
+        const int n = send(socketHandle, request + sent, int(sizeof request - 1 - sent), 0);
+        if (n > 0) {
+            sent += size_t(n);
+            continue;
+        }
+        if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+            if (cancelled()) return finish(HealthProbe::Cancelled);
+            if (Clock::now() >= deadline) return finish(HealthProbe::NotReady);
+            if (wait(true) < 0) return finish(HealthProbe::NotReady);
+            continue;
+        }
+        return finish(HealthProbe::NotReady);
+    }
+
+    std::string response;
+    char buffer[512];
+    while (response.find("\r\n\r\n") == std::string::npos) {
+        if (cancelled()) return finish(HealthProbe::Cancelled);
+        if (Clock::now() >= deadline) return finish(HealthProbe::NotReady);
+        const int ready = wait(false);
+        if (ready == 0) continue;
+        if (ready < 0) return finish(HealthProbe::NotReady);
+        const int n = recv(socketHandle, buffer, sizeof buffer, 0);
+        if (n > 0) {
+            response.append(buffer, size_t(n));
+            if (response.size() > 8192) return finish(HealthProbe::NotReady);
+            continue;
+        }
+        if (n == 0) break;
+        if (WSAGetLastError() != WSAEWOULDBLOCK) return finish(HealthProbe::NotReady);
+    }
+    const size_t lineEnd = response.find("\r\n");
+    const std::string statusLine = response.substr(0, lineEnd);
+    const bool ok = lineEnd != std::string::npos &&
+                    (statusLine.find(" 200 ") != std::string::npos || statusLine.ends_with(" 200"));
+    return finish(ok ? HealthProbe::Ready : HealthProbe::NotReady);
+}
+
 std::wstring quotedArg(const std::wstring& value) { return L"\"" + value + L"\""; }
 
 // Sorted, NUL-separated Unicode environment block with vendor PATH and the API key.
@@ -143,23 +236,23 @@ bool LlamaRuntime::start(std::wstring* error) {
     std::error_code ec;
     if (config_.engine.empty() || !fs::is_regular_file(config_.engine, ec)) {
         if (error) *error = L"找不到 llama-server.exe：" + (config_.engine.empty() ? L"(未配置)" : config_.engine);
-        state_ = State::Failed;
+        state_.store(State::Failed);
         return false;
     }
     if (config_.vendor.empty() || !fs::is_directory(config_.vendor, ec)) {
         if (error) *error = L"找不到 CUDA 运行库目录：" + (config_.vendor.empty() ? L"(未配置)" : config_.vendor);
-        state_ = State::Failed;
+        state_.store(State::Failed);
         return false;
     }
     if (config_.model.empty() || !fs::is_regular_file(config_.model, ec)) {
         if (error) *error = L"找不到模型文件：" + (config_.model.empty() ? L"(未配置)" : config_.model);
-        state_ = State::Failed;
+        state_.store(State::Failed);
         return false;
     }
     port_ = freePort();
     if (!port_) {
         if (error) *error = L"无法分配本地端口";
-        state_ = State::Failed;
+        state_.store(State::Failed);
         return false;
     }
     token_ = hexToken();
@@ -178,6 +271,7 @@ bool LlamaRuntime::start(std::wstring* error) {
     si.hStdInput = si.hStdOutput = si.hStdError = nul;
     PROCESS_INFORMATION pi{};
     beginTick_ = GetTickCount64();
+    loadMs_ = 0;
     const std::wstring cwd = fs::path(config_.engine).parent_path().wstring();
     const BOOL created = CreateProcessW(config_.engine.c_str(), cmd.data(), nullptr, nullptr, TRUE,
                                         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(),
@@ -185,7 +279,7 @@ bool LlamaRuntime::start(std::wstring* error) {
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!created) {
         if (error) *error = L"启动 llama-server 失败（错误码 " + std::to_wstring(GetLastError()) + L"）";
-        state_ = State::Failed;
+        state_.store(State::Failed);
         return false;
     }
     CloseHandle(pi.hThread);
@@ -195,51 +289,86 @@ bool LlamaRuntime::start(std::wstring* error) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
-        AssignProcessToJobObject(job, pi.hProcess);
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = nullptr;
     }
     job_ = job;
-    state_ = State::Starting;
+    state_.store(State::Starting);
     return true;
 }
 
-bool LlamaRuntime::ensureReady(int timeoutMs, std::wstring* error) {
-    if (state_ == State::Ready && process_) return true;
-    if (state_ == State::Starting && process_) {
+bool LlamaRuntime::ensureReady(int timeoutMs, std::wstring* error, const std::atomic<bool>* cancel) {
+    const auto cancelled = [&] { return cancel && cancel->load(); };
+    if (state_.load() == State::Ready && process_) return true;
+    if (state_.load() == State::Starting && process_) {
         // A previous call is still waiting elsewhere; treat as not ready yet.
         if (error) *error = L"模型正在加载";
         return false;
     }
-    state_ = State::Stopped;
+    if (cancelled()) {
+        if (error) *error = L"模型加载已取消";
+        state_.store(State::Stopped);
+        return false;
+    }
+    state_.store(State::Stopped);
     if (!start(error)) return false;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
     while (Clock::now() < deadline) {
-        if (WaitForSingleObject(static_cast<HANDLE>(process_), 0) != WAIT_TIMEOUT) {
-            const DWORD code = GetLastError();
+        if (cancelled()) {
             stop();
-            if (error) *error = L"推理程序启动后退出（错误码 " + std::to_wstring(code) + L"）";
-            state_ = State::Failed;
+            if (error) *error = L"模型加载已取消";
             return false;
         }
-        const auto health = http::get(port_, L"/health", {}, 400);
-        if (health.ok && health.status == 200) {
+        if (WaitForSingleObject(static_cast<HANDLE>(process_), 0) != WAIT_TIMEOUT) {
+            DWORD code = 0;
+            GetExitCodeProcess(static_cast<HANDLE>(process_), &code);
+            stop();
+            if (error) *error = L"推理程序启动后退出（错误码 " + std::to_wstring(code) + L"）";
+            state_.store(State::Failed);
+            return false;
+        }
+        const auto health = probeHealth(port_, cancel, 150);
+        if (health == HealthProbe::Cancelled) {
+            stop();
+            if (error) *error = L"模型加载已取消";
+            return false;
+        }
+        if (health == HealthProbe::Ready) {
             const auto authed = http::get(port_, L"/v1/models", token_, 1000);
             const auto anonymous = http::get(port_, L"/v1/models", {}, 1000);
             if (authed.ok && authed.status == 200 && anonymous.ok && anonymous.status == 401) {
+                if (cancelled()) {
+                    stop();
+                    if (error) *error = L"模型加载已取消";
+                    return false;
+                }
                 loadMs_ = static_cast<long long>(GetTickCount64() - beginTick_);
-                state_ = State::Ready;
+                state_.store(State::Ready);
                 return true;
             }
             stop();
             if (error) *error = L"本地推理服务认证检查失败";
-            state_ = State::Failed;
+            state_.store(State::Failed);
             return false;
         }
-        Sleep(60);
+        Sleep(20);
     }
     stop();
     if (error) *error = L"模型加载超时（" + std::to_wstring(timeoutMs / 1000) + L" 秒）";
-    state_ = State::Failed;
+    state_.store(State::Failed);
     return false;
+}
+
+bool LlamaRuntime::isProcessAlive() const {
+    return state_.load() == State::Ready && process_ &&
+           WaitForSingleObject(static_cast<HANDLE>(process_), 0) == WAIT_TIMEOUT;
+}
+
+bool LlamaRuntime::isHealthy(int timeoutMs) {
+    if (!isProcessAlive() || port_ == 0) return false;
+    return probeHealth(port_, nullptr, timeoutMs) == HealthProbe::Ready;
 }
 
 void LlamaRuntime::stop() {
@@ -249,11 +378,17 @@ void LlamaRuntime::stop() {
         job_ = nullptr;
     }
     if (process_) {
-        WaitForSingleObject(static_cast<HANDLE>(process_), 8000);
+        if (WaitForSingleObject(static_cast<HANDLE>(process_), 250) == WAIT_TIMEOUT) {
+            // Fallback when the Job object could not be created or assigned.
+            TerminateProcess(static_cast<HANDLE>(process_), 1);
+            WaitForSingleObject(static_cast<HANDLE>(process_), 5000);
+        }
         CloseHandle(static_cast<HANDLE>(process_));
         process_ = nullptr;
     }
-    if (state_ != State::Failed) state_ = State::Stopped;
+    state_.store(State::Stopped);
     port_ = 0;
+    token_.clear();
+    loadMs_ = 0;
 }
 } // namespace reader::rt

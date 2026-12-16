@@ -43,6 +43,20 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("复制失败", popup)
         self.assertIn("kNoticeTimer", popup)
 
+    def test_resume_and_unload_wiring(self):
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        controller = (ROOT / "src/app/controller.cpp").read_text(encoding="utf-8")
+        runtime = (ROOT / "src/inference/runtime.cpp").read_text(encoding="utf-8")
+        self.assertIn("case WM_POWERBROADCAST:", main)
+        self.assertIn("PBT_APMRESUMEAUTOMATIC", main)
+        self.assertIn("app.controller->onResume()", main)
+        self.assertIn("app.hotkeyPaused", main)
+        self.assertIn("registerStoredHotkey(app)", main)
+        self.assertIn("manuallyUnloaded_", controller)
+        self.assertIn("runtime_.isHealthy()", controller)
+        self.assertIn("TerminateProcess", runtime)
+        self.assertIn("isProcessAlive()", runtime)
+
     def test_compatibility_matrix_overview(self):
         matrix = (ROOT / "docs/compatibility.md").read_text(encoding="utf-8")
         self.assertIn("## 支持矩阵总览", matrix)
