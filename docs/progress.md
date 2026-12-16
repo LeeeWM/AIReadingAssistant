@@ -12,4 +12,4 @@
 
 ## Phase 0 取词探针
 
-本机根目录运行 `.\scripts\build.ps1` 完成 Release 编译与 CTest。已验证 [Edge 和 Chrome 的 16 个网页样本](compatibility.md)。UIA 读取不调用复制。下一步验证 PDF、电子书、推理和端到端定位。
+本机根目录运行 `.\scripts\build.ps1` 完成 Release 编译与 CTest。已验证 [Edge 和 Chrome 的 16 个网页样本及 Edge PDF 降级](compatibility.md)。UIA 读取不调用复制。Edge 的 PDF 选区会偏移，自动路径已拦截。下一步验证电子书、推理和端到端定位。

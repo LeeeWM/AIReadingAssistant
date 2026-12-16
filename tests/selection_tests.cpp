@@ -1,5 +1,6 @@
 #include "check.h"
 #include "core/selection.h"
+#include "capture/automation.h"
 
 using namespace reader;
 int main() {
@@ -50,5 +51,10 @@ int main() {
     CHECK(classify(L"Wait here!") == Mode::Sentence);
     CHECK(classify(L"He came; she left") == Mode::Sentence);
     CHECK(manual(L"granted", L"He took her silence for granted.").snapshot.span == Span{24,31});
+    CHECK(unsafeDocument({50026, 50030}));
+    CHECK(unsafeDocument({50030, 50030, 0, 1, true}));
+    CHECK(!unsafeDocument({50030, 50030}));
+    CHECK(!unsafeDocument({50004, 50004}));
+    CHECK(describe(Issue::UntrustedDocument).find(L"粘贴") != View::npos);
     std::cout << checks << " selection checks passed\n";
 }

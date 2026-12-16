@@ -188,6 +188,7 @@ View describe(Issue i) {
     case Issue::Switched: return L"阅读窗口已切换，请重新选中";
     case Issue::Timeout: return L"读取超时，请重试或手动输入";
     case Issue::Unsupported: return L"无法读取选区，请手动粘贴。暂不支持图片和扫描件。";
+    case Issue::UntrustedDocument: return L"此文档的选区位置可能偏移，请手动复制并粘贴原句";
     case Issue::TooLong: return L"选区过长，请缩短或分段查询";
     case Issue::Ambiguous: return L"原句里有多处匹配，请在原句中划选目标";
     case Issue::Mismatch: return L"选区与原句不一致，请在原句中重新划选";

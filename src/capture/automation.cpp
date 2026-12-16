@@ -134,6 +134,15 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
         if (depth == 0) info.focused = type;
         if (!belongs(window, source)) return {{Issue::Switched}};
         if (sensitive(current.Get(), type)) return {{Issue::Protected}};
+        if (type == UIA_DocumentControlTypeId) {
+            BStr title, cls;
+            current->get_CurrentName(&title.value);
+            current->get_CurrentClassName(&cls.value);
+            Text id = Text(title.view()) + L" " + Text(cls.view());
+            for (auto& c : id) c = static_cast<wchar_t>(towlower(c));
+            info.pdf |= id.find(L".pdf") != Text::npos || id.starts_with(L"pdf document") ||
+                        id.find(L"pdfroot") != Text::npos || id.find(L"pdf-viewer") != Text::npos;
+        }
         if (!pattern && !foundEdit) {
             current->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern));
             if (pattern) info.provider = type;
@@ -158,6 +167,10 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
     if (count != 1) return {{Issue::Multiple}};
     ComPtr<Range> range;
     if (FAILED(ranges->GetElement(0, &range)) || !range) return {{Issue::Unsupported}};
+    int length{};
+    if (SUCCEEDED(range->CompareEndpoints(start, range.Get(), end, &length)) && !length)
+        return {{Issue::Empty}};
+    if (unsafeDocument(info)) return {{Issue::UntrustedDocument}};
     ComPtr<Element> enclosing;
     if (SUCCEEDED(range->GetEnclosingElement(&enclosing)) && enclosing) {
         if (FAILED(enclosing->get_CurrentControlType(&info.enclosing))) return {{Issue::Unsupported}};
@@ -187,6 +200,11 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
     return result;
 }
 } // namespace
+
+bool unsafeDocument(const CaptureInfo& info) {
+    // Edge's PDF page groups returned shifted words even when the UIA range round-tripped.
+    return info.pdf || (info.focused == UIA_GroupControlTypeId && info.provider == UIA_DocumentControlTypeId);
+}
 
 Capture capture(HWND source, CaptureInfo* diagnostics) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};

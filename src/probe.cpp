@@ -45,7 +45,7 @@ int wmain(int argc, wchar_t** argv) {
               << ",\"level\":" << int(s.level) << ",\"mode\":" << int(s.mode)
               << ",\"start\":" << s.span.start << ",\"end\":" << s.span.end;
     std::cout << ",\"controls\":[" << info.focused << "," << info.provider << ","
-              << info.enclosing << "],\"ranges\":" << info.ranges;
+              << info.enclosing << "],\"ranges\":" << info.ranges << ",\"pdf\":" << info.pdf;
     if (sample && s.aligned() && fixture(s.context) && s.context.find_first_of(L"\r\n\"\\") == Text::npos) {
         std::cout << ",\"selected\":\"" << utf8(s.selected) << "\",\"context\":\""
                   << utf8(s.context) << "\"";

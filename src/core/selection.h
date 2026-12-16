@@ -10,7 +10,7 @@ using View = std::wstring_view;
 enum class Mode { Word, Phrase, Sentence };
 enum class Level { None, Sentence, Full };
 enum class Issue { Ok, Empty, Unsupported, Protected, Multiple, Switched, Timeout,
-                   TooLong, Ambiguous, Mismatch, InvalidText };
+                   TooLong, Ambiguous, Mismatch, InvalidText, UntrustedDocument };
 struct Span {
     size_t start{}, end{}; // UTF-16 code units, end exclusive.
     bool operator==(const Span&) const = default;

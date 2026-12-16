@@ -26,3 +26,19 @@
 1. 在项目根目录运行 `.\scripts\build.ps1`。打开试读页，用鼠标双击、拖选或按示例数字键。测试输入框只含构造数据。
 2. 可在终端执行 `Start-Sleep -Seconds 5; .\build\Release\ReaderProbe.exe --fixture`，在五秒内回到测试页选中目标。无参数只输出诊断数值；`--fixture` 只回显预定义构造文本范围，不保存到磁盘。
 3. 核对 issue、focus、clipboard_unchanged、rect、前后文长度、选区起止、模式和语境。不可将人工粘贴统计为自动取词。
+
+## Edge 文本 PDF · 自动取词受阻
+
+在同版本 Edge 内置 PDF 查看器中打开自制两页文本 PDF，鼠标双击或拖选并目视核对。由 [生成脚本](../tests/fixtures/make_documents.py) 生成 PDF 和 EPUB，开发环境使用 Python、ReportLab 4.4.10 和 pypdf 6.21.4。运行 `python tests/fixtures/make_documents.py` 后打开 `output/pdf/ReaderLab.pdf`。已用 Poppler 核对两页排版及文字可选性。
+
+| 目视高亮 | 修复前 UIA 结果 | ms |
+|---|---|---:|
+| 前一个 duck | as a [17,21)，复测相同 | 49.54、44.03 |
+| 后一个 duck | flew [27,31) | 44.57 |
+| for granted | [24,35)，正确范围应为 [20,31) | 45.10 |
+| 跨行提案整句 | 偏移到 [6,89)，多读了后文 | 40.52 |
+| 左栏 inter- 换行 national | 返回 onal group met 加尾空格，起点 13 | 45.18 |
+| 右栏 signal | 返回的起点为 3，和高亮不符 | 42.00 |
+| 空选区 | 正确提示先选择 | 30.37 |
+
+焦点与剪贴板序号全部不变，但 UIA 自身的选区和邻文可自洽地指向错误文字，且偏差随位置变化。不能减去固定偏移量。当前保守拦截 PDF 特征及相同的页分组结构，普通分组文档也可能被降级。修复后再次选择第二个 duck，33.78 ms 提示手动复制粘贴，未读取正文或调用模型。空选区复测 34.16 ms。下一步需独立验证阅读器适配，不能用网页成绩替代 PDF 验收。

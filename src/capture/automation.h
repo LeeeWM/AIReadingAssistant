@@ -5,7 +5,9 @@
 namespace reader {
 struct CaptureInfo {
     int focused{}, provider{}, enclosing{}, ranges{-1};
+    bool pdf{};
 };
+bool unsafeDocument(const CaptureInfo& info);
 struct Capture {
     Selection selection;
     RECT rect{};
