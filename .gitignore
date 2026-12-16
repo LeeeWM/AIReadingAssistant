@@ -22,6 +22,9 @@ __pycache__/
 # The 欧路词典 index of a real user stays out of the repository; the synthetic test fixture
 # (invented entries, built by tools/make_eudic_fixture.py) is part of the test suite.
 !tests/fixtures/eudic-sample.db
+# Same invented entries in the old schema 1 format (plain text bodies): keeps the reader's
+# "rebuild the index" degradation tested.
+!tests/fixtures/eudic-legacy-schema.db
 *.key
 *.pem
 .env*

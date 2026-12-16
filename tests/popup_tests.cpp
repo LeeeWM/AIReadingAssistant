@@ -1,6 +1,8 @@
 #include "check.h"
 #include "app/config.h"
 #include "app/popup.h"
+#include "dictionary/richtext.h"
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -709,26 +711,87 @@ int main() {
     }
 
     // ---- 词典 area: second place of the answer, right below the AI explanation ----
-    // Driven by tests/fixtures/eudic-sample.db (invented entries): 词源 + 综合, book name above
-    // each book's plain text, IPA in the title row, speaker button beside it.
+    // Driven by tests/fixtures/eudic-sample.db (invented entries): 词源 + 综合, each entry
+    // drawn as the blocks of its rich text (词头 / 词性 / 义项 / 例句 / 词根词缀), not as one
+    // plain-text paragraph.
     {
         popup.testInject(1);                       // word "trying"
         auto l = popup.testLayout();
-        std::vector<Popup::ProbeDict> titles, bodies;
-        for (const auto& item : l.dict) (item.kind == 0 ? titles : bodies).push_back(item);
-        CHECK(titles.size() == 2 && bodies.size() == 2);
+        std::vector<Popup::ProbeDict> titles, lines;
+        for (const auto& item : l.dict) (item.kind == 0 ? titles : lines).push_back(item);
+        CHECK(titles.size() == 2);
         CHECK(titles[0].text == L"优词英语词源词典");            // 词源 first
         CHECK(titles[1].text == L"英汉大词典（第2版）");           // 综合 second
-        CHECK(bodies[0].text.find(L"词根词缀") != std::wstring::npos);
-        CHECK(bodies[1].text.find(L"测试释义") != std::wstring::npos);
         CHECK(!l.rows.empty());
         // Below the answer, never above it: the AI explanation stays the first place.
         CHECK(titles[0].top > l.rows.back().bottom);
-        CHECK(bodies[0].top >= titles[0].bottom && bodies[0].bottom <= titles[1].top);
-        CHECK(bodies[1].bottom > bodies[1].top);
-        // The dictionary area sits in the scrolling body viewport, inside the content width.
-        for (const auto& item : l.dict)
-            CHECK(item.bottom > item.top && item.bottom - item.top > 0);
+        CHECK(titles[0].bottom <= titles[1].top);
+        CHECK(titles[1].top > l.rows.back().bottom);
+        // Two books' worth of display lines: neither is a single paragraph any more.
+        std::vector<Popup::ProbeDict> etymology, comprehensive;
+        for (const auto& line : lines)
+            (line.top < titles[1].top ? etymology : comprehensive).push_back(line);
+        CHECK(etymology.size() >= 3);              // head, numbered sense, 词根词缀
+        CHECK(comprehensive.size() >= 5);          // head, pos, sense, example, derivative
+
+        const auto ofKind = [](const std::vector<Popup::ProbeDict>& rows, int kind) {
+            for (const auto& row : rows)
+                if (row.lineKind == kind) return row;
+            return Popup::ProbeDict{};
+        };
+        const auto containsText = [](const std::vector<Popup::ProbeDict>& rows,
+                                     const std::wstring& needle) {
+            for (const auto& row : rows)
+                if (row.text.find(needle) != std::wstring::npos) return row;
+            return Popup::ProbeDict{};
+        };
+        // 优词: a bold headword, a numbered sense, and the 词根词缀 line.
+        const auto etymHead = ofKind(etymology, int(dictionary::RichKind::Head));
+        CHECK(etymHead.kind == 1 && etymHead.text == L"trying");
+        CHECK(etymHead.bold == 1);
+        const auto etymSense = ofKind(etymology, int(dictionary::RichKind::Sense));
+        CHECK(etymSense.kind == 1 && etymSense.text.find(L"1. 测试释义一") == 0);
+        CHECK(etymSense.left > etymHead.left);     // the number column pushes the text right
+        const auto etymRoot = ofKind(etymology, int(dictionary::RichKind::Etym));
+        CHECK(etymRoot.kind == 1 && etymRoot.text.find(L"词根词缀") == 0);
+        CHECK(etymRoot.bold == 1);                 // the label is set in bold
+
+        // 英汉大词典: headword with gray IPA, coloured 词性, sense, indented example, derivative.
+        const auto compHead = ofKind(comprehensive, int(dictionary::RichKind::Head));
+        CHECK(compHead.kind == 1 && compHead.bold == 1);
+        CHECK(compHead.text.find(L"trying") == 0);
+        CHECK(compHead.text.find(L"/ˈtraɪɪŋ/") != std::wstring::npos);
+        const auto pos = ofKind(comprehensive, int(dictionary::RichKind::Pos));
+        CHECK(pos.kind == 1 && pos.text == L"a.");
+        CHECK(pos.tone == int(dictionary::RichTone::Pos));       // 词性 has its own colour
+        const auto sense = ofKind(comprehensive, int(dictionary::RichKind::Sense));
+        CHECK(sense.kind == 1 && sense.text == L"测试释义一：令人心烦的（自造）");
+        CHECK(sense.tone == int(dictionary::RichTone::Ink));
+        const auto example = ofKind(comprehensive, int(dictionary::RichKind::Example));
+        CHECK(example.kind == 1 && example.level == 1);
+        CHECK(example.left > sense.left);                        // examples are indented
+        CHECK(example.tone == int(dictionary::RichTone::Muted));  // English example in gray + italic
+        CHECK(example.text.find(L"她觉得等待很烦人") != std::wstring::npos);
+        const auto deriv = ofKind(comprehensive, int(dictionary::RichKind::Deriv));
+        CHECK(deriv.kind == 1 && deriv.text == L"tryingness n.");
+
+        // Every line sits inside the content column, in reading order, and no two overlap.
+        for (size_t i = 0; i < l.dict.size(); ++i) {
+            const auto& item = l.dict[i];
+            CHECK(item.bottom > item.top);
+            CHECK(item.left >= 0 && item.left < l.body.right - l.body.left);
+            if (i) CHECK(item.top >= l.dict[i - 1].bottom);
+        }
+        // A wider window re-wraps the entry (never more lines than before) and keeps the
+        // fixed rows where they were.
+        auto wide = popup.testLayout(620);
+        const auto lineCount = [](const Popup::ProbeLayout& layout) {
+            return std::count_if(layout.dict.begin(), layout.dict.end(),
+                                 [](const Popup::ProbeDict& d) { return d.kind == 1; });
+        };
+        CHECK(lineCount(wide) <= lineCount(l));
+        CHECK(lineCount(wide) > 0);
+        CHECK(wide.height == l.height);
         // Nothing about the fixed rows moved: this is the same window as without a dictionary.
         CHECK(l.height == base.height);
         CHECK(same(l.footer, base.footer));
@@ -745,10 +808,22 @@ int main() {
         CHECK(l.title.right <= l.ipa.left);
         CHECK(l.ipa.right <= speak->rect.left);
         CHECK(speak->rect.right <= find(l, cmd::kClose)->rect.left);
+        // The context tag is gone: the word now runs up to the IPA, and the only things left
+        // in the title row are the speaker button and the close button.
+        CHECK(l.ipa.left - l.title.right == 6);
+        int titleHits = 0;
+        for (const auto& hit : l.hits)
+            if (hit.rect.top >= l.titleRow.top && hit.rect.bottom <= l.titleRow.bottom &&
+                hit.cmd != cmd::kClose && hit.cmd != cmd::kSpeak &&
+                !(hit.rect.top >= l.chipRow.top)) ++titleHits;
+        CHECK(titleHits == 0);
         // A long word ellipsizes: the IPA and the speaker keep their own space.
         auto narrow = popup.testLayout(340);
         CHECK(narrow.ipa.right > narrow.ipa.left && narrow.ipa.left >= narrow.titleRow.left);
         CHECK(find(narrow, cmd::kSpeak) != nullptr);
+        // …and the room it lost to the old tag is now its own: 340 px still leaves the word
+        // most of the row.
+        CHECK(narrow.title.right - narrow.title.left > (narrow.ipa.left - narrow.titleRow.left) / 2);
     }
 
     // ---- no dictionary for a word no book knows, and none for a whole sentence ----

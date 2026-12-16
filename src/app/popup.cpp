@@ -1,5 +1,6 @@
 #include "app/popup.h"
 #include "app/config.h"
+#include "app/log.h"
 #include "core/selection.h"
 #include "query/prompt.h"
 #include <commctrl.h>
@@ -103,6 +104,7 @@ Popup::Theme Popup::readTheme() {
         t.accentFill = RGB(0x0B, 0x6B, 0x54); t.accentHover = RGB(0x0D, 0x7D, 0x62);
         t.accentPressed = RGB(0x08, 0x55, 0x3F); t.onAccent = RGB(0xFF, 0xFF, 0xFF);
         t.menuBg = RGB(0xFF, 0xFF, 0xFF);
+        t.dictPos = RGB(0x8A, 0x53, 0x2A);
     } else {
         t.bg = RGB(0x1B, 0x24, 0x22); t.ink = RGB(0xE8, 0xED, 0xE8);
         t.muted = RGB(0x9F, 0xB1, 0xAC); t.subtle = RGB(0x6C, 0x7C, 0x77);
@@ -112,6 +114,7 @@ Popup::Theme Popup::readTheme() {
         t.accentFill = RGB(0x7F, 0xD9, 0xBD); t.accentHover = RGB(0x93, 0xE3, 0xCA);
         t.accentPressed = RGB(0x69, 0xC3, 0xA6); t.onAccent = RGB(0x0F, 0x16, 0x14);
         t.menuBg = RGB(0x21, 0x2D, 0x2A);
+        t.dictPos = RGB(0xD9, 0xA8, 0x6A);
     }
     return t;
 }
@@ -181,8 +184,17 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
     if (overrideLength && overrideLength < 2048) dictionaryPath.assign(overridePath, overrideLength);
     else dictionaryPath = appDataDir() + L"\\dictionary.json";
     lexicon_->loadFile(dictionaryPath);
-    // 欧路词典 index (词源 + 综合). No index file = the 词典 area is simply not shown.
-    eudic_.open(dictionary::EudicIndex::defaultPath());
+    // 欧路词典 index (词源 + 综合). No index file = the 词典 area is simply not shown; an index
+    // written by an older import tool (schema 1, plain text bodies) is refused the same way and
+    // the reason goes to the log, so a rebuild is one line away.
+    {
+        std::string error;
+        if (!eudic_.open(dictionary::EudicIndex::defaultPath(), &error) && !error.empty()) {
+            std::wstring message = L"eudic index not used: ";
+            try { message += fromUtf8(error); } catch (...) {}
+            logEvent(message);
+        }
+    }
     loadReadAloud(&readAloud_, &voice_);
     speech_ = speech::systemBackend();
     if (controller_) {
@@ -207,8 +219,8 @@ Popup::~Popup() {
 int Popup::dpi() const { return dpi_; }
 int Popup::sc(int v) const { return MulDiv(v, dpi_, 96); }
 
-HFONT Popup::makeFont(int px, int weight) const {
-    return CreateFontW(-sc(px), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+HFONT Popup::makeFont(int px, int weight, bool italic) const {
+    return CreateFontW(-sc(px), 0, 0, 0, weight, italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                        DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
 }
@@ -220,9 +232,15 @@ void Popup::createFonts() {
     fontSmall_ = makeFont(12, 400);
     fontChip_ = makeFont(14, 400);
     fontDict_ = makeFont(13, 400);    // 词典 area: one size below the answer, above the meta
+    // The 词典 area keeps the book's own emphasis: 词头 / 词根词缀 labels in bold, English
+    // examples in italic. Same size as the body of an entry, so the lines keep their rhythm.
+    fontDictBold_ = makeFont(13, 600);
+    fontDictItalic_ = makeFont(13, 400, true);
+    fontDictBoldItalic_ = makeFont(13, 600, true);
 }
 void Popup::destroyFonts() {
-    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_, &fontDict_}) {
+    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_, &fontDict_,
+                     &fontDictBold_, &fontDictItalic_, &fontDictBoldItalic_}) {
         if (*f) { DeleteObject(*f); *f = nullptr; }
     }
 }
@@ -304,12 +322,6 @@ int Popup::lineHeight(HDC dc, HFONT font) const {
 }
 
 // ---------- content helpers ----------
-
-std::wstring Popup::levelText() const {
-    if (!haveSnapshot_) return {};
-    return snapshot_.level == Level::Sentence ? L"仅原句"
-         : snapshot_.level == Level::None ? L"无语境" : L"完整语境";
-}
 
 bool Popup::hasContextExtra() const {
     return haveSnapshot_ &&
@@ -467,7 +479,10 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int btnH = sc(32);
     int y = PAD;
 
-    // 1. Title row: selection on the left, context tag + close on the right.
+    // 1. Title row: the selection on the left, then the IPA, the speaker and the close button
+    //    on the right. The old context tag (完整语境 / 仅原句 / 无语境) is gone: it sat between
+    //    the word and the close button and squeezed long headwords to "posthu…". The word now
+    //    runs all the way to the IPA.
     const int titleRowH = sc(34);
     L.titleRow = {0, y, L.width, y + titleRowH};
     titleRow_ = L.titleRow;
@@ -475,27 +490,18 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int closeTop = y + (titleRowH - closeSize) / 2;
     L.close = {L.width - PAD - closeSize, closeTop, L.width - PAD, closeTop + closeSize};
     L.hits.push_back({L.close, CmdClose, L"", true});
-    const std::wstring tag = levelText();
-    if (!tag.empty()) {
-        const int tagH = sc(20);
-        const int tagW = textWidth(dc, fontSmall_, tag) + sc(16);
-        const int tagTop = y + (titleRowH - tagH) / 2;
-        L.tag = {L.close.left - sc(6) - tagW, tagTop, L.close.left - sc(6), tagTop + tagH};
-    } else {
-        L.tag = {L.close.left, y, L.close.left, y};
-    }
-    // 朗读: the speaker button sits left of the context tag, the IPA left of the speaker. Both
-    // own a fixed slice of the row, so a long word is what gets ellipsized - never the
+    // 朗读: the speaker button sits just left of ×, the IPA left of the speaker. Both own a
+    // fixed slice of the row, so a long word is what gets ellipsized - never the
     // transcription, and the mode row / footer below never move.
     if (canSpeak()) {
         const int speakSize = sc(28);
         const int speakTop = y + (titleRowH - speakSize) / 2;
-        L.speak = {L.tag.left - sc(4) - speakSize, speakTop, L.tag.left - sc(4), speakTop + speakSize};
+        L.speak = {L.close.left - sc(4) - speakSize, speakTop, L.close.left - sc(4), speakTop + speakSize};
         L.hits.push_back({L.speak, CmdSpeak, L"朗读", true});
     } else {
-        L.speak = {L.tag.left, y, L.tag.left, y};
+        L.speak = {L.close.left, y, L.close.left, y};
     }
-    int titleRight = int(std::max<LONG>(PAD, (canSpeak() ? L.speak.left : L.tag.left) - sc(8)));
+    int titleRight = int(std::max<LONG>(PAD, (canSpeak() ? L.speak.left : L.close.left) - sc(8)));
     if (!ipaText_.empty()) {
         const int room = titleRight - PAD;
         const int ipaW = std::min(textWidth(dc, fontSmall_, ipaText_), std::max(0, room / 2));
@@ -660,36 +666,130 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     return L;
 }
 
-// Blocks of the 词典 area, in content coordinates: a rule, the book name (plus the headword
-// the book really matched when it is an inflection) and the cleaned plain text of the entry.
+// Blocks of the 词典 area, in content coordinates: a rule, the book name and then the entry
+// as the book itself lays it out. The rich text of an entry is parsed once per lookup
+// (refreshDictionary) and wrapped once per (entry, content width); painting only places the
+// runs at the offsets measured here.
 // Nothing is added when neither book knows the word, so the popup looks exactly like before.
-void Popup::appendDictBlocks(HDC dc, int content, int* y, Layout* L) const {
+void Popup::appendDictBlocks(HDC dc, int content, int* y, Layout* L) {
+    dictLines_.clear();
     for (int i = 0; i < dictionary::kEudicSourceCount; ++i) {
         const dictionary::EudicEntry& entry = eudicLookup_.entry[i];
         if (!entry.found || entry.body.empty()) continue;
+        layoutDictEntry(dc, i, content);
+        const DictCache& cache = dictCache_[i];
+        if (cache.lines.empty()) continue;
         int cy = *y;
         cy += sc(8);
         L->blocks.push_back({{0, cy, content, cy + sc(1)}, BlockDictRule});
-        cy += sc(1) + sc(8);
-        std::wstring label = entry.title.empty()
-                                 ? dictionary::eudicSourceLabel(static_cast<dictionary::EudicSource>(i))
-                                 : wideOf(entry.title);
-        const std::wstring headword = wideOf(entry.headword);
-        if (!headword.empty() &&
-            dictionary::normalizeKey(headword) != dictionary::normalizeKey(trimBlanks(snapshot_.selected)))
-            label += L" · " + headword;
+        cy += sc(1) + sc(6);
+        const std::wstring label = entry.title.empty()
+                                       ? dictionary::eudicSourceLabel(static_cast<dictionary::EudicSource>(i))
+                                       : wideOf(entry.title);
         const int titleH = lineHeight(dc, fontSmall_);
         Block title{{0, cy, content, cy + titleH}, BlockDictTitle};
-        title.text = std::move(label);
+        title.text = label;
         L->blocks.push_back(std::move(title));
-        cy += titleH + sc(4);
-        std::wstring body = wideOf(entry.body);
-        const int bodyH = textHeight(dc, fontDict_, body, content, true);
-        Block block{{0, cy, content, cy + bodyH}, BlockDictBody};
-        block.text = std::move(body);
-        L->blocks.push_back(std::move(block));
-        cy += bodyH;
+        cy += titleH + sc(2);
+        for (const DictLine& line : cache.lines) {
+            cy += line.gapBefore;
+            const int index = int(dictLines_.size());
+            DictLine copy = line;                 // the layout keeps its own copy
+            copy.dx = line.dx;
+            dictLines_.push_back(std::move(copy));
+            Block block{{0, cy, content, cy + line.height}, BlockDictLine};
+            block.index = index;
+            L->blocks.push_back(std::move(block));
+            cy += line.height;
+        }
         *y = cy;
+    }
+}
+
+HFONT Popup::dictFont(const dictionary::RichRun& run) const {
+    if (run.bold) return run.italic ? fontDictBoldItalic_ : fontDictBold_;
+    return run.italic ? fontDictItalic_ : fontDict_;
+}
+
+COLORREF Popup::dictColor(const dictionary::RichRun& run) const {
+    switch (run.tone) {
+    case dictionary::RichTone::Pos: return theme_.dictPos;
+    case dictionary::RichTone::Muted: return theme_.muted;
+    default: return theme_.ink;
+    }
+}
+
+// Blank space above the first line of a block: 词性 and phrases separate their group, an
+// example sits closer to the sense it belongs to.
+int Popup::dictGapBefore(dictionary::RichKind kind, bool first, dictionary::RichKind previous) const {
+    using dictionary::RichKind;
+    if (first) return 0;
+    switch (kind) {
+    case RichKind::Head: return sc(7);
+    case RichKind::Pos: return sc(8);
+    case RichKind::Phrase: return sc(8);
+    case RichKind::Example: return sc(2);
+    case RichKind::Etym: return sc(5);
+    case RichKind::Note: return sc(5);
+    case RichKind::Deriv: return sc(3);
+    case RichKind::Sense: return previous == RichKind::Example ? sc(5) : sc(3);
+    case RichKind::Plain: break;
+    }
+    return sc(3);
+}
+
+// Wraps one book's entry into display lines at the given content width (cached).
+void Popup::layoutDictEntry(HDC dc, int source, int content) {
+    DictCache& cache = dictCache_[source];
+    if (cache.width == content && cache.stamp == dictStamp_) return;
+    cache.width = content;
+    cache.stamp = dictStamp_;
+    cache.lines.clear();
+    const auto& blocks = dictBlocks_[source];
+    if (blocks.empty()) return;
+    const int lineH = lineHeight(dc, fontDict_);
+    // Numbered senses share one number column, so every definition starts at the same x.
+    int numberColumn = 0;
+    for (const auto& block : blocks)
+        if (!block.number.empty())
+            numberColumn = std::max(numberColumn, textWidth(dc, fontDictBold_, block.number + L"."));
+    if (numberColumn > 0) numberColumn += sc(4);
+    const auto measure = [&](const dictionary::RichRun& run, std::wstring_view text) {
+        return textWidth(dc, dictFont(run), std::wstring(text));
+    };
+    bool first = true;
+    dictionary::RichKind previous = dictionary::RichKind::Plain;
+    for (const auto& block : blocks) {
+        int base = sc(6) + std::min(block.level, 3) * sc(12);
+        if (block.kind == dictionary::RichKind::Example) base += sc(8);
+        const bool numbered = block.kind == dictionary::RichKind::Sense && !block.number.empty();
+        const int textX = base + (numbered ? numberColumn : 0);
+        const int width = std::max(sc(60), content - textX);
+        const int gap = dictGapBefore(block.kind, first, previous);
+        const auto wrapped = dictionary::wrapRich(block, width, measure);
+        first = false;
+        previous = block.kind;
+        bool firstLine = true;
+        for (const auto& line : wrapped) {
+            DictLine out;
+            out.runs = line.runs;
+            out.x = base;
+            out.textX = textX;
+            out.numberX = base;
+            out.kind = int(block.kind);
+            out.level = block.level;
+            out.height = lineH;
+            out.gapBefore = firstLine ? gap : 0;
+            if (firstLine && numbered) out.number = block.number + L".";
+            firstLine = false;
+            int x = textX;
+            out.dx.reserve(line.runs.size());
+            for (const auto& run : line.runs) {
+                out.dx.push_back(x);
+                x += textWidth(dc, dictFont(run), run.text);
+            }
+            cache.lines.push_back(std::move(out));
+        }
     }
 }
 
@@ -1172,7 +1272,7 @@ void Popup::paint(HDC target) {
 }
 
 void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
-    // ---- title row: selection on the left, tag + close on the right ----
+    // ---- title row: the selection runs from the left edge to the IPA ----
     // In sentence mode the title is body-size and gray so the selected passage keeps focus.
     if (snapshot_.mode == Mode::Sentence)
         drawText(dc, fontBody_, snapshot_.selected, L.title, theme_.muted,
@@ -1180,11 +1280,6 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
     else
         drawText(dc, fontHeading_, snapshot_.selected, L.title, theme_.ink,
                  DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
-    const std::wstring tag = levelText();
-    if (!tag.empty()) {
-        fillRound(dc, L.tag, sc(10), theme_.hover);
-        drawText(dc, fontSmall_, tag, L.tag, theme_.muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
     // ---- IPA of the headword: gray small text in the title row, right of the word ----
     if (!ipaText_.empty() && L.ipa.right > L.ipa.left)
         drawText(dc, fontSmall_, ipaText_, L.ipa, theme_.muted,
@@ -1231,9 +1326,26 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
                 drawText(dc, fontSmall_, block.text, r, theme_.accent,
                          DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
                 break;
-            case BlockDictBody:
-                drawText(dc, fontDict_, block.text, r, theme_.ink, DT_WORDBREAK);
+            case BlockDictLine: {
+                // One display line of an entry: every run keeps its own font and tone (bold
+                // headword, gray IPA, coloured part of speech, italic example), drawn at the
+                // offsets measured when the line was wrapped.
+                if (block.index < 0 || block.index >= int(dictLines_.size())) break;
+                const DictLine& line = dictLines_[block.index];
+                const int base = r.left;
+                if (!line.number.empty())
+                    drawText(dc, fontDictBold_, line.number,
+                             RECT{base + line.numberX, r.top, base + line.textX, r.bottom},
+                             theme_.dictPos, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+                for (size_t i = 0; i < line.runs.size(); ++i) {
+                    const dictionary::RichRun& run = line.runs[i];
+                    if (run.text.empty()) continue;
+                    const int x = base + (i < line.dx.size() ? line.dx[i] : line.textX);
+                    drawText(dc, dictFont(run), run.text, RECT{x, r.top, L.body.right, r.bottom},
+                             dictColor(run), DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+                }
                 break;
+            }
             case BlockBody:
                 if (block.style == RowPlain) {   // no recognised label: the answer as written
                     drawText(dc, fontBody_, block.text, r, theme_.ink, DT_WORDBREAK);
@@ -1439,6 +1551,8 @@ void Popup::refreshDictionary() {
     eudicLookup_ = {};
     dictLine_.clear();
     ipaText_.clear();
+    for (auto& blocks : dictBlocks_) blocks.clear();
+    ++dictStamp_;                      // the wrapped lines of the last word are stale now
     if (!haveSnapshot_) return;
     if (lexicon_) {
         lookup_ = lexicon_->lookup(snapshot_.selected);
@@ -1448,6 +1562,10 @@ void Popup::refreshDictionary() {
     // dictionary.json stays the IPA fallback when the 欧路 books (or their index) say nothing.
     if (canSpeak()) {
         eudicLookup_ = eudic_.lookup(snapshot_.selected);
+        for (int i = 0; i < dictionary::kEudicSourceCount; ++i) {
+            if (!eudicLookup_.entry[i].found) continue;
+            dictBlocks_[i] = dictionary::parseRichBody(eudicLookup_.entry[i].body);
+        }
         std::vector<std::string> ipa = eudicLookup_.ipa();
         if (ipa.empty()) ipa = lookup_.ipa;
         for (const auto& item : ipa) {
@@ -1876,6 +1994,21 @@ void Popup::testInject(int scenario) {
         totalMs_ = 940;
         pinned_ = true;
         break;
+    case 11:  // word with a long 词典 entry (词组 + 派生词), for the dictionary screenshots
+        pick = manual(L"contribution",
+                      L"Every resident made a contribution to the fund. Nobody refused.");
+        body_ = L"词性：n.\n本句义：捐款，捐献\n"
+                L"用法：make a contribution to（对……作出贡献）\n"
+                L"整句：每个居民都为此项基金捐了款。";
+        totalMs_ = 640;
+        break;
+    case 12:  // 优词 词源 entry with three numbered senses (the word in the user's report)
+        pick = manual(L"posthumous", posthumousContext);
+        body_ = L"词性：adj.\n本句义：死后产生的，指马克思的思想在作者去世之后\n"
+                L"用法：a posthumous award（死后追授的奖）\n"
+                L"整句：他研究的是马克思死后产生的影响。";
+        totalMs_ = 780;
+        break;
     default:
         return;
     }
@@ -1959,12 +2092,24 @@ Popup::ProbeLayout Popup::testLayout(int logicalWidth, int logicalHeight) {
     for (const auto& hit : L.hits)
         out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled, hit.primary});
     for (const auto& block : L.blocks) {
-        if (block.kind == BlockBody)
+        if (block.kind == BlockBody) {
             out.rows.push_back({block.style, block.label, block.text, block.r.top, block.r.bottom,
                                 block.labelR.right, block.textR.left});
-        else if (block.kind == BlockDictTitle || block.kind == BlockDictBody)
-            out.dict.push_back({block.kind == BlockDictTitle ? 0 : 1, block.text, block.r.top,
-                                block.r.bottom});
+        } else if (block.kind == BlockDictTitle) {
+            out.dict.push_back({0, block.text, block.r.top, block.r.bottom, 0, 0, 0, 0, 0});
+        } else if (block.kind == BlockDictLine && block.index >= 0 &&
+                   block.index < int(dictLines_.size())) {
+            // One display line of a 词典 entry: text with the runs joined, the indent it was
+            // drawn at, the block kind it came from and the style of its first run.
+            const DictLine& line = dictLines_[block.index];
+            std::wstring text = line.number.empty() ? std::wstring() : line.number + L" ";
+            for (const auto& run : line.runs) text += run.text;
+            const bool haveRun = !line.runs.empty();
+            out.dict.push_back({1, std::move(text), block.r.top, block.r.bottom, line.kind,
+                                line.level, line.textX,
+                                haveRun && line.runs.front().bold ? 1 : 0,
+                                haveRun ? int(line.runs.front().tone) : 0});
+        }
     }
     return out;
 }

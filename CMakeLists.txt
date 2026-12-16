@@ -64,7 +64,8 @@ if(BUILD_TESTING)
 endif()
 
 # Phase 5 learning features: offline dictionary, learning storage, vocabulary/history UI.
-add_library(learning src/dictionary/lexicon.cpp src/dictionary/eudic.cpp src/storage/learning.cpp)
+add_library(learning src/dictionary/lexicon.cpp src/dictionary/eudic.cpp
+                     src/dictionary/richtext.cpp src/storage/learning.cpp)
 target_include_directories(learning PUBLIC src)
 target_link_libraries(learning PUBLIC reading)
 target_link_libraries(ReadingAssistant PRIVATE learning comdlg32 sapi)

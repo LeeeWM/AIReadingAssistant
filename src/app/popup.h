@@ -3,6 +3,7 @@
 #include "app/speech.h"
 #include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
+#include "dictionary/richtext.h"
 #include "storage/learning.h"
 #include <windows.h>
 #include <functional>
@@ -12,8 +13,8 @@
 
 namespace reader::app {
 // Floating answer window: non-activating near the selected text, custom drawn with GDI.
-// Result screen rows, top to bottom: title (selection + IPA + speaker + context tag + close),
-// mode row (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
+// Result screen rows, top to bottom: title (selection + IPA + speaker + close), mode row
+// (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
 // (timing / cache hint on the right) and a fixed single-row footer: pin + "…" on the left,
 // copy + the only primary button on the right. Every row has a constant height so the footer
 // never moves or wraps, whatever the mode, phase or label length; only the body viewport
@@ -22,7 +23,9 @@ namespace reader::app {
 // cursor leaves it, unless 固定 (pin) is on, which keeps it on screen.
 // The body viewport carries the AI answer first and, below it, the 词典 area: the 词源 book
 // (优词英语词源词典) and the comprehensive one (英汉大词典（第2版）) read out of the offline
-// Eudic index. No index file, no dictionary area: nothing else in the window changes.
+// Eudic index. The books are drawn as the books themselves structure them (词头 / 词性 / 编号
+// 义项 / 例句 / 词根词缀 blocks, see dictionary/richtext.h), not as plain text. No index file,
+// no dictionary area: nothing else in the window changes.
 // The speaker button next to the title reads the word with the Windows local voice; 一查词就
 // 朗读 additionally starts it on every new word / phrase answer.
 // Also hosts the manual query form (two EDIT children) and one-line toasts.
@@ -96,10 +99,15 @@ public:
         int style{}; std::wstring label, text;
         int top{}, bottom{}, labelRight{}, textLeft{};
     };
-    // One line of the 词典 area: kind 0 = book name / matched headword, 1 = its plain text.
+    // One drawn line of the 词典 area. kind 0 = the book name above an entry, 1 = one display
+    // line of the entry's rich text; lineKind is its block kind (dictionary::RichKind), level
+    // its indent level and left the x offset inside the content column (device px). bold and
+    // tone are the style of the line's first run (tone 0 ink, 1 gray, 2 part of speech).
     struct ProbeDict {
         int kind{}; std::wstring text;
         int top{}, bottom{};
+        int lineKind{}, level{}, left{};
+        int bold{}, tone{};
     };
     struct ProbeLayout {
         int width{}, height{};                 // device px of the probed window
@@ -146,7 +154,7 @@ private:
     // A block of text inside the body viewport, positioned in content coordinates.
     enum BlockKind {
         BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4,
-        BlockDictTitle = 5, BlockDictBody = 6, BlockDictRule = 7
+        BlockDictTitle = 5, BlockDictLine = 6, BlockDictRule = 7
     };
     struct Block {
         RECT r{}; int kind{};
@@ -155,13 +163,28 @@ private:
         std::wstring text;       // the value column (or the whole paragraph when plain)
         std::wstring label;      // "本句义：" and friends, empty when there is none
         RECT textR{}, labelR{};  // the two columns of the row
+        int index{-1};           // BlockDictLine: which display line of the 词典 area
+    };
+    // One display line of the 词典 area: the runs of a wrapped rich text block, already
+    // measured, so painting only has to place them (no measuring per frame).
+    struct DictLine {
+        std::vector<dictionary::RichRun> runs;
+        std::vector<int> dx;             // left offset of each run, from the content column
+        int x{};                         // indent of the line inside the content column
+        int numberX{};                   // where a sense number is drawn (numbered senses only)
+        int textX{};                     // where the text starts (after the number column)
+        int gapBefore{};                 // blank space above the line
+        int height{};                    // line height in device px
+        int kind{};                      // dictionary::RichKind of the block it came from
+        int level{};                     // indent level of that block
+        std::wstring number;             // "1" of a numbered sense, empty otherwise
     };
     // Answer rows of the formatted (word / sentence) layout, one per line of body_.
     enum RowStyle { RowPlain = 0, RowMuted = 1, RowFocus = 2 };
     struct Row { int style{RowPlain}; std::wstring label, text; };
     struct Layout {
         int width{}, height{};
-        RECT titleRow{}, title{}, tag{}, close{};
+        RECT titleRow{}, title{}, close{};
         RECT ipa{}, speak{};            // IPA text and speaker button in the title row
         RECT chips[5]{};
         RECT chipRow{}, divider{};
@@ -184,6 +207,7 @@ private:
         COLORREF subtle{};      // weakest gray: timing and cache hint
         COLORREF accentFill{}, accentHover{}, accentPressed{}, onAccent{};  // primary button
         COLORREF menuBg{};      // "…" menu panel
+        COLORREF dictPos{};     // 词典 area: part of speech (n. / v. / adj.) and sense numbers
     };
 
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -193,16 +217,22 @@ private:
     // geometry / metrics
     int sc(int v) const;               // scale logical px by current DPI
     int dpi() const;
-    HFONT makeFont(int px, int weight) const;
+    HFONT makeFont(int px, int weight, bool italic = false) const;
     void createFonts();
     void destroyFonts();
     int textHeight(HDC dc, HFONT font, const std::wstring& text, int width, bool wrap) const;
     int textWidth(HDC dc, HFONT font, const std::wstring& text) const;
     int lineHeight(HDC dc, HFONT font) const;
     Layout computeLayout(HDC dc);
-    // 词典 area of the result screen: rule + book name + plain text, appended to *L->blocks
-    // below the answer rows. `*y` is the running content offset of the body viewport.
-    void appendDictBlocks(HDC dc, int content, int* y, Layout* L) const;
+    // 词典 area of the result screen: rule + book name + the book's own blocks, appended to
+    // *L->blocks below the answer rows. `*y` is the running content offset of the body
+    // viewport. The wrapped lines are cached per (entry, content width), so a repaint never
+    // re-wraps a whole entry.
+    void appendDictBlocks(HDC dc, int content, int* y, Layout* L);
+    void layoutDictEntry(HDC dc, int source, int content);
+    HFONT dictFont(const dictionary::RichRun& run) const;
+    COLORREF dictColor(const dictionary::RichRun& run) const;
+    int dictGapBefore(dictionary::RichKind kind, bool first, dictionary::RichKind previous) const;
     void refresh();                    // recompute size, reposition if needed, repaint
     void resizeTo(int width, int height, bool placeBesideAnchor);
     void placeBeside(const RECT& anchor, int width, int height);
@@ -245,7 +275,6 @@ private:
     // Splits body_ into the fixed "标签：内容" rows of the word / sentence templates; any
     // answer without a recognised label stays one verbatim paragraph.
     void parseRows();
-    std::wstring levelText() const;
     std::wstring metaText() const;
     std::vector<Slot> footerSlots() const;
 
@@ -277,6 +306,18 @@ private:
     std::function<void()> dataChanged_;
     dictionary::Lookup lookup_{};
     dictionary::EudicLookup eudicLookup_{};
+    // Parsed rich text of the two books for the current word (dictionary/richtext.h). Parsed
+    // once per lookup, never per frame.
+    std::vector<dictionary::RichBlock> dictBlocks_[dictionary::kEudicSourceCount];
+    // Wrapped lines per book, cached for the width they were wrapped at.
+    struct DictCache {
+        int width{-1};
+        unsigned stamp{};
+        std::vector<DictLine> lines;
+    };
+    DictCache dictCache_[dictionary::kEudicSourceCount];
+    unsigned dictStamp_{1};                        // bumped on every new lookup
+    std::vector<DictLine> dictLines_;              // the display lines of this layout
     std::wstring dictLine_{};
     std::wstring ipaText_{};                       // IPA shown in the title row
     ReadAloud readAloud_{ReadAloud::Click};
@@ -285,6 +326,8 @@ private:
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
     HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{}, fontDict_{};
+    // 词典 area fonts: the body size carries the book's own bold / italic runs.
+    HFONT fontDictBold_{}, fontDictItalic_{}, fontDictBoldItalic_{};
     HBRUSH fieldBrush_{};              // WM_CTLCOLOREDIT background of the manual fields
     COLORREF fieldBrushColor_{};
     UINT dpi_{96};

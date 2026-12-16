@@ -5,6 +5,7 @@ no real dictionary text is ever needed, read or committed.
 """
 
 import os
+import re
 import sqlite3
 import struct
 import sys
@@ -121,6 +122,142 @@ class HtmlToTextTest(unittest.TestCase):
         self.assertEqual(imp.html_to_text("   \n  "), "")
 
 
+class RichTextTest(unittest.TestCase):
+    """Schema 2: an entry keeps the layout the book itself carries (see "Rich text" in the tool).
+
+    The samples below mirror the two books' real markup (span.hg / span.pr / div.se2 /
+    span.df / div.eg / span.ex, 优词's span.number + span.shorthead + span.explanation).
+    """
+
+    def test_comprehensive_entry_keeps_every_block(self):
+        html = (
+            '<link rel="stylesheet" type="text/css" href="ecd.css" />'
+            '<body style="height:2000px;"><div id="topAnchor"></div>'
+            '<a href="#topAnchor">回到顶部</a></body><a href="#n.">n.|</a>'
+            '<div class="e" type="standard"><div class="hg">'
+            '<span class="hw" syllabified="con·tri·bu·tion">contribution'
+            '<span class="syllabified">con·tri·bu·tion</span></span>'
+            '<span class="pr">ˌkɒntrɪˈbjuːʃ<span class="i">ə</span>n</span></div>'
+            '<div class="sg"><div class="se1"><div class="posg">'
+            '<span class="pos" value="n." id="n."> n. </span></div>'
+            '<div class="se2"><span class="df">捐款；贡献</span>'
+            '<div class="eg"><span class="ex">a contribution of money</span>对…的捐款</div>'
+            '<div class="eg"><span class="ex">make a <span class="i">notable</span> one</span>作出显著贡献</div>'
+            '</div><div class="se2"><span class="sj">律</span><span class="df">分担额</span></div>'
+            '</div></div>'
+            '<div class="subentryblock"><div class="phrase">'
+            '<span class="l">lay under contribution</span>'
+            '<div class="se2"><span class="df">强行征收特别税</span></div></div></div>'
+            '<div class="subentryblock"><div class="derivative"><span class="lemmag1">'
+            '<span class="l" syllabified="con·tri·bu·tion·al">contributional'
+            '<span class="syllabified">con·tri·bu·tion·al</span></span></span>'
+            '<div class="posg"><span class="pos" value="a." id="a."> a. </span></div></div></div>'
+            '<div class="etym">[&lt; L <span class="i">contribuere</span>]</div></div>')
+        lines = imp.book_body(html, "contribution", 4000).split("\n")
+        self.assertIn('<div class="head"><b>contribution</b> '
+                      '<span class="ipa">/ˌkɒntrɪˈbjuːʃən/</span></div>', lines)
+        self.assertIn('<div class="pos"><span class="pos">n.</span></div>', lines)
+        self.assertIn('<div class="sense">捐款；贡献</div>', lines)
+        self.assertIn('<div class="eg" lv="1"><i><span class="dim">a contribution of money</span></i>'
+                      '对…的捐款</div>', lines)
+        self.assertIn('<div class="eg" lv="1"><i><span class="dim">make a notable one</span></i>'
+                      '作出显著贡献</div>', lines)
+        self.assertIn('<div class="sense"><span class="lab">律</span>分担额</div>', lines)
+        self.assertIn('<div class="phrase"><b>lay under contribution</b></div>', lines)
+        self.assertIn('<div class="sense" lv="1">强行征收特别税</div>', lines)
+        self.assertIn('<div class="deriv"><b>contributional</b> <span class="pos">a.</span></div>',
+                      lines)
+        self.assertIn('<div class="etym">[&lt; L <i>contribuere</i>]</div>', lines)
+        body = "\n".join(lines)
+        # Reading order: the headword, then n., then the senses, the phrase, the derivative.
+        self.assertLess(body.index("class=\"head\""), body.index("class=\"pos\""))
+        self.assertLess(body.index("class=\"pos\""), body.index("class=\"sense\""))
+        self.assertLess(body.index("class=\"phrase\""), body.index("class=\"deriv\""))
+        # No css, no reading-aid links, no syllable duplicate, no raw tag left over.
+        for noise in ["ecd.css", "回到顶部", "n.|", "con·tri·bu·tion", "<span class=\"hw\""]:
+            self.assertNotIn(noise, body)
+
+    def test_etymology_book_numbered_senses_and_roots(self):
+        html = (
+            '<link rel="stylesheet" href="ciyuan.css">\n\n<a name="_tope"> <a>\n\n'
+            '<font size=+1 color=#008CF2 style="font-weight: 700;">posthumous</font>\n\n'
+            '<hr style="height:0px;border-top:1px solid #008CF2;">\n\n'
+            '<a name="_hke1"> </a><a style="text-decoration:none" href="entry://#_tope">\n\n'
+            '<br><span class="number">&nbsp;1&nbsp;</span></a>'
+            '<span class="shorthead"><a href="/ciyuan/s/posthumous">posthumous</a>：死后</span>\n\n'
+            '<br><span class="explanation">来自拉丁语postumus，最后生的。</span><br>\n\n'
+            '<a name="_hke2"> </a><a style="text-decoration:none" href="entry://#_tope">\n\n'
+            '<br><span class="number">&nbsp;2&nbsp;</span></a>'
+            '<span class="shorthead"><a href="/ciyuan/s/posthumous">posthumous</a>：遗腹的</span>\n\n'
+            '<br><span class="explanation">词根词缀： post-后 + -hum-地下 + -ous形容词词尾</span><br>\n\n'
+            '<br><span class="explanation">词义受 humus 影响，'
+            '<span class="Yinbiao">[\'pɔstjuməs]</span> n.遗腹子</span><br>\n\n')
+        lines = imp.book_body(html, "posthumous", 4000).split("\n")
+        self.assertEqual(lines[0], '<div class="head"><b>posthumous</b></div>')
+        self.assertIn('<div class="sense"><span class="num">1</span>死后</div>', lines)
+        self.assertIn('<div class="etym">来自拉丁语postumus，最后生的。</div>', lines)
+        self.assertIn('<div class="sense"><span class="num">2</span>遗腹的</div>', lines)
+        # The repeated headword is dropped, the root label is set in bold, the rest stays.
+        self.assertIn('<div class="etym"><b>词根词缀：</b> post-后 + -hum-地下 + -ous形容词词尾</div>',
+                      lines)
+        self.assertIn('<div class="etym">词义受 humus 影响，'
+                      '<span class="ipa">[\'pɔstjuməs]</span> n.遗腹子</div>', lines)
+        # Every <br> separated paragraph is its own block: no two explanations run together.
+        self.assertEqual(len([line for line in lines if line.startswith('<div class="etym"')]), 3)
+
+    def test_truncation_lands_on_a_block_boundary_and_says_so(self):
+        html = "".join(
+            f'<div class="se2"><span class="df">第{n}条释义，一条占七个字。</span></div>'
+            for n in range(1, 40))
+        body = imp.book_body(html, "test", 80)
+        lines = body.split("\n")
+        self.assertTrue(lines[-1].startswith('<div class="note">'))
+        self.assertIn("已截断", lines[-1])
+        visible = sum(len(imp.html_to_text(line)) for line in lines[:-1])
+        self.assertLessEqual(visible, 80)
+        # No half-written tag survives: every line is a complete block.
+        for line in lines:
+            self.assertTrue(line.startswith('<div class="') and line.endswith("</div>"), line)
+
+    def test_unknown_and_broken_markup_keeps_the_text(self):
+        html = ('<span class="hw">AB</span hw>abbr.<span class="table">'
+                '<span class="num">1.</span num>一条释义</span table>'
+                '<span class="table"><span class="num">2.</span num>另一条</span table>'
+                '<foo>未知标签</foo><p>段落 &amp; 实体 &lt;x&gt; &#65;</p>出自<圣经>的说法')
+        body = imp.book_body(html, "AB", 4000)
+        text = imp.html_to_text(body)
+        for needle in ["AB", "abbr.", "一条释义", "另一条", "未知标签", "段落 & 实体 <x> A", "出自<圣经>的说法"]:
+            self.assertIn(needle, text)
+        lines = body.split("\n")
+        # The number sits inside the block in this older markup: it still numbers it.
+        self.assertIn('<div class="sense"><span class="num">1</span>一条释义</div>', lines)
+        self.assertEqual(len([line for line in lines if '<span class="num">2</span>' in line]), 1)
+        self.assertNotIn("<foo>", body)
+        self.assertNotIn("<span class=\"hw\">", body)
+        # Only the canonical markup survives: no tag the reader does not know.
+        residual = re.sub(r"</?(?:b|i|div)[^>]*>|<span class=\"(?:num|ipa|pos|lab|dim)\">|</span>",
+                          "", body).replace("&lt;", "")
+        self.assertNotIn("<", residual)
+
+    def test_plain_text_without_markup_still_reads(self):
+        body = imp.book_body("一行纯文本\n第二行", "plain", 4000)
+        self.assertEqual(body.split("\n"),
+                         ['<div class="text">一行纯文本</div>', '<div class="text">第二行</div>'])
+        self.assertEqual(imp.book_body("", "empty", 4000), "")
+
+    def test_nested_structure_survives_the_parse(self):
+        # A definition that carries an example which is closed before its translation
+        # (英汉大词典 does this in a few dozen entries) keeps the two together.
+        html = ('<div class="e"><div class="sg"><div class="se1"><div class="posg">'
+                '<span class="pos" value="vt."> vt. </span></div>'
+                '<div class="se2"><span class="df">延期讨论</span>'
+                '<div class="eg"><span class="ex">The case was adjourned.</span></div>该案延期审理。'
+                '</div></div></div></div>')
+        lines = imp.book_body(html, "adjourn", 4000).split("\n")
+        self.assertIn('<div class="eg" lv="1"><i><span class="dim">The case was adjourned.</span>'
+                      '</i>该案延期审理。</div>', lines)
+
+
 class ExtractIpaTest(unittest.TestCase):
     def test_nested_span_keeps_the_whole_transcription(self):
         html = ('<span class="pr">ˌkɒntrɪˈbjuːʃ<span class="i">ə</span>n</span>')
@@ -215,13 +352,19 @@ class BuildIndexTest(unittest.TestCase):
         etym = os.path.join(tmp, "优词英语词源词典.mdx")
         comp = os.path.join(tmp, "英汉大词典（第2版）.mdx")
         build_mdx(etym, [
-            ("trying", '<div class="hg">trying</div><div class="se">trying：测试词源（自造）</div>'),
+            ("trying", '<font size=+1>trying</font>'
+                       '<br><span class="number">&nbsp;1&nbsp;</span>'
+                       '<span class="shorthead"><a href="/s/trying">trying</a>：测试词源（自造）</span>'
+                       '<br><span class="explanation">词根词缀： tri-（自造）</span>'),
         ])
         build_mdx(comp, [
-            ("trying", '<div class="hg">trying</div><span class="pr">ˈtraɪɪŋ</span>'
-                       '<div class="se">a.</div><div class="se">测试释义（自造）</div>'),
-            ("duck", '<div class="hg">duck</div><span class="pr">dʌk</span>'
-                     '<div class="se">测试释义二（自造）</div>'),
+            ("trying", '<div class="hg"><span class="hw">trying</span>'
+                       '<span class="pr">ˈtraɪɪŋ</span></div>'
+                       '<div class="posg"><span class="pos">a.</span></div>'
+                       '<div class="se2"><span class="df">测试释义（自造）</span>'
+                       '<div class="eg"><span class="ex">a trying day</span>难捱的一天（自造）</div></div>'),
+            ("duck", '<div class="hg"><span class="hw">duck</span><span class="pr">dʌk</span></div>'
+                     '<div class="se2"><span class="df">测试释义二（自造）</span></div>'),
         ])
         return imp.build_index(out, {imp.ETYMOLOGY: etym, imp.COMPREHENSIVE: comp}, quiet=True)
 
@@ -231,27 +374,39 @@ class BuildIndexTest(unittest.TestCase):
             counts = self._build(tmp, out)
             self.assertEqual(counts, {imp.ETYMOLOGY: 1, imp.COMPREHENSIVE: 2})
             con = sqlite3.connect(out)
-            schema = con.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
-            self.assertEqual(schema[0], "1")
-            rows = list(con.execute(
-                "SELECT source, title, headword, norm, ipa, body FROM entries "
-                "WHERE norm = 'trying' ORDER BY source"))
-            self.assertEqual([row[0] for row in rows], [imp.COMPREHENSIVE, imp.ETYMOLOGY])
-            for source, title, headword, norm, ipa, body in rows:
-                self.assertEqual(headword, "trying")
-                self.assertEqual(norm, "trying")
-                self.assertTrue(title)
-                self.assertTrue(body)
-            comprehensive = rows[0]
-            self.assertEqual(comprehensive[1], "英汉大词典（第2版）")
-            self.assertEqual(comprehensive[4], "/ˈtraɪɪŋ/")
-            self.assertIn("测试释义", comprehensive[5])
-            # 词源 repeats the headword on its own line: that line is dropped, the rest stays.
-            etymology = rows[1]
-            self.assertEqual(etymology[1], "优词英语词源词典")
-            self.assertEqual(etymology[4], "")
-            self.assertTrue(etymology[5].startswith("trying：测试词源"))
-            con.close()
+            try:
+                schema = con.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
+                self.assertEqual(schema[0], "2")           # rich text schema
+                rows = list(con.execute(
+                    "SELECT source, title, headword, norm, ipa, body FROM entries "
+                    "WHERE norm = 'trying' ORDER BY source"))
+                self.assertEqual([row[0] for row in rows], [imp.COMPREHENSIVE, imp.ETYMOLOGY])
+                for source, title, headword, norm, ipa, body in rows:
+                    self.assertEqual(headword, "trying")
+                    self.assertEqual(norm, "trying")
+                    self.assertTrue(title)
+                    self.assertTrue(body)
+                comprehensive = rows[0]
+                self.assertEqual(comprehensive[1], "英汉大词典（第2版）")
+                self.assertEqual(comprehensive[4], "/ˈtraɪɪŋ/")
+                # The body carries the book's own blocks, not flattened text.
+                self.assertEqual(comprehensive[5].split("\n"), [
+                    '<div class="head"><b>trying</b> <span class="ipa">/ˈtraɪɪŋ/</span></div>',
+                    '<div class="pos"><span class="pos">a.</span></div>',
+                    '<div class="sense">测试释义（自造）</div>',
+                    '<div class="eg" lv="1"><i><span class="dim">a trying day</span></i>'
+                    '难捱的一天（自造）</div>',
+                ])
+                etymology = rows[1]
+                self.assertEqual(etymology[1], "优词英语词源词典")
+                self.assertEqual(etymology[4], "")
+                self.assertEqual(etymology[5].split("\n"), [
+                    '<div class="head"><b>trying</b></div>',
+                    '<div class="sense"><span class="num">1</span>测试词源（自造）</div>',
+                    '<div class="etym"><b>词根词缀：</b> tri-（自造）</div>',
+                ])
+            finally:
+                con.close()
 
     def test_rebuild_is_repeatable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -261,8 +416,10 @@ class BuildIndexTest(unittest.TestCase):
             self._build(tmp, out)                      # rewrites the same index
             self.assertEqual(os.path.getsize(out), size)
             con = sqlite3.connect(out)
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 3)
-            con.close()
+            try:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 3)
+            finally:
+                con.close()
 
 
 if __name__ == "__main__":

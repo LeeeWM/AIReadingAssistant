@@ -61,6 +61,9 @@ constexpr int kOk = 0;
 constexpr int kRow = 100;
 constexpr int kBusy = 5;
 constexpr int kLocked = 6;
+// The only index schema this reader understands: rich text bodies written by
+// tools/import_eudic_dicts.py (see "Rich text" there, and dictionary/richtext.h here).
+constexpr const char* kEudicSchemaVersion = "2";
 
 void (*transientDestructor())(void*) {
     return reinterpret_cast<void (__cdecl *)(void*)>(static_cast<intptr_t>(-1));
@@ -228,21 +231,29 @@ bool EudicIndex::open(const Text& path, std::string* error) {
         return false;
     }
     impl_->db = db;
-    // The index may be half written or from another schema: check before trusting it.
+    // The index may be half written or from another schema: check before trusting it. Schema
+    // 2 stores the entry's rich text (词头 / 词性 / 义项 / 例句 / 词根词缀); an index written by
+    // an older tool holds plain text only, which would lose the layout the popup now draws, so
+    // it is refused and the 词典 area simply stays away until the index is rebuilt.
     sqlite3_stmt* stmt = nullptr;
     bool ok = false;
+    std::string found;
     if (sqlite().prepare(db, "SELECT value FROM meta WHERE key = 'schema'", -1, &stmt, nullptr) == kOk) {
         int rc = sqlite().step(stmt);
         while (rc == kBusy || rc == kLocked) rc = sqlite().step(stmt);
         if (rc == kRow) {
             const unsigned char* text = sqlite().columnText(stmt, 0);
-            ok = text && std::strcmp(reinterpret_cast<const char*>(text), "1") == 0;
+            if (text) found = reinterpret_cast<const char*>(text);
+            ok = found == kEudicSchemaVersion;
         }
         sqlite().finalize(stmt);
     }
     if (!ok) {
         close();
-        if (error) *error = "index schema is not supported (rebuild it with tools/import_eudic_dicts.py)";
+        if (error)
+            *error = "index schema " + (found.empty() ? std::string("?") : found) +
+                     " is not supported, need " + kEudicSchemaVersion +
+                     " (rebuild it with tools/import_eudic_dicts.py)";
         return false;
     }
     return true;

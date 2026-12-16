@@ -1,5 +1,6 @@
 #include "check.h"
 #include "dictionary/eudic.h"
+#include "dictionary/richtext.h"
 #include <string>
 #include <vector>
 
@@ -14,6 +15,26 @@ bool holds(const std::vector<std::string>& items, const char* value) {
 }
 bool contains(const std::string& text, const char* needle) {
     return text.find(needle) != std::string::npos;
+}
+std::string joined(const std::vector<RichBlock>& blocks) {
+    std::string out;
+    for (const auto& block : blocks) {
+        for (const auto& run : block.runs) out += utf8(run.text);
+        out += "\n";
+    }
+    return out;
+}
+// A measuring function that needs no device context: one unit per character.
+RichMeasure perChar(int unit) {
+    return [unit](const RichRun&, std::wstring_view text) { return int(text.size()) * unit; };
+}
+std::wstring lineText(const RichLine& line) {
+    std::wstring out;
+    for (const auto& run : line.runs) out += run.text;
+    return out;
+}
+const RichRun* firstRun(const RichBlock& block) {
+    return block.runs.empty() ? nullptr : &block.runs.front();
 }
 } // namespace
 
@@ -63,6 +84,23 @@ int main() {
         CHECK(!index.loaded());
         CHECK(!index.lookup(L"trying").found());
     }
+    // ---- an index written by an older importer (schema 1, plain text bodies) is refused:
+    //      the popup then shows no 词典 area and the log names the rebuild ----
+    {
+        EudicIndex legacy;
+        std::string error;
+        CHECK(!legacy.open(L"tests/fixtures/eudic-legacy-schema.db", &error));
+        CHECK(!legacy.loaded());
+        CHECK(contains(error, "schema"));
+        CHECK(contains(error, "1"));
+        CHECK(contains(error, "import_eudic_dicts.py"));
+        CHECK(!legacy.lookup(L"trying").found());
+        CHECK(legacy.entryCount(EudicSource::Comprehensive) == 0);
+        // The same entries with schema 2 open: only the schema version decides.
+        CHECK(legacy.open(L"tests/fixtures/eudic-sample.db", &error));
+        CHECK(legacy.loaded());
+        legacy.close();
+    }
 
     // ---- the fixture index ----
     EudicIndex index;
@@ -79,7 +117,7 @@ int main() {
         CHECK(hit[EudicSource::Etymology].found);
         CHECK(hit[EudicSource::Etymology].title == "优词英语词源词典");
         CHECK(contains(hit[EudicSource::Etymology].body, "词根词缀"));
-        CHECK(contains(hit[EudicSource::Etymology].body, "测试用"));
+        CHECK(contains(hit[EudicSource::Etymology].body, "测试释义一"));
         CHECK(hit[EudicSource::Comprehensive].found);
         CHECK(hit[EudicSource::Comprehensive].title == "英汉大词典（第2版）");
         CHECK(hit[EudicSource::Comprehensive].headword == "trying");
@@ -129,6 +167,150 @@ int main() {
         // The same question twice comes from the cache and still answers the same.
         CHECK(index.lookup(L"trying")[EudicSource::Comprehensive].ipa == "/ˈtraɪɪŋ/");
     }
+    // ---- rich text: the book's own blocks become the popup's drawing model ----
+    {
+        const EudicLookup hit = index.lookup(L"trying");
+        // 英汉大词典: headword + IPA, part of speech, sense, example, derivative.
+        const auto blocks = parseRichBody(hit[EudicSource::Comprehensive].body);
+        CHECK(blocks.size() == 5);
+        CHECK(blocks[0].kind == RichKind::Head);
+        CHECK(blocks[0].runs.size() == 3);                          // word, gap, IPA
+        CHECK(blocks[0].runs[0].text == L"trying" && blocks[0].runs[0].bold);
+        CHECK(blocks[0].runs[1].text == L" " && !blocks[0].runs[1].bold);
+        CHECK(blocks[0].runs[2].text == L"/ˈtraɪɪŋ/" &&
+              blocks[0].runs[2].tone == RichTone::Muted);
+        CHECK(blocks[1].kind == RichKind::Pos);
+        CHECK(blocks[1].runs.size() == 1 && blocks[1].runs[0].text == L"a.");
+        CHECK(blocks[1].runs[0].tone == RichTone::Pos);
+        CHECK(blocks[2].kind == RichKind::Sense && blocks[2].level == 0);
+        CHECK(blocks[2].number.empty());
+        CHECK(blocks[3].kind == RichKind::Example && blocks[3].level == 1);
+        CHECK(blocks[3].runs.size() == 2);
+        CHECK(blocks[3].runs[0].bold == false && blocks[3].runs[0].italic);
+        CHECK(blocks[3].runs[0].tone == RichTone::Muted);          // the English example
+        CHECK(blocks[3].runs[1].tone == RichTone::Ink);            // its translation
+        CHECK(blocks[3].runs[1].italic == false);
+        CHECK(blocks[4].kind == RichKind::Deriv);
+        CHECK(blocks[4].runs.size() == 3);                         // lemma, gap, a.
+        CHECK(blocks[4].runs[0].bold && blocks[4].runs[0].text == L"tryingness");
+        CHECK(blocks[4].runs[2].tone == RichTone::Pos);
+
+        // 优词: numbered senses and a bold root label, kept apart as blocks.
+        const auto etymology = parseRichBody(hit[EudicSource::Etymology].body);
+        CHECK(etymology.size() == 3);
+        CHECK(etymology[0].kind == RichKind::Head);
+        CHECK(etymology[1].kind == RichKind::Sense);
+        CHECK(etymology[1].number == L"1");
+        CHECK(richBlockText(etymology[1]) == L"1 测试释义一（自造）");
+        CHECK(etymology[2].kind == RichKind::Etym);
+        CHECK(etymology[2].runs[0].bold);
+        CHECK(etymology[2].runs[0].text == L"词根词缀：");
+        CHECK(etymology[2].runs[1].text.find(L"tri-") == 0);
+
+        // duck: two parts of speech and a phrase whose definition is indented below it.
+        const auto duck = parseRichBody(index.lookup(L"duck")[EudicSource::Comprehensive].body);
+        int pos = 0, phrase = 0, nested = 0;
+        RichKind previous = RichKind::Plain;
+        for (const auto& block : duck) {
+            if (block.kind == RichKind::Pos) ++pos;
+            if (block.kind == RichKind::Phrase) { ++phrase; previous = block.kind; continue; }
+            if (previous == RichKind::Phrase && block.level == 1) ++nested;
+            previous = block.kind;
+        }
+        CHECK(pos == 2);          // n. and vi.
+        CHECK(phrase == 1);       // duck out
+        CHECK(nested == 1);       // its definition sits one level in
+    }
+
+    // ---- parsing never loses text: unknown tags, entities, plain text, stray markup ----
+    {
+        // Entities and an unknown element: the tag goes, the text stays.
+        const auto blocks =
+            parseRichBody("<div class=\"sense\">a &amp; b &lt;c&gt; <foo>d</foo> &nbsp;e</div>");
+        CHECK(blocks.size() == 1 && blocks[0].kind == RichKind::Sense);
+        CHECK(richBlockText(blocks[0]) == L"a & b <c> d e");
+
+        // A body with no markup at all: one plain block per line, nothing dropped.
+        const auto plain = parseRichBody("first line\nsecond line\n\nthird line");
+        CHECK(plain.size() == 3);
+        CHECK(plain[0].kind == RichKind::Plain);
+        CHECK(plain[0].runs.size() == 1 && plain[0].runs[0].text == L"first line");
+        CHECK(plain[1].runs[0].text == L"second line");
+        CHECK(plain[2].runs[0].text == L"third line");
+
+        // <br> ends a line, the block it is in continues, and a < in running text
+        // ("出自<圣经>") is text, not a tag.
+        const auto broken = parseRichBody("<div class=\"sense\">one<br>two</div>出自<圣经>的说法");
+        CHECK(broken.size() == 3);
+        CHECK(richBlockText(broken[0]) == L"one");
+        CHECK(broken[1].kind == RichKind::Sense);          // the block goes on after the <br>
+        CHECK(richBlockText(broken[1]) == L"two");
+        CHECK(broken[2].kind == RichKind::Plain);
+        CHECK(richBlockText(broken[2]) == L"出自<圣经>的说法");
+        CHECK(parseRichBody("").empty());
+        // Nesting and an unknown class degrade to the block's default style.
+        const auto odd = parseRichBody("<div class=\"weird\"><b>bold <i>both</i></b></div>");
+        CHECK(odd.size() == 1 && odd[0].kind == RichKind::Plain);
+        CHECK(odd[0].runs.size() == 2);
+        CHECK(firstRun(odd[0]) != nullptr && firstRun(odd[0])->bold);
+        CHECK(odd[0].runs[1].bold && odd[0].runs[1].italic && odd[0].runs[1].text == L"both");
+    }
+
+    // ---- wrapping: indentation comes from the popup, the line breaks come from here ----
+    {
+        RichBlock block;
+        block.kind = RichKind::Sense;
+        block.runs.push_back({L"hello world foo", false, false, RichTone::Ink});
+        // 10 px per character: 150 px fits exactly "hello world foo" (15 chars).
+        auto lines = wrapRich(block, 150, perChar(10));
+        CHECK(lines.size() == 1);
+        CHECK(lineText(lines[0]) == L"hello world foo");
+        // 100 px: "hello" + " world" = 11 chars (110) does not fit, so "hello" alone.
+        lines = wrapRich(block, 100, perChar(10));
+        CHECK(lines.size() >= 2);
+        CHECK(lineText(lines[0]) == L"hello");
+        CHECK(lineText(lines[1]) == L"world foo");
+        for (const auto& line : lines) {
+            CHECK(!line.runs.empty());
+            CHECK(line.runs.front().text.front() != L' ');       // never starts with a blank
+            CHECK(line.runs.back().text.back() != L' ');         // never ends with one
+        }
+        // Runs keep their own style on one line and across a line break.
+        RichBlock styled;
+        styled.kind = RichKind::Example;
+        styled.runs.push_back({L"English example ", false, true, RichTone::Muted});
+        styled.runs.push_back({L"中文译文", false, false, RichTone::Ink});
+        const auto wide = wrapRich(styled, 200, perChar(10));
+        CHECK(wide.size() == 1);
+        CHECK(wide[0].runs.size() == 2);
+        CHECK(wide[0].runs[0].tone == RichTone::Muted && wide[0].runs[0].italic);
+        CHECK(wide[0].runs[1].tone == RichTone::Ink && !wide[0].runs[1].italic);
+        CHECK(lineText(wide[0]) == L"English example 中文译文");
+        const auto mixed = wrapRich(styled, 85, perChar(10));
+        CHECK(mixed.size() == 3);
+        CHECK(lineText(mixed[0]) == L"English");
+        CHECK(lineText(mixed[1]) == L"example");
+        CHECK(lineText(mixed[2]) == L"中文译文");
+        CHECK(mixed[2].runs[0].tone == RichTone::Ink && !mixed[2].runs[0].italic);
+        // CJK breaks between characters, and never in front of closing punctuation.
+        RichBlock cjk;
+        cjk.kind = RichKind::Sense;
+        cjk.runs.push_back({L"第一项，第二项。", false, false, RichTone::Ink});
+        const auto cjkLines = wrapRich(cjk, 30, perChar(10));
+        CHECK(cjkLines.size() == 3);
+        std::wstring reflowed;
+        for (const auto& line : cjkLines) {
+            reflowed += lineText(line);
+            const std::wstring text = lineText(line);
+            CHECK(text.front() != L'，' && text.front() != L'。');   // no orphan punctuation
+            CHECK(text.size() <= 3);                                // 30 px / 10 px per character
+        }
+        CHECK(reflowed == L"第一项，第二项。");                    // nothing lost, nothing added
+        CHECK(wrapRich(cjk, 0, perChar(10)).size() > 1);         // a degenerate width never loops
+        RichBlock empty;
+        CHECK(wrapRich(empty, 100, perChar(10)).empty());
+    }
+
     index.close();
     CHECK(!index.loaded());
     CHECK(!index.lookup(L"trying").found());

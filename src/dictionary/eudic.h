@@ -21,7 +21,7 @@ struct EudicEntry {
     std::string title;      // book name, e.g. 英汉大词典（第2版）
     std::string headword;   // as printed in the book (differs from the query for an inflection)
     std::string ipa;        // "/ˌkɒntrɪˈbjuːʃən/" or empty
-    std::string body;       // plain text, cleaned by the import tool
+    std::string body;       // rich text markup, cleaned by the import tool (see richtext.h)
 };
 
 struct EudicLookup {
@@ -45,8 +45,9 @@ std::string normalizeKey(View word);
 std::vector<std::string> lookupCandidates(View word);
 
 // Read-only reader over `%APPDATA%\ReadingAssistant\eudic-dicts.db` (or the file named by
-// READING_ASSISTANT_EUDIC_DB). A missing file, an unreadable file or a query on a closed
-// index degrades to "not found": the popup simply shows no dictionary area.
+// READING_ASSISTANT_EUDIC_DB). A missing file, an unreadable file, an index written by an
+// older schema (bodies without the book's layout) or a query on a closed index degrades to
+// "not found": the popup simply shows no dictionary area.
 class EudicIndex {
 public:
     EudicIndex();

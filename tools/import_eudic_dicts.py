@@ -7,9 +7,15 @@ Reads
 and writes a small SQLite index to
     %APPDATA%\\ReadingAssistant\\eudic-dicts.db
 
-The MDX files stay where the user installed them; only plain-text bodies, the IPA of the
-headword and the book name are copied into the index, so the index can be deleted and
-rebuilt at any time. Nothing from the books is ever written into this repository.
+The MDX files stay where the user installed them; only the cleaned rich text body of an
+entry, the IPA of the headword and the book name are copied into the index, so the index can
+be deleted and rebuilt at any time. Nothing from the books is ever written into this
+repository.
+
+Index schema 2 stores the book's own layout (see "Rich text" below) instead of plain text:
+the popup draws the blocks the books already distinguish (词头 / 词性 / 义项 / 例句 / 词根词缀)
+with GDI. An index written by an older version is refused by the reader, which asks for a
+rebuild.
 
 Usage
     python tools/import_eudic_dicts.py               # import both books (default paths)
@@ -31,6 +37,7 @@ import sys
 import time
 import zlib
 from html import unescape
+from html.parser import HTMLParser
 from typing import Iterable, Iterator, NamedTuple
 
 # --------------------------------------------------------------------------------------
@@ -221,6 +228,549 @@ def limit_text(text: str, max_chars: int) -> str:
     if nl > max_chars // 2:
         cut = cut[:nl]
     return cut.rstrip() + "\n…"
+
+
+# --------------------------------------------------------------------------------------
+# Rich text (index schema 2): keep the layout the book already carries
+#
+# The popup draws the 词典 area itself (no HTML view), so a body is a flat list of **block
+# lines** in a small canonical markup that src/dictionary/richtext.cpp parses:
+#
+#     <div class="KIND" lv="N"><span class="num">1</span>text <b>bold</b> <i>italic</i></div>
+#
+#   KIND  head    word + transcription of a homograph
+#         pos     part of speech (n. / v. / adj.)
+#         sense   one definition; `<span class="num">` carries the book's own numbering
+#         eg      example: `<span class="ex">` English (italic, gray) + its translation
+#         etym    etymology / 词根词缀 explanation
+#         note    supplementary note (用法, 频率, 亦读作…)
+#         phrase  phrase / subentry headword, its definitions follow indented
+#         deriv   derivative word (+ its part of speech)
+#         text    anything that did not match a block (never dropped)
+#   lv    indent level of a nested definition (phrase / derivative content)
+#   inline: <b>, <i>, <span class="ipa|pos|lab|dim">
+#
+# Every character of the record's text ends up in some block: unknown tags are dropped but
+# their text is kept, and a record whose structure is not recognised falls back to the plain
+# text html_to_text() produces. That is also what keeps the C++ side safe - it renders plain
+# text and stale markup with the same code path.
+# --------------------------------------------------------------------------------------
+SCHEMA_VERSION = "2"
+
+_VOID_TAGS = frozenset({"br", "img", "hr", "link", "meta", "input", "source", "wbr", "area",
+                        "base", "col", "param", "track"})
+_DROP_TAGS = frozenset({"script", "style", "head", "noscript", "link", "img", "hr", "meta",
+                        "title", "option"})
+# Blocks the C++ side knows, in the order a reader expects them.
+RICH_KINDS = ("head", "pos", "sense", "eg", "etym", "note", "phrase", "deriv", "text")
+# Leading labels of an explanation that are set in bold ("词根词缀： con- + -tribut- + -ion").
+_LABEL_HEAD = re.compile(
+    r"^\s*(词根词缀|词源|词义|说明|出处|来源|用法|记忆|辨析|短语|例句|同义|反义|补充|注意)\s*[：:]")
+_SPACES = re.compile(r"[ \t\r\n\u00a0\u3000]+")
+
+
+def _norm_space(text: str) -> str:
+    """Collapse every run of blanks (including &nbsp; and the full-width space) into one."""
+    return _SPACES.sub(" ", text)
+
+
+class _Node:
+    __slots__ = ("tag", "attrs", "children")
+
+    def __init__(self, tag: str, attrs: dict | None = None):
+        self.tag = tag
+        self.attrs = attrs or {}
+        self.children: list = []
+
+
+class _TreeBuilder(HTMLParser):
+    """HTML → a forgiving tree. Unknown end tags and unclosed tags never abort the parse."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = _Node("#root")
+        self._stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        node = _Node(tag, {name: (value or "") for name, value in attrs})
+        self._stack[-1].children.append(node)
+        if tag not in _VOID_TAGS:
+            self._stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self._stack[-1].children.append(_Node(tag, {n: (v or "") for n, v in attrs}))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self._stack) - 1, 0, -1):
+            if self._stack[i].tag == tag:
+                del self._stack[i:]
+                return
+        # a stray end tag (the books have a few) is simply ignored
+
+    def handle_data(self, data):
+        if data:
+            self._stack[-1].children.append(data)
+
+
+def _classes(node: _Node) -> set:
+    return set((node.attrs.get("class") or "").split())
+
+
+def _text_of(node, skip: tuple = ("syllabified",)) -> str:
+    """Visible text of a subtree: drop noise tags and the duplicated syllable spelling."""
+    skip_set = set(skip)
+    parts: list[str] = []
+
+    def rec(current):
+        for child in current.children:
+            if isinstance(child, str):
+                parts.append(child)
+            elif child.tag in _DROP_TAGS:
+                continue
+            elif _classes(child) & skip_set:
+                continue
+            else:
+                rec(child)
+
+    rec(node)
+    return _norm_space("".join(parts)).strip()
+
+
+def _texts_of(node, cls: str) -> list[str]:
+    """Every descendant with the given class (document order), skipping nested duplicates."""
+    out: list[str] = []
+
+    def rec(current):
+        for child in current.children:
+            if isinstance(child, str):
+                continue
+            if cls in _classes(child):
+                out.append(_text_of(child))
+            else:
+                rec(child)
+
+    rec(node)
+    return out
+
+
+def _with_slashes(ipa: str) -> str:
+    ipa = ipa.strip()
+    if not ipa or ipa.startswith("/") or ipa.startswith("["):
+        return ipa
+    return f"/{ipa}/"
+
+
+class _Block:
+    """One logical paragraph of a dictionary entry: kind + indent level + styled runs."""
+    __slots__ = ("kind", "level", "number", "runs")
+
+    def __init__(self, kind: str, level: int = 0, number: str = ""):
+        self.kind = kind
+        self.level = level
+        self.number = number
+        self.runs: list[tuple[str, frozenset]] = []
+
+    def add(self, text: str, styles: frozenset = frozenset()):
+        if not text:
+            return
+        # Usage labels (口 / 俚 / 英 / 美 / 律) sit back to back in the books
+        # ("<span class=gg>ducks</span><span class=ge>英</span>"): keep them apart.
+        if self.runs and "lab" in styles and "lab" in self.runs[-1][1]:
+            text = " " + text.lstrip()
+        if self.runs and self.runs[-1][1] == styles:
+            self.runs[-1] = (self.runs[-1][0] + text, styles)
+        else:
+            self.runs.append((text, styles))
+
+    def text(self) -> str:
+        return "".join(text for text, _ in self.runs)
+
+
+class _Emitter:
+    """Collects blocks; text outside any block becomes a plain ``text`` block."""
+
+    def __init__(self):
+        self.blocks: list[_Block] = []
+        self.cur: _Block | None = None
+
+    def start(self, kind: str, level: int = 0, number: str = "") -> _Block:
+        self.cur = _Block(kind, level, number)
+        self.blocks.append(self.cur)
+        return self.cur
+
+    def break_block(self):
+        self.cur = None
+
+    def add(self, text: str, styles: frozenset = frozenset()):
+        text = _norm_space(text)
+        if not text:
+            return
+        if not text.strip():
+            if self.cur is not None and self.cur.runs:
+                self.cur.add(text, styles)
+            return
+        if self.cur is None:
+            self.start("text")
+        self.cur.add(text, styles)
+
+
+class _State:
+    def __init__(self, headword: str):
+        self.headword = headword or ""
+        self.number = ""
+        self.hw_seen = False
+
+    def pop_number(self) -> str:
+        number, self.number = self.number.strip(" ."), ""
+        return number
+
+
+# Classes of the two books that carry meaning in the popup's rendering.
+_INLINE_BOLD = {"l", "hw"}
+_INLINE_ITALIC = {"i", "collo"}
+_INLINE_IPA = {"pr", "Yinbiao"}
+_INLINE_LABEL = {"sj", "reg", "ge"}
+# Grammar notes ("不定冠词", "用作单") read as gray asides, not as usage labels.
+_INLINE_DIM = {"gg"}
+# Children of a definition that stand on their own block instead of running inline.
+_NESTED_BLOCKS = {"eg", "se2", "se1", "phrase", "derivative", "subentryblock"}
+
+
+def _inline_styles(tag: str, cls: set, styles: frozenset) -> frozenset:
+    out = set(styles)
+    if tag in {"b", "strong"} or cls & _INLINE_BOLD:
+        out.add("b")
+    if tag in {"i", "em"} or cls & _INLINE_ITALIC:
+        out.add("i")
+    if cls & _INLINE_IPA:
+        out.add("ipa")
+    if "pos" in cls:
+        out.add("pos")
+    if cls & _INLINE_LABEL:
+        out.add("lab")
+    if cls & _INLINE_DIM:
+        out.add("dim")
+    if "ex" in cls:                       # English example: italic and gray
+        out |= {"i", "dim"}
+    return frozenset(out)
+
+
+def _walk_children(node, em: _Emitter, level: int, styles: frozenset, state: _State):
+    for child in node.children:
+        if isinstance(child, str):
+            em.add(child, styles)
+        else:
+            _element(child, em, level, styles, state)
+
+
+def _head_parts(node) -> list[tuple[str, str]]:
+    """(hw | pr | name | text, value) of a ``div.hg`` headword block, in book order."""
+    parts: list[tuple[str, str]] = []
+
+    def rec(current):
+        for child in current.children:
+            if isinstance(child, str):
+                value = _norm_space(child).strip()
+                if value:
+                    parts.append(("text", value))
+                continue
+            if child.tag in _DROP_TAGS:
+                continue
+            cls = _classes(child)
+            if "syllabified" in cls:
+                continue
+            if "hw" in cls:
+                parts.append(("hw", _text_of(child)))
+            elif "pr" in cls:
+                parts.append(("pr", _text_of(child)))
+            elif "name" in cls:
+                value = _text_of(child, skip=("syllabified", "pr"))
+                if value:
+                    parts.append(("name", value))
+                for ipa in _texts_of(child, "pr"):
+                    parts.append(("pr", ipa))
+            else:
+                rec(child)
+
+    rec(node)
+    return [(kind, value) for kind, value in parts if value]
+
+
+def _emit_head(node, em: _Emitter, level: int, styles: frozenset):
+    parts = _head_parts(node)
+    if not parts:
+        text = _text_of(node)
+        if not text:
+            return
+        em.start("head", level)
+        em.add(text, styles | {"b"})
+        return
+    em.start("head", level)
+    for index, (kind, value) in enumerate(parts):
+        if index:
+            em.add(" ")            # the gap between the parts carries no style
+        if kind == "hw":
+            em.add(value, styles | {"b"})
+        elif kind == "pr":
+            em.add(_with_slashes(value), styles | {"ipa"})
+        else:
+            em.add(value, styles)
+
+
+def _emit_pos(node, em: _Emitter, level: int, styles: frozenset):
+    text = _text_of(node)
+    if not text:
+        return
+    em.start("pos", level)
+    em.add(text, styles | {"pos"})
+
+
+def _emit_inline_block(node, em: _Emitter, level: int, styles: frozenset, state: _State,
+                       kind: str, number: str = "", nested_level: int | None = None,
+                       label: bool = False):
+    """A block whose own text is inline, with nested blocks (examples, sub-senses) inside it.
+
+    Text that follows a nested block stays in that block: 英汉大词典 closes the ``div.eg``
+    before the translation of a few dozen entries (``…</span></div>该案延至4月14日审理。``),
+    so the trailing text is the translation of the example it follows.
+    """
+    parent = em.start(kind, level, number)
+    child_level = level + 1 if nested_level is None else nested_level
+    for child in node.children:
+        if isinstance(child, str):
+            em.add(child, styles)
+            continue
+        nested = bool(_classes(child) & _NESTED_BLOCKS)
+        if not nested and em.cur is not parent:
+            em.cur = parent                # an inline element resumes the parent's text
+        _element(child, em, child_level if nested else level, styles, state)
+    if label:
+        _bold_leading_label(parent)
+    return parent
+
+
+def _emit_derivative(node, em: _Emitter, level: int, styles: frozenset, state: _State):
+    em.start("deriv", level)
+    for child in node.children:
+        if isinstance(child, str):
+            em.add(child, styles)
+        elif _classes(child) & {"posg"}:
+            text = _text_of(child)
+            if text:
+                em.add(" ")
+                em.add(text, styles | {"pos"})
+        else:
+            _element(child, em, level, styles, state)
+
+
+def _bold_leading_label(block: _Block | None):
+    """``词根词缀： con- + -tribut- + -ion`` → the label is set in bold, the rest stays."""
+    if block is None or not block.runs:
+        return
+    text, styles = block.runs[0]
+    match = _LABEL_HEAD.match(text)
+    if not match:
+        return
+    rest = text[match.end():]
+    runs = [(text[:match.end()].lstrip(), styles | {"b"})]
+    if rest:
+        runs.append((rest, styles))
+    block.runs = runs + list(block.runs[1:])
+
+
+def _strip_headword(text: str, headword: str) -> str:
+    """优词 opens every sense with ``posthumous：死后``; the word is already on screen.
+
+    A parenthetical gloss the book puts between the word and the colon is kept
+    (``abacus（算盘）：用于算数的沙板`` → ``（算盘）用于算数的沙板``).
+    """
+    if not headword:
+        return text
+    pattern = re.compile(
+        rf"^\s*{re.escape(headword)}\s*(?P<note>[（(][^）)]*[）)])?\s*[：:]?\s*", re.IGNORECASE)
+    match = pattern.match(text)
+    if not match or not text[match.end():].strip():
+        return text
+    return (match.group("note") or "") + text[match.end():]
+
+
+def _element(node: _Node, em: _Emitter, level: int, styles: frozenset, state: _State):
+    tag, cls = node.tag, _classes(node)
+    if tag in _DROP_TAGS or node.attrs.get("id") == "topAnchor":
+        return
+    if "syllabified" in cls:
+        return                          # the same headword again, with syllable dots
+    if tag == "br":
+        em.break_block()
+        return
+    if tag == "a":
+        href = (node.attrs.get("href") or "").strip()
+        if href.startswith("#") or _NAV_NOISE.fullmatch(_text_of(node)):
+            return                      # in-page jump link (n.| a.| 回到顶部)
+        _walk_children(node, em, level, styles, state)
+        return
+    if tag == "font":
+        # 优词 opens every record with the headword in a big <font>.
+        text = _text_of(node)
+        if text and not state.hw_seen:
+            state.hw_seen = True
+            em.start("head", level)
+            em.add(text, styles | {"b"})
+        elif text:
+            em.add(text, styles)
+        return
+    if "hg" in cls:
+        state.hw_seen = True
+        _emit_head(node, em, level, styles)
+        return
+    if "posg" in cls:
+        _emit_pos(node, em, level, styles)
+        return
+    if "shorthead" in cls:              # 优词: "<span class=number>1</span>…：释义"
+        em.start("sense", level, state.pop_number())
+        em.add(_strip_headword(_text_of(node), state.headword), styles)
+        return
+    if "explanation" in cls:            # 优词: the etymology paragraph
+        _emit_inline_block(node, em, level, styles, state, "etym", label=True, nested_level=level)
+        return
+    if cls & {"number", "num"}:
+        text = _text_of(node)
+        # The books put the number inside the block half of the time
+        # (<span class="table"><span class="num">1.</span>…</span>): it still belongs to the
+        # block that has just been opened, not to the next one.
+        if em.cur is not None and not em.cur.runs and not em.cur.number and \
+                em.cur.kind in {"sense", "text"}:
+            em.cur.number = text.strip(" .")
+        else:
+            state.number = text
+        return
+    if "derivative" in cls:
+        _emit_derivative(node, em, level, styles, state)
+        return
+    if "phrase" in cls:
+        _emit_inline_block(node, em, level, styles, state, "phrase")
+        return
+    if "se2" in cls:
+        _emit_inline_block(node, em, level, styles, state, "sense", state.pop_number())
+        return
+    if "eg" in cls:
+        em.start("eg", level)
+        _walk_children(node, em, level, styles, state)
+        return
+    if "etym" in cls:
+        _emit_inline_block(node, em, level, styles, state, "etym", label=True, nested_level=level)
+        return
+    if "note" in cls:
+        _emit_inline_block(node, em, level, styles, state, "note", label=True, nested_level=level)
+        return
+    if "table" in cls:                  # span.table: a numbered line of a few odd records
+        _emit_inline_block(node, em, level, styles, state, "sense", state.pop_number(),
+                           nested_level=level)
+        return
+    if tag in {"tr", "table", "tbody", "thead", "ul", "ol", "dl", "p", "blockquote"}:
+        em.break_block()                # tables and lists degrade to plain lines
+    _walk_children(node, em, level, _inline_styles(tag, cls, styles), state)
+
+
+def _trim_runs(runs: list[tuple[str, frozenset]]) -> list[tuple[str, frozenset]]:
+    out = [[text, styles] for text, styles in runs if text]
+    while out and not out[0][0].strip():
+        out.pop(0)
+    while out and not out[-1][0].strip():
+        out.pop()
+    if not out:
+        return []
+    out[0][0] = out[0][0].lstrip()
+    out[-1][0] = out[-1][0].rstrip()
+    return [(text, styles) for text, styles in out if text]
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _run_markup(text: str, styles: frozenset) -> str:
+    opener, closer = "", ""
+    if "b" in styles:
+        opener += "<b>"
+        closer = "</b>" + closer
+    if "i" in styles:
+        opener += "<i>"
+        closer = "</i>" + closer
+    for cls in ("pos", "ipa", "lab", "dim"):
+        if cls in styles:
+            opener += f'<span class="{cls}">'
+            closer = "</span>" + closer
+    return f"{opener}{_escape(text)}{closer}"
+
+
+def blocks_to_markup(blocks: Iterable[_Block]) -> str:
+    """Serialise blocks into the canonical markup the C++ reader parses."""
+    lines = []
+    for block in blocks:
+        runs = _trim_runs(block.runs)
+        if not runs:
+            continue
+        attrs = f' class="{block.kind}"'
+        if block.level:
+            attrs += f' lv="{min(block.level, 3)}"'
+        number = f'<span class="num">{_escape(block.number)}</span>' if block.number else ""
+        body = "".join(_run_markup(text, styles) for text, styles in runs)
+        lines.append(f"<div{attrs}>{number}{body}</div>")
+    return "\n".join(lines)
+
+
+def parse_blocks(html: str, headword: str = "") -> list[_Block]:
+    """Split one MDX record into the blocks the popup draws. Never raises, never drops text."""
+    if not html:
+        return []
+    builder = _TreeBuilder()
+    try:
+        builder.feed(html.replace("\r\n", "\n").replace("\r", "\n"))
+        builder.close()
+    except Exception:
+        return []
+    em = _Emitter()
+    _walk_children(builder.root, em, 0, frozenset(), _State(headword))
+    return [block for block in em.blocks if block.text().strip()]
+
+
+def _truncate_block(block: _Block, room: int):
+    kept: list[tuple[str, frozenset]] = []
+    for text, styles in block.runs:
+        if room <= 0:
+            break
+        kept.append((text[:room], styles))
+        room -= len(text)
+    block.runs = _trim_runs(kept)
+
+
+def limit_blocks(blocks: list[_Block], max_chars: int) -> list[_Block]:
+    """Hard cap on the visible characters of one entry (a few 英汉大词典 entries run past 20k).
+
+    The cut lands on a block boundary so no markup is left open, and the reader is told that
+    the entry continues.
+    """
+    if max_chars <= 0:
+        return blocks
+    out: list[_Block] = []
+    used = 0
+    for block in blocks:
+        size = len(block.text().strip())
+        if used + size <= max_chars:
+            out.append(block)
+            used += size
+            continue
+        room = max_chars - used
+        if room > 0:
+            _truncate_block(block, room)
+            if block.text().strip():
+                out.append(block)
+        note = _Block("note")
+        note.add("…（本词条过长，已截断）")
+        out.append(note)
+        return out
+    return out
 
 
 # --------------------------------------------------------------------------------------
@@ -475,15 +1025,20 @@ def find_books(dict_dir: str | None = None) -> dict[str, str]:
 
 
 def book_body(html: str, headword: str, max_chars: int) -> str:
-    """Plain text of one record.
+    """The rich text body of one record (schema 2), capped at ``max_chars`` visible chars.
 
-    优词 repeats the headword on its own <font> line at the top of every record; the popup
-    already prints the word in its title row, so that one line goes.
+    A record with no recognisable structure falls back to the plain text html_to_text()
+    produces, one ``text`` block per line: no entry is ever dropped, and a plain body keeps
+    its line breaks.
     """
-    lines = html_to_text(html).split("\n")
-    if lines and lines[0].strip().lower() == headword.strip().lower():
-        lines = lines[1:]
-    return limit_text("\n".join(lines).strip(), max_chars)
+    blocks = parse_blocks(html, headword)
+    if not blocks or all(block.kind == "text" for block in blocks):
+        blocks = []
+        for line in html_to_text(html).split("\n"):
+            block = _Block("text")
+            block.add(line)
+            blocks.append(block)
+    return blocks_to_markup(limit_blocks(blocks, max_chars))
 
 
 SCHEMA = """
@@ -551,7 +1106,7 @@ def build_index(out_path: str, books: dict[str, str], quiet: bool = False) -> di
         if not quiet:
             print(f"  {source}: {len(rows)} entries from {os.path.basename(path)} "
                   f"({os.path.getsize(path) / 1e6:.1f} MB) in {time.time() - started:.1f}s")
-    con.execute("INSERT OR REPLACE INTO meta VALUES ('schema', '1')")
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
     con.execute("INSERT OR REPLACE INTO meta VALUES ('imported', ?)",
                 (time.strftime("%Y-%m-%d %H:%M:%S"),))
     con.commit()
@@ -570,8 +1125,16 @@ SAMPLE_WORDS = ("contribution", "granted", "trying", "duck", "Grundrisse")
 
 
 def verify(out_path: str, words: Iterable[str] = SAMPLE_WORDS) -> int:
+    # A Windows console is not always UTF-8: never crash on a Chinese book title.
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except (ValueError, OSError):
+            pass
     con = sqlite3.connect(out_path)
     print(f"index: {out_path} ({os.path.getsize(out_path) / 1e6:.1f} MB)")
+    schema = con.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
+    print(f"schema: {schema[0] if schema else '?'}")
     for source, title, count in con.execute(
             "SELECT source, title, COUNT(*) FROM entries GROUP BY source, title ORDER BY source"):
         print(f"  {source:14s} {title}  {count} entries")
@@ -589,9 +1152,11 @@ def verify(out_path: str, words: Iterable[str] = SAMPLE_WORDS) -> int:
         print(f"\n=== {word} (keys tried: {', '.join(candidates)}) -> {len(found)} book(s)")
         for source in sorted(found):
             _source, title, headword, ipa, body = found[source]
-            first = body.splitlines()[0] if body else ""
+            lines = body.splitlines()
             print(f"  [{source}] {title} · {headword}  ipa={ipa or '-'}")
-            print(f"    {len(body)} chars | {first[:110]}")
+            print(f"    {len(body)} chars of markup, {len(lines)} block(s)")
+            for line in lines[:8]:
+                print(f"      {line[:150]}")
     con.close()
     return 0
 
