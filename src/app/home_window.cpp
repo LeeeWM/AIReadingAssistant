@@ -26,6 +26,7 @@ constexpr UINT kEditNote = 302;
 constexpr UINT kEditHotkey = 303;
 constexpr UINT kEditTemp = 304;
 constexpr UINT kEditIdle = 305;
+constexpr UINT kEditHover = 306;
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 #endif
@@ -76,7 +77,7 @@ void HomeWindow::createFonts() {
     fontBody_ = makeFont(14, 400);
     fontSmall_ = makeFont(12, 400);
     fontTiny_ = makeFont(11, 400);
-    for (HWND edit : {editSearch_, editNote_, editHotkey_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editHotkey_, editHover_, editTemp_, editIdle_})
         if (edit) SendMessageW(edit, WM_SETFONT, WPARAM(fontBody_), TRUE);
 }
 void HomeWindow::destroyFonts() {
@@ -170,12 +171,13 @@ bool HomeWindow::create() {
     editSearch_ = makeEdit(kEditSearch, ES_LEFT);
     editNote_ = makeEdit(kEditNote, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL);
     editHotkey_ = makeEdit(kEditHotkey, ES_LEFT);
+    editHover_ = makeEdit(kEditHover, ES_LEFT);
     editTemp_ = makeEdit(kEditTemp, ES_LEFT);
     editIdle_ = makeEdit(kEditIdle, ES_LEFT | ES_NUMBER);
     // Own placeholder painting (no comctl32 v6 manifest needed).
-    for (HWND edit : {editSearch_, editNote_, editHotkey_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editHotkey_, editHover_, editTemp_, editIdle_})
         if (edit) SetWindowSubclass(edit, &HomeWindow::editSubclass, 1, DWORD_PTR(this));
-    return editSearch_ && editNote_ && editHotkey_ && editTemp_ && editIdle_;
+    return editSearch_ && editNote_ && editHotkey_ && editHover_ && editTemp_ && editIdle_;
 }
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
@@ -185,8 +187,10 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
         if (self && GetWindowTextLengthW(h) == 0) {
             const bool search = h == self->editSearch_;
             const bool note = h == self->editNote_;
+            const bool hover = h == self->editHover_;
             const wchar_t* hint = search ? L"搜索单词或释义"
                                : note   ? L"写点笔记，例如记忆方法或例句"
+                               : hover  ? L"留空即关闭"
                                         : nullptr;
             if (hint) {
                 if (HDC dc = GetDC(h)) {
@@ -488,9 +492,9 @@ void HomeWindow::paint(HDC target) {
     if (fieldBrush_ && fieldBrushColor_ != theme_.field) { DeleteObject(fieldBrush_); fieldBrush_ = nullptr; }
     if (!fieldBrush_) { fieldBrush_ = CreateSolidBrush(theme_.field); fieldBrushColor_ = theme_.field; }
     hits_.clear();
-    showSearch_ = showNote_ = showHotkey_ = showTemp_ = showIdle_ = false;
+    showSearch_ = showNote_ = showHotkey_ = showHover_ = showTemp_ = showIdle_ = false;
     idleEnabled_ = true;
-    rSearch_ = rNote_ = rHotkey_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
+    rSearch_ = rNote_ = rHotkey_ = rHover_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
     listView_ = detailView_ = RECT{0, 0, 0, 0};
     for (int i = 0; i < ScrollAreaCount; ++i) { thumb_[i] = track_[i] = RECT{0, 0, 0, 0}; }
 
@@ -536,6 +540,7 @@ void HomeWindow::syncEdits() {
     sync(editSearch_, rSearch_, showSearch_, true);
     sync(editNote_, rNote_, showNote_, true);
     sync(editHotkey_, rHotkey_, showHotkey_, true);
+    sync(editHover_, rHover_, showHover_, true);
     sync(editTemp_, rTemp_, showTemp_, true);
     sync(editIdle_, rIdle_, showIdle_, idleEnabled_);
 }
@@ -1055,18 +1060,37 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     IntersectClipRect(dc, area.left, bandTop, area.right, bandBottom);
     int y = bandTop - scroll;
 
-    // card 1: hotkey
-    const RECT c1{x, y, right, y + sc(98)};
+    // card 1: hotkeys — 取词 (main) + 悬停取词 (a word the pointer rests on, confirmed by hand)
+    const RECT c1{x, y, right, y + sc(168)};
     card(dc, c1);
     text(dc, fontCard_, L"全局快捷键", RECT{x + sc(22), c1.top + sc(14), x + sc(300), c1.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
     text(dc, fontSmall_, L"示例：ctrl+alt+q、ctrl+shift+f5、win+space（至少一个修饰键）",
-         RECT{x + sc(22), c1.top + sc(42), right - sc(290), c1.top + sc(88)}, theme_.muted,
+         RECT{x + sc(22), c1.top + sc(40), right - sc(290), c1.top + sc(72)}, theme_.muted,
          DT_LEFT | DT_WORDBREAK);
-    const RECT hkField{right - sc(22) - sc(240), c1.top + sc(32), right - sc(22), c1.top + sc(66)};
+
+    // row 1: 取词快捷键 (unchanged behaviour: selection lookup, default ctrl+alt+q)
+    const int labelW = sc(116);
+    const int row1 = c1.top + sc(78);
+    text(dc, fontBold_, L"取词快捷键", RECT{x + sc(22), row1, x + sc(22) + labelW, row1 + sc(34)},
+         theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const RECT hkField{right - sc(22) - sc(240), row1, right - sc(22), row1 + sc(34)};
     fieldBox(dc, hkField, focusedEdit_ == kEditHotkey);
     rHotkey_ = RECT{hkField.left + sc(10), hkField.top + sc(7), hkField.right - sc(10), hkField.bottom - sc(6)};
     showHotkey_ = true;
+
+    // row 2: 悬停取词快捷键 (blank disables the feature)
+    const int row2 = row1 + sc(42);
+    text(dc, fontBold_, home::hoverHotkeyLabel(), RECT{x + sc(22), row2, x + sc(22) + labelW, row2 + sc(34)},
+         theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const RECT hoverField{right - sc(22) - sc(240), row2, right - sc(22), row2 + sc(34)};
+    fieldBox(dc, hoverField, focusedEdit_ == kEditHover);
+    rHover_ = RECT{hoverField.left + sc(10), hoverField.top + sc(7), hoverField.right - sc(10), hoverField.bottom - sc(6)};
+    showHover_ = true;
+    // The hint follows the text in the field, so the user sees 已关闭 the moment it is cleared.
+    text(dc, fontSmall_, home::hoverHotkeyHint(editText(editHover_)),
+         RECT{x + sc(22) + labelW + sc(12), row2, hoverField.left - sc(10), row2 + sc(34)},
+         theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // card 2: 高级 group — sampling temperature, collapsed by default
     y = c1.bottom + sc(12);
@@ -1279,6 +1303,8 @@ void HomeWindow::loadSettingsFields() {
     pendingLifecycle_ = current.lifecycle;
     pendingReadAloud_ = current.readAloud;
     SetWindowTextW(editHotkey_, current.hotkey.c_str());
+    // 悬停取词: an empty field is the feature switched off, so an empty value round-trips.
+    if (editHover_) SetWindowTextW(editHover_, current.hoverHotkey.c_str());
     wchar_t buf[32];
     std::swprintf(buf, 32, L"%.2g", current.temperature);
     SetWindowTextW(editTemp_, buf);
@@ -1289,13 +1315,13 @@ void HomeWindow::loadSettingsFields() {
 void HomeWindow::saveSettings() {
     SettingsValues values;
     std::wstring error;
-    if (!validateSettings(editText(editHotkey_), editText(editTemp_), editText(editIdle_),
-                          pendingLifecycle_, &values, &error)) {
+    if (!validateSettings(editText(editHotkey_), editText(editHover_), editText(editTemp_),
+                          editText(editIdle_), pendingLifecycle_, &values, &error)) {
         settingsError_ = error;
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
-    // validateSettings only reads the three text fields; the two 朗读 values are picked here
+    // validateSettings only reads the four text fields; the two 朗读 values are picked here
     // rather than typed, so they are copied over from the segmented control.
     values.readAloud = pendingReadAloud_;
     values.voice = settingsCurrent_.voice;
@@ -1409,8 +1435,12 @@ void HomeWindow::onCommand(WPARAM w) {
         applySearchFilter();
         if (vocabSel_ >= 0 && vocabSel_ < int(vocab_.size())) loadNoteFromSelection();
         InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (id == kEditHover && code == EN_CHANGE) {
+        // The hint next to the 悬停取词 field follows what is typed there.
+        InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-        if (id == kEditSearch || id == kEditNote || id == kEditHotkey || id == kEditTemp || id == kEditIdle) {
+        if (id == kEditSearch || id == kEditNote || id == kEditHotkey || id == kEditHover ||
+            id == kEditTemp || id == kEditIdle) {
             focusedEdit_ = code == EN_SETFOCUS ? id : 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }

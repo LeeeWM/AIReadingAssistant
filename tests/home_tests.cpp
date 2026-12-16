@@ -232,6 +232,25 @@ int main() {
         CHECK(parseConfigJson("{broken", defaults).hotkey == L"ctrl+alt+q");
     }
 
+    // --- 悬停取词: the settings row the user can edit, and its default ---
+    {
+        // The main 取词 shortcut keeps its default; 悬停取词 gets one of its own.
+        CHECK(Config{}.hoverHotkey == L"ctrl+alt+h");
+        CHECK(Config{}.hotkey == L"ctrl+alt+q");
+        CHECK(parseConfigJson("{}", Config{}).hoverHotkey == L"ctrl+alt+h");
+        // An empty value is the user switching the feature off.
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"\"}", Config{}).hoverHotkey.empty());
+
+        // The settings page shows a label and a hint that names the current shortcut.
+        CHECK(std::wstring(hoverHotkeyLabel()) == L"悬停取词快捷键");
+        CHECK(hoverHotkeyHint(L"ctrl+alt+h") == L"鼠标停在词上时按 Ctrl + Alt + H 才取词；留空即关闭。");
+        CHECK(hoverHotkeyHint(L"ctrl+shift+f5").find(L"Ctrl + Shift + F5") != std::wstring::npos);
+        // Cleared field: the hint says the feature is off rather than naming a key.
+        CHECK(hoverHotkeyHint(L"").find(L"关闭") != std::wstring::npos);
+        CHECK(hoverHotkeyHint(L"   ").find(L"关闭") != std::wstring::npos);
+        CHECK(hoverHotkeyHint(L"") != hoverHotkeyHint(L"ctrl+alt+h"));
+    }
+
     // --- 朗读 settings: 点击朗读 / 一查词就朗读, and the 欧路词典 index status line ---
     {
         CHECK(readAloudLabel(ReadAloud::Click) == L"点击朗读");

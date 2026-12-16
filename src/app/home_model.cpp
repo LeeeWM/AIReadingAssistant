@@ -192,6 +192,14 @@ std::wstring readAloudHint(ReadAloud mode) {
     return L"只在你点击浮窗标题行的喇叭时朗读。";
 }
 
+const wchar_t* hoverHotkeyLabel() { return L"悬停取词快捷键"; }
+
+std::wstring hoverHotkeyHint(const std::wstring& hoverHotkey) {
+    const std::wstring key = hotkeyDisplay(hoverHotkey);
+    if (key.empty()) return L"留空即关闭：鼠标停在词上也不会弹出查词浮窗。";
+    return L"鼠标停在词上时按 " + key + L" 才取词；留空即关闭。";
+}
+
 std::wstring vocabMeta(const storage::VocabEntry& entry) {
     std::wstring meta = modeLabel(entry.mode);
     const std::wstring when = wide(entry.created);

@@ -51,6 +51,9 @@ public:
     ~Controller();
     void setNotify(HWND hwnd);
     uint64_t beginCapture(HWND source);
+    // Hover lookup: reads the word under `point` with UIA TextPattern.RangeFromPoint only.
+    // It never touches the current selection, so an existing selection cannot leak into the result.
+    uint64_t beginHoverCapture(HWND source, POINT point);
     uint64_t beginSnapshot(const Snapshot& snapshot);
     void warmup();
     void cancel();
@@ -73,9 +76,10 @@ public:
 
 private:
     struct Job {
-        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume } type{};
+        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture } type{};
         uint64_t id{};
         HWND source{};
+        POINT point{}; // HoverCapture: screen coordinates of the pointer under the hotkey.
         Snapshot snapshot{};
         bool hasSnapshot{};
     };

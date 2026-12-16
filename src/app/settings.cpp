@@ -29,26 +29,48 @@ double parseNumber(const std::wstring& text, bool* ok) {
     *ok = end && *end == L'\0';
     return value;
 }
+
+std::wstring withoutSpaces(const std::wstring& text) {
+    std::wstring out;
+    for (wchar_t c : text) {
+        if (!std::iswspace(c)) out += c;
+    }
+    return out;
+}
 } // namespace
 
-bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temperatureText,
-                      SettingsValues* out, std::wstring* error) {
+bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverHotkeyText,
+                      const std::wstring& temperatureText, SettingsValues* out, std::wstring* error) {
     const LifecycleMode lifecycle = out ? out->lifecycle : LifecycleMode::Resident;
     const int idle = out ? out->idleUnloadMinutes : 10;
-    return validateSettings(hotkeyText, temperatureText, std::to_wstring(idle), lifecycle, out, error);
+    return validateSettings(hotkeyText, hoverHotkeyText, temperatureText, std::to_wstring(idle), lifecycle,
+                            out, error);
 }
 
-bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temperatureText,
-                      const std::wstring& idleText, LifecycleMode lifecycle,
-                      SettingsValues* out, std::wstring* error) {
-    std::wstring hotkey;
-    for (wchar_t c : hotkeyText) {
-        if (!std::iswspace(c)) hotkey += c;
-    }
+bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverHotkeyText,
+                      const std::wstring& temperatureText, const std::wstring& idleText,
+                      LifecycleMode lifecycle, SettingsValues* out, std::wstring* error) {
+    const std::wstring hotkey = withoutSpaces(hotkeyText);
     UINT mods = 0, vk = 0;
     if (!parseHotkey(hotkey, &mods, &vk)) {
         if (error) *error = L"快捷键格式无效：请使用至少一个修饰键加一个按键，例如 ctrl+alt+q。";
         return false;
+    }
+    // 悬停取词: blank turns the feature off; anything else has to be a shortcut of its own,
+    // so the two global hotkeys can never fight over the same combination.
+    std::wstring hoverHotkey;
+    const std::wstring hoverText = withoutSpaces(hoverHotkeyText);
+    if (!hoverText.empty()) {
+        UINT hoverMods = 0, hoverVk = 0;
+        if (!parseHotkey(hoverText, &hoverMods, &hoverVk)) {
+            if (error) *error = L"悬停取词快捷键格式无效：留空可关闭，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h。";
+            return false;
+        }
+        hoverHotkey = formatHotkey(hoverMods, hoverVk);
+        if (hoverHotkey == formatHotkey(mods, vk)) {
+            if (error) *error = L"悬停取词快捷键不能与取词快捷键相同，请换一个组合，或留空关闭。";
+            return false;
+        }
     }
     bool ok = false;
     const double temp = parseNumber(temperatureText, &ok);
@@ -64,6 +86,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temper
     }
     if (out) {
         out->hotkey = formatHotkey(mods, vk);
+        out->hoverHotkey = hoverHotkey;
         out->temperature = temp;
         out->lifecycle = lifecycle;
         out->idleUnloadMinutes = idleMinutes;

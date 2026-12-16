@@ -41,6 +41,10 @@ std::wstring vocabMeta(const storage::VocabEntry& entry);
 std::wstring eudicStatus(int etymologyEntries, int comprehensiveEntries);
 // One-line explanation under the 朗读 segmented control.
 std::wstring readAloudHint(ReadAloud mode);
+// 悬停取词 row of the settings page: its label and the line under its field. Blank (or a
+// value that could never be registered) reads as 已关闭.
+const wchar_t* hoverHotkeyLabel();
+std::wstring hoverHotkeyHint(const std::wstring& hoverHotkey);
 
 // ---- overview page ----
 // The three stat tiles share one width and sit exactly `gap` apart. Any leftover

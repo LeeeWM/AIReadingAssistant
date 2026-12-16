@@ -35,6 +35,11 @@ bool parseReadAloud(const std::wstring& text, ReadAloud* out);
 
 struct Config {
     std::wstring hotkey{L"ctrl+alt+q"};
+    // 悬停取词: a second global shortcut that confirms the word the pointer is resting on.
+    // Only a parseHotkey-valid string is ever adopted; an empty value is the user turning the
+    // feature off and is kept as such. A config.json written by an older build has no such key
+    // and gets the default below.
+    std::wstring hoverHotkey{L"ctrl+alt+h"};
     double temperature{0.2};
     rt::RuntimeConfig runtime;
     std::wstring promptsDir; // empty = auto-detect

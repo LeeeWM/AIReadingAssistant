@@ -112,6 +112,22 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
     if (!parsed || !parsed->isObject()) return config;
     if (const auto* v = parsed->find("hotkey"); v && v->isString() && !v->string.empty())
         config.hotkey = wideFromUtf8(v->string);
+    // 悬停取词快捷键. A valid shortcut is adopted, an empty string is the user turning the
+    // hover lookup off (kept as such); a missing key, a wrong type or a value parseHotkey
+    // rejects all keep the default ctrl+alt+h.
+    if (const auto* v = parsed->find("hoverHotkey"); v && v->isString()) {
+        std::wstring hoverText;
+        for (wchar_t c : wideFromUtf8(v->string)) {
+            if (!std::iswspace(c)) hoverText += c;
+        }
+        if (hoverText.empty()) {
+            config.hoverHotkey.clear();
+        } else {
+            UINT hoverMods = 0, hoverVk = 0;
+            if (parseHotkey(hoverText, &hoverMods, &hoverVk))
+                config.hoverHotkey = formatHotkey(hoverMods, hoverVk);
+        }
+    }
     if (const auto* v = parsed->find("temperature");
         v && v->isNumber() && v->number >= 0.0 && v->number <= 2.0)
         config.temperature = v->number;
@@ -151,6 +167,7 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
 std::string serializeConfig(const Config& config) {
     return "{\n"
            "  \"hotkey\": " + json::quote(toUtf8(config.hotkey)) + ",\n"
+           "  \"hoverHotkey\": " + json::quote(toUtf8(config.hoverHotkey)) + ",\n"
            "  \"temperature\": " + numberText(config.temperature) + ",\n" +
            "  \"engine\": " + json::quote(toUtf8(config.runtime.engine)) + ",\n"
            "  \"vendor\": " + json::quote(toUtf8(config.runtime.vendor)) + ",\n"

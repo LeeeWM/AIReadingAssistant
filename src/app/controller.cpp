@@ -1,6 +1,7 @@
 #include "app/controller.h"
 #include "app/log.h"
 #include "capture/automation.h"
+#include "capture/hover.h"
 #include "inference/chat.h"
 #include "query/request.h"
 #include <objbase.h>
@@ -119,6 +120,24 @@ uint64_t Controller::beginCapture(HWND source) {
         job.type = Job::Type::Capture;
         job.id = id;
         job.source = source;
+        pending_ = job;
+    }
+    cv_.notify_one();
+    return id;
+}
+
+uint64_t Controller::beginHoverCapture(HWND source, POINT point) {
+    const uint64_t id = generation_.fetch_add(1) + 1;
+    abort_.store(true);
+    loadAbort_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::HoverCapture;
+        job.id = id;
+        job.source = source;
+        job.point = point;
         pending_ = job;
     }
     cv_.notify_one();
@@ -544,6 +563,34 @@ void Controller::worker() {
             if (job.id != generation_.load()) continue;
             logEvent(L"capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
             if (!capture_result.selection) {
+                Update u;
+                u.kind = UpdateKind::Capture;
+                u.id = job.id;
+                u.issue = capture_result.selection.issue;
+                u.snapshot = capture_result.selection.snapshot;
+                post(new Update(u));
+                continue;
+            }
+            {
+                Update u;
+                u.kind = UpdateKind::Begin;
+                u.id = job.id;
+                u.snapshot = capture_result.selection.snapshot;
+                u.hasAnchor = capture_result.hasRect();
+                u.anchor = capture_result.rect;
+                post(new Update(u));
+            }
+            runQuery(job.id, capture_result.selection.snapshot);
+        } else if (job.type == Job::Type::HoverCapture) {
+            // Hover hotkey: RangeFromPoint only. No selection path and no selection fallback,
+            // so a highlighted passage on the page never contaminates the word lookup.
+            const auto start = Clock::now();
+            CaptureInfo info;
+            Capture capture_result = captureHoverAt(job.source, job.point, &info);
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+            if (job.id != generation_.load()) continue;
+            logEvent(L"hover capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
+            if (capture_result.selection.issue != Issue::Ok) {
                 Update u;
                 u.kind = UpdateKind::Capture;
                 u.id = job.id;

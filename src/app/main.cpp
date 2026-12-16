@@ -16,6 +16,8 @@ using namespace reader::app;
 
 namespace {
 constexpr UINT kHotkeyId = 1;
+// 悬停取词: a second global hotkey that confirms the word the pointer rests on.
+constexpr UINT kHoverHotkeyId = 2;
 constexpr UINT kTrayMessage = WM_APP + 7;
 constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004, kMenuSettings = 1005;
 constexpr UINT kMenuLoad = 1006, kMenuHome = 1007, kMenuModeResident = 1010, kMenuModeEco = 1011, kMenuModeManual = 1012;
@@ -33,6 +35,8 @@ struct App {
     NOTIFYICONDATAW nid{};
     bool hotkeyActive{};
     bool hotkeyPaused{};
+    // 悬停取词 hotkey: registered on its own, so a failure never affects the main one.
+    bool hoverHotkeyActive{};
     bool hasResumeTick{};
     ULONGLONG lastResumeTick{};
     UINT hotkeyMods{}, hotkeyVk{};
@@ -73,6 +77,16 @@ void triggerCapture(App& app) {
     if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return; }
     app.controller->beginCapture(foreground);
 }
+// 悬停取词: the pointer already rests on the word, so the word under it is read with UIA
+// TextPattern.RangeFromPoint. No focus change, no clipboard write, no selection touched.
+void triggerHoverCapture(App& app) {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground) return;
+    logEvent(L"hover hotkey fired");
+    app.controller->beginHoverCapture(foreground, pt);
+}
 void CALLBACK foregroundProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject == OBJID_WINDOW && g_app && g_app->popup) g_app->popup->onForegroundChanged(hwnd);
 }
@@ -100,6 +114,39 @@ void unregisterHotkey(App& app) {
     app.hotkeyActive = false;
 }
 
+// 悬停取词 hotkey. An empty config value (the user turned the feature off) or one parseHotkey
+// rejects simply means "no hover hotkey"; a registration failure is never fatal either.
+bool registerHoverHotkey(App& app) {
+    if (app.hoverHotkeyActive) { UnregisterHotKey(app.host, kHoverHotkeyId); app.hoverHotkeyActive = false; }
+    UINT mods = 0, vk = 0;
+    if (!parseHotkey(app.config.hoverHotkey, &mods, &vk)) return false;
+    if (!RegisterHotKey(app.host, kHoverHotkeyId, mods | MOD_NOREPEAT, vk)) return false;
+    app.hoverHotkeyActive = true;
+    return true;
+}
+
+void unregisterHoverHotkey(App& app) {
+    if (app.hoverHotkeyActive) UnregisterHotKey(app.host, kHoverHotkeyId);
+    app.hoverHotkeyActive = false;
+}
+
+// (Re)registers 悬停取词 and reports the outcome: a shortcut another program already owns is
+// only logged and shown in a tray balloon, it never blocks startup, settings or the main hotkey.
+void restoreHoverHotkey(App& app, const wchar_t* context) {
+    unregisterHoverHotkey(app);
+    if (app.config.hoverHotkey.empty()) {
+        logEvent(std::wstring(context) + L" hover=disabled");
+        return;
+    }
+    if (registerHoverHotkey(app)) {
+        logEvent(std::wstring(context) + L" hover=active " + app.config.hoverHotkey);
+        return;
+    }
+    notify(app, L"悬停快捷键未注册", L"悬停取词快捷键 " + app.config.hoverHotkey +
+                   L" 无法注册（格式无效或已被其他程序占用）。可在「设置…」里更换，或留空关闭；主取词快捷键不受影响。");
+    logEvent(std::wstring(context) + L" hover=inactive");
+}
+
 void refreshAfterResume(App& app) {
     app.popup->hide();
     app.controller->onResume();
@@ -108,7 +155,10 @@ void refreshAfterResume(App& app) {
         return;
     }
     unregisterHotkey(app);
-    if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk) && registerStoredHotkey(app)) {
+    const bool mainRestored =
+        parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk) && registerStoredHotkey(app);
+    restoreHoverHotkey(app, L"resume");
+    if (mainRestored) {
         logEvent(L"resume hotkey=active");
         return;
     }
@@ -124,11 +174,14 @@ void showHome(App& app, HomeSection section = HomeSection::Overview) {
 void toggleHotkey(App& app) {
     if (app.hotkeyActive) {
         unregisterHotkey(app);
+        // 暂停取词 also releases the 悬停取词 hotkey; enabling registers both again.
+        unregisterHoverHotkey(app);
         app.hotkeyPaused = true;
     } else {
         app.hotkeyPaused = false;
         if (!registerStoredHotkey(app))
             MessageBoxW(nullptr, L"快捷键仍被其他程序占用，未能启用。", L"阅读助手", MB_OK | MB_ICONWARNING);
+        else restoreHoverHotkey(app, L"hotkey");
     }
     logEvent(std::wstring(L"hotkey ") + (app.hotkeyActive ? L"enabled" : L"paused"));
 }
@@ -146,6 +199,10 @@ void showTrayMenu(App& app) {
                       ? L"（空闲 " + std::to_wstring(app.config.idleUnloadMinutes) + L" 分钟卸载）"
                       : std::wstring())).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (!app.config.hoverHotkey.empty())
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
+                    (L"悬停取词：" + app.config.hoverHotkey +
+                     (app.hoverHotkeyActive ? L"" : L"（未生效）")).c_str());
     AppendMenuW(menu, MF_STRING, kMenuManual, L"手动查询…");
     AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_STRING, kMenuToggle, app.hotkeyActive ? L"暂停取词" : L"启用取词");
@@ -226,6 +283,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_HOTKEY:
         if (w == kHotkeyId && app.hotkeyActive) { triggerCapture(app); return 0; }
+        if (w == kHoverHotkeyId && app.hoverHotkeyActive && !app.hotkeyPaused) { triggerHoverCapture(app); return 0; }
         return 0;
     case kTrayMessage:
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
@@ -299,6 +357,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     hooks.loadSettings = [&app]() {
         SettingsValues values;
         values.hotkey = app.config.hotkey;
+        values.hoverHotkey = app.config.hoverHotkey;
         values.temperature = app.config.temperature;
         values.lifecycle = app.config.lifecycle;
         values.idleUnloadMinutes = app.config.idleUnloadMinutes;
@@ -332,6 +391,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         Config next = app.config;
         adoptPopupSize(&next);
         next.hotkey = values.hotkey;
+        next.hoverHotkey = values.hoverHotkey;
         next.temperature = values.temperature;
         next.lifecycle = values.lifecycle;
         next.idleUnloadMinutes = values.idleUnloadMinutes;
@@ -346,6 +406,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return false;
         }
         app.config = next;
+        // 悬停取词 is re-registered next to the main shortcut. 暂停取词 keeps both released;
+        // a hover shortcut another program owns is reported but never blocks the save.
+        if (app.hotkeyPaused) logEvent(L"settings hover=paused");
+        else restoreHoverHotkey(app, L"settings");
         app.controller->setTemperature(values.temperature);
         app.controller->setLifecycleMode(values.lifecycle);
         app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
@@ -384,6 +448,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     } else {
         notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。可在托盘菜单「设置…」里修改。");
     }
+    // 悬停取词 is registered on its own: whatever happens here, the main hotkey and the rest of
+    // the app keep working.
+    restoreHoverHotkey(app, L"start");
     logEvent(std::wstring(L"start version=0.1 hotkey=") +
              (app.hotkeyActive ? std::wstring(app.config.hotkey) : std::wstring(L"inactive")) +
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
@@ -404,6 +471,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (fgHook) UnhookWinEvent(fgHook);
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
+    if (app.hoverHotkeyActive) UnregisterHotKey(app.host, kHoverHotkeyId);
     delete app.home;
     app.home = nullptr;
     delete app.popup;

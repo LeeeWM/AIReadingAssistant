@@ -324,3 +324,11 @@
 ## 2026-12-16 晚 · AGENTS.md 增加同步与清理约定
 
 - `AGENTS.md` 新增「同步与清理」两条：文档/配置/可运行产物随时与最新代码同步，过时包、临时产物、冲突旧文档直接清理或更新；本项目以纯 Agent 开发为主、人工只做最终体验审核，Git 可回滚，清理不必保守。
+
+## 2026-12-16 晚 · 悬停取词热键（P1：鼠标停在词上按 hotkey 确认查词）
+
+- **交互决定**：不做停顿自动弹窗；新增独立全局热键 `hoverHotkey`（默认 `ctrl+alt+h`，可改、留空禁用），鼠标停在任意英文文字上按该键才确认取词，避免自动弹窗打扰。
+- **采集与控制器**：`Controller::beginHoverCapture(HWND source, POINT point)`；`Job::Type::HoverCapture` 在 worker 里只走 `captureHoverAt(source, point)`（UIA `RangeFromPoint`，即使页面有选区也不读选区），日志只记 `hover capture issue=<n> ms=<ms>`；失败投递现有 `UpdateKind::Capture` 走提示/手动降级，成功投递 `Begin`（带单词矩形锚点）并 `runQuery`。
+- **配置与界面**：`Config::hoverHotkey`（旧配置缺省回落 `ctrl+alt+h`，空串禁用，非法值回落，解析时规范化）；`SettingsValues::hoverHotkey` + `validateSettings` 校验（留空禁用、非法报错、不能与主快捷键相同）；设置页快捷键卡片新增「悬停取词快捷键」输入行（留空即关闭）；`main.cpp` 注册第二个热键 `kHoverHotkeyId=2`，启动/恢复/暂停/设置保存/退出统一处理，注册失败只写日志与托盘提示，不影响主热键与启动；托盘菜单加提示行。
+- **测试**：`settings_tests` 增补悬停热键校验与配置读写（默认、旧配置回落、空串禁用、非法回落、规范化、与主键冲突拒绝、loadConfig 回写不丢键）；`home_tests` 补文案；`.\scripts\build.ps1` CTest **11/11** 通过，Python 65 条通过。
+- **未验证**：真实实体键盘按 `Ctrl+Alt+H` 与鼠标悬停的端到端（合成键不进前台窗口，需负责人手动按一次或用 WM_HOTKEY 测试待补）；设置页新输入行的像素级布局未实机截图；短语扩展与 OCR 兜底为下一步。

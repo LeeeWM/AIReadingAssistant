@@ -49,33 +49,83 @@ int main() {
     {
         SettingsValues values;
         std::wstring error;
-        CHECK(validateSettings(L" Ctrl + Alt + Q ", L"0.2", &values, &error));
+        CHECK(validateSettings(L" Ctrl + Alt + Q ", L"", L"0.2", &values, &error));
         CHECK(values.hotkey == L"ctrl+alt+q");
+        CHECK(values.hoverHotkey.empty());          // left blank = 悬停取词 off
         CHECK(values.temperature == 0.2);
         CHECK(error.empty());
-        CHECK(validateSettings(L"ctrl+shift+f5", L" 0 ", &values, &error));
+        CHECK(validateSettings(L"ctrl+shift+f5", L"", L" 0 ", &values, &error));
         CHECK(values.hotkey == L"ctrl+shift+f5" && values.temperature == 0.0);
-        CHECK(validateSettings(L"win+space", L"2", &values, &error));
+        CHECK(validateSettings(L"win+space", L"", L"2", &values, &error));
         CHECK(values.temperature == 2.0);
 
-        CHECK(!validateSettings(L"ctrl+alt+q", L"2.01", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"2.01", &values, &error));
         CHECK(!error.empty());
-        CHECK(!validateSettings(L"ctrl+alt+q", L"-0.1", &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"", &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"abc", &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt", L"0.2", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"-0.1", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"abc", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt", L"", L"0.2", &values, &error));
         CHECK(error.find(L"快捷键") != std::wstring::npos);
-        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2x", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"0.2x", &values, &error));
 
         // Lifecycle mode + idle minutes validation.
-        CHECK(validateSettings(L"ctrl+alt+q", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
         CHECK(values.lifecycle == LifecycleMode::Eco && values.idleUnloadMinutes == 10);
-        CHECK(validateSettings(L"ctrl+alt+q", L"0.2", L"1440", LifecycleMode::Manual, &values, &error));
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", L"1440", LifecycleMode::Manual, &values, &error));
         CHECK(values.lifecycle == LifecycleMode::Manual && values.idleUnloadMinutes == 1440);
-        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"0", LifecycleMode::Eco, &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"1441", LifecycleMode::Eco, &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"abc", LifecycleMode::Eco, &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"1.5", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"0.2", L"0", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"0.2", L"1441", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"0.2", L"abc", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"0.2", L"1.5", LifecycleMode::Eco, &values, &error));
+    }
+
+    // --- 悬停取词快捷键: blank disables it, otherwise a shortcut of its own ---
+    {
+        SettingsValues values;
+        std::wstring error;
+        // A valid shortcut is accepted and stored in its normalised lowercase form.
+        CHECK(validateSettings(L"ctrl+alt+q", L" Ctrl + Alt + H ", L"0.2", &values, &error));
+        CHECK(values.hotkey == L"ctrl+alt+q");
+        CHECK(values.hoverHotkey == L"ctrl+alt+h");
+        CHECK(error.empty());
+        CHECK(validateSettings(L"ctrl+alt+q", L"win+shift+f11", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"shift+win+f11");
+        CHECK(validateSettings(L"ctrl+alt+q", L"alt+space", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"alt+space");
+
+        // Blank (or only spaces) keeps the feature off instead of failing.
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey.empty());
+        CHECK(error.empty());
+        CHECK(validateSettings(L"ctrl+alt+q", L"   ", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey.empty());
+        // Also through the lifecycle overload the settings page uses.
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
+        CHECK(values.hoverHotkey.empty() && values.lifecycle == LifecycleMode::Eco);
+        CHECK(validateSettings(L"ctrl+alt+q", L"ctrl+alt+h", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+alt+h");
+
+        // A malformed value is rejected with a message naming the field.
+        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt", L"0.2", &values, &error));
+        CHECK(error.find(L"悬停取词") != std::wstring::npos);
+        CHECK(!validateSettings(L"ctrl+alt+q", L"h", L"0.2", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"meta+h", L"0.2", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt+f13", L"0.2", &values, &error));
+        // The rejection happens before anything is written to *out.
+        values.hoverHotkey = L"untouched";
+        CHECK(!validateSettings(L"ctrl+alt+q", L"?", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"untouched");
+
+        // The two global hotkeys must differ, whatever case / spacing / modifier order is used.
+        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", &values, &error));
+        CHECK(error.find(L"相同") != std::wstring::npos);
+        CHECK(!validateSettings(L"ctrl+alt+q", L" CTRL + ALT + Q ", L"0.2", &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"alt+ctrl+q", L"0.2", &values, &error));
+        CHECK(error.find(L"相同") != std::wstring::npos);
+        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", L"10", LifecycleMode::Eco,
+                                &values, &error));
+        // A blank hover field never conflicts with the main shortcut.
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", &values, &error));
     }
 
     // --- config parsing / serialisation ---
@@ -301,6 +351,53 @@ int main() {
         CHECK(serializeConfig(defaults).find("\"readAloud\": \"click\"") != std::string::npos);
     }
 
+    // --- 悬停取词: hoverHotkey in config.json ---
+    {
+        const Config defaults;
+        CHECK(defaults.hoverHotkey == L"ctrl+alt+h");      // the hover default, 取词 stays ctrl+alt+q
+        CHECK(defaults.hotkey == L"ctrl+alt+q");
+        CHECK(serializeConfig(defaults).find("\"hoverHotkey\": \"ctrl+alt+h\"") != std::string::npos);
+
+        // A config written by an older build has no hoverHotkey key: the default applies.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{broken", defaults).hoverHotkey == L"ctrl+alt+h");
+
+        // A valid shortcut is adopted (normalised) and round-trips through the file.
+        const Config custom = parseConfigJson("{\"hoverHotkey\":\"ctrl+shift+h\"}", defaults);
+        CHECK(custom.hoverHotkey == L"ctrl+shift+h");
+        const std::string text = serializeConfig(custom);
+        CHECK(text.find("\"hoverHotkey\": \"ctrl+shift+h\"") != std::string::npos);
+        CHECK(parseConfigJson(text, defaults).hoverHotkey == L"ctrl+shift+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"Ctrl + Alt + H\"}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"alt+ctrl+h\"}", defaults).hoverHotkey == L"ctrl+alt+h");
+
+        // An empty string is the user switching 悬停取词 off: it is kept, not replaced by the default.
+        const Config off = parseConfigJson("{\"hoverHotkey\":\"\"}", defaults);
+        CHECK(off.hoverHotkey.empty());
+        const std::string offText = serializeConfig(off);
+        CHECK(offText.find("\"hoverHotkey\": \"\"") != std::string::npos);
+        CHECK(parseConfigJson(offText, defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"   \"}", defaults).hoverHotkey.empty());
+
+        // Missing, wrong-typed and unparsable values fall back to the default instead of
+        // leaving the app with a shortcut it could never register.
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"ctrl+alt\"}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"meta+h\"}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"h\"}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":5}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":null}", defaults).hoverHotkey == L"ctrl+alt+h");
+
+        // The two keys are independent: writing one never drops the other.
+        const Config both = parseConfigJson("{\"hotkey\":\"ctrl+q\",\"hoverHotkey\":\"\"}", defaults);
+        CHECK(both.hotkey == L"ctrl+q" && both.hoverHotkey.empty());
+        const std::string bothText = serializeConfig(both);
+        CHECK(bothText.find("\"hotkey\": \"ctrl+q\"") != std::string::npos);
+        const Config backBoth = parseConfigJson(bothText, defaults);
+        CHECK(backBoth.hotkey == L"ctrl+q" && backBoth.hoverHotkey.empty());
+    }
+
     // --- saveConfig / loadConfig under a temporary APPDATA ---
     {
         wchar_t oldAppData[2048]{};
@@ -344,6 +441,8 @@ int main() {
         CHECK(legacy.hotkey == L"ctrl+q");
         CHECK(legacy.temperature == 0.3);
         CHECK(legacy.lifecycle == LifecycleMode::Eco && legacy.idleUnloadMinutes == 5);
+        // No hoverHotkey key in that file: the default is filled in and written back.
+        CHECK(legacy.hoverHotkey == L"ctrl+alt+h");
         UINT legacyMods = 0, legacyVk = 0;
         CHECK(parseHotkey(legacy.hotkey, &legacyMods, &legacyVk));
         CHECK(legacyMods == MOD_CONTROL && legacyVk == 'Q');
@@ -353,6 +452,18 @@ int main() {
             const std::string rewritten((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             CHECK(rewritten.find("\"hotkey\": \"ctrl+q\"") != std::string::npos);
             CHECK(rewritten.find("\"lifecycle\": \"eco\"") != std::string::npos);
+            CHECK(rewritten.find("\"hoverHotkey\": \"ctrl+alt+h\"") != std::string::npos);
+        }
+        // A saved 悬停取词 (on or off) survives the loadConfig write-back.
+        {
+            Config withHover = legacy;
+            withHover.hoverHotkey = L"ctrl+shift+h";
+            CHECK(saveConfig(withHover));
+            CHECK(loadConfig().hoverHotkey == L"ctrl+shift+h");
+            withHover.hoverHotkey.clear();
+            CHECK(saveConfig(withHover));
+            CHECK(loadConfig().hoverHotkey.empty());
+            CHECK(loadConfig().hotkey == L"ctrl+q");     // the main shortcut is untouched
         }
         // With no stored hotkey the new default applies.
         {
