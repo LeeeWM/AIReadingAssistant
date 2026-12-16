@@ -237,7 +237,7 @@ Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
         if (sensitive(enclosing.Get(), info.enclosing)) return {{Issue::Protected}};
     }
     // Chromium may grow an Edit's text range beyond the field into unrelated form labels.
-    auto result = fromRange(range.Get(), foundEdit || info.enclosing == UIA_EditControlTypeId);
+    auto result = fromRange(range.Get(), selectionOnlyRange(foundEdit, info.provider, info.enclosing));
 
     ComPtr<Element> stillFocused;
     BOOL same{};
@@ -376,7 +376,7 @@ Capture inspectHoverElement(IUIAutomation* automation, Element* atPoint, HWND so
         if (sensitive(enclosing.Get(), info.enclosing)) return {{Issue::Protected}};
     }
     auto probe = fromPointRange(pointRange.Get(),
-        foundEdit || info.enclosing == UIA_EditControlTypeId, point);
+        selectionOnlyRange(foundEdit, info.provider, info.enclosing), point);
 
     ComPtr<Element> still;
     BOOL same{};

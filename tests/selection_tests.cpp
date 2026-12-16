@@ -37,6 +37,14 @@ int main() {
     CHECK(bare(Text(350,L'字')).issue == Issue::TooLong);
     CHECK(locate(L"duck", ducks, {12,16}, true).snapshot.level == Level::None);
     CHECK(locate(L"duck", ducks, {12,16}, false, true).snapshot.level == Level::Sentence);
+    // Word documents return an Edit enclosing element for the whole text area; a Document
+    // provider may still read sentence context. Real edit fields and non-document providers
+    // stay selection-only.
+    CHECK(!selectionOnlyRange(false, UIA_DocumentControlTypeId, UIA_EditControlTypeId));
+    CHECK(selectionOnlyRange(false, UIA_DocumentControlTypeId, UIA_TextControlTypeId) == false);
+    CHECK(selectionOnlyRange(true, UIA_DocumentControlTypeId, UIA_DocumentControlTypeId));
+    CHECK(selectionOnlyRange(false, UIA_EditControlTypeId, UIA_EditControlTypeId));
+    CHECK(selectionOnlyRange(false, UIA_CustomControlTypeId, UIA_EditControlTypeId));
     CHECK(manual(L"duck", Text(1300,L'x') + L" duck.").snapshot.level == Level::None);
     for (View sentence : {L"Mr. Smith saw 3.14 grams of gold.", L"She read e.g. gold or tin.",
                           L"“It is gold,” she said.", L"We saw... gold everywhere.",

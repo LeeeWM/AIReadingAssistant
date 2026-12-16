@@ -285,3 +285,18 @@
 - **decisions.md**：早期段落中与现状冲突的说法加了当时/现在区分——答案缓存「未启用」→ 已接入查询链路；「提示词模板未改，版本仍为 c4d93f90b042」→ 当时值 + 当前 `f8e8e678f2a5`；「当前原型没有独立的手动/节能模式」→ 已由 Phase 3 的 resident/eco/manual 补充；Phase 5「缓存接入语义验证留待后续」→ 已接入；「此决策未包含 Phase 3」→ 指向下文。
 - **README.md**：文档索引新增 `验收单-给需求设计方.md`、`需求对照与剩余计划.md`、`ocr-support-plan.md`。
 - 未动 `AGENTS.md`（外部未提交修改）与未跟踪的 `diagram/`。本次只改文档，无代码/测试变更；`git diff --check` 通过。
+
+## 2026-12-16 · 兼容性矩阵补测（Firefox / Word / Chrome PDF / 悬停）+ 夹具
+
+- **夹具**：新增 `tools/make_compat_fixtures.py`（PyMuPDF + python-docx + Pillow；本机当前没有 reportlab/pypdf，原 `make_documents.py` 未改）与 `tests/fixtures/compat/`：`reading.docx`、`reading-selectable.pdf`（可选文本、跨行整句、双栏）、`reading-scanned.pdf`（纯图片、无文本层，供 OCR 用）、`reading-scanned-page.png`。新增 `tests/test_compat_fixtures.py`（4 条）。
+- **Word 取词修复**：初测 Word 16.0.20326.20468 能取到选区但 `verified=false`、before/after=0——Word Document TextPattern 的 enclosing element 是 Edit，被通用 Edit 规则当成输入框只取选区。`src/capture/automation.h` 新增 `selectionOnlyRange(foundEdit, provider, enclosing)`：仅 provider 非 Document 的 Edit（或 focused 本身是 Edit）按选区模式读；`automation.cpp` 的选区与悬停分支共用它。`tests/selection_tests.cpp` 增加 5 条断言（Document 的 Edit 外层放行、真 Edit / 非 Document provider 仍只取选区）。
+- **探针**：`src/probe.cpp` 增加 `jsonEscape()`，选区/上下文输出改为 JSON 转义（含换行/引号），`fixture()` 先折叠换行空白再白名单匹配；仍只打印公开构造句子。截图/探针脚本放在被忽略的 `output/compat/`。
+- **实测（`build\Release\ReaderProbe.exe --fixture`，全部 `focus=true`、`clipboard_unchanged=true`）**：
+  - **Word**（COM `Range.Select()`，只读打开 `reading.docx`）：granted 69.81 ms（Full，before=62/after=197）、trying 58.04 ms、130% 缩放 trying 73.38 ms、跨行长句 59.22 ms（Sentence，选中带段末 `\r`）、两个 duck 64.03 / 58.00 ms（span 12..16 / 22..26），全部 issue=0、verified=true、rect=true。浮窗端到端（TEST_HOOK + 真实 llama-server）：`capture issue=0 ms=85`、`query tpl=word status=ok total_ms=931 first_ms=562 tokens=35`，浮窗显示 granted 四行（本句义「理所当然的」、用法、整句翻译）0.93 s + 词典区。
+  - **Firefox 162.0.1 网页**（Marionette 独立配置，`selectSample()` DOM 选区）：duck×2、granted、for granted、跨行整句、引号短语、输入框 `charge`（仅选区）、密码框拦截（issue=3）、空选区（issue=1）均正常，22–69 ms；限制：窗口刚获焦点后的首次选区 UIA 返回 0 ranges（第二次起正常），`granted` 处 `rect=false`（UIA 不返回边界矩形）。
+  - **Firefox 内置 PDF（pdf.js）**：`pdf=true` → `issue=11` 保守拦截，打开手动粘贴入口（与 Edge PDF 同规则），不计自动通过。
+  - **Chrome 159 内置 PDF（CDP 真实双击/拖拽）**：duck×2、granted、跨行提案整句（mode=Sentence，含 `\r\n`）、左栏 `group`、右栏 `signal`、右栏两行拖选全部 issue=0 / verified=true / rect=true，30–58 ms，未串栏；跨行连字符拖拽少取句末句号，记限制。
+  - **悬停取词（Edge 159 / Chrome 159 独立配置）**：新建浏览器未启用完整无障碍时第一次悬停返回「请先选中文字」，Chrome 不重启第 2 次起成功；带 `--force-renderer-accessibility` 首次即成功（Edge 37.97 ms、Chrome 49.31 ms），取到 `trying` 与前后句。
+- **未测试/需负责人手动**：Drawboard PDF 6.94.5.0（启动时恢复了负责人私人文档标签页，未操作）、PDFgear（本机未安装）、多显示器 / 100/125/150% 缩放（本站仅单屏 100%，不改系统设置）、Rodel Reader（未找到安装）、实体键盘热键。
+- **验证**：`.\scripts\build.ps1` CTest 11/11；`python -m unittest discover -s tests` 65 条通过（61 + 夹具 4）。
+- **提交**：`4d77c96`（夹具）、本提交（Word 语境修复 + 探针 + 兼容性文档）。

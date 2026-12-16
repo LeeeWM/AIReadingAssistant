@@ -1,8 +1,19 @@
 #pragma once
 #include "core/selection.h"
 #include <windows.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <uiautomation.h>
 
 namespace reader {
+// Whether a TextPattern range should stay selection-only (no sentence context).
+// Edit fields can grow a range into unrelated labels, so they are read as the selection alone.
+// Word's document provider reports an Edit enclosing element for its whole text area; because
+// the range itself comes from a Document TextPattern it is safe to read context around it.
+inline bool selectionOnlyRange(bool foundEdit, CONTROLTYPEID provider, CONTROLTYPEID enclosing) {
+    return foundEdit ||
+           (enclosing == UIA_EditControlTypeId && provider != UIA_DocumentControlTypeId);
+}
 struct CaptureInfo {
     int focused{}, provider{}, enclosing{}, ranges{-1};
     bool pdf{};

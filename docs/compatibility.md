@@ -81,6 +81,86 @@
 
 另用测试钩子走完整浮窗：Chrome 第二个 `duck` 显示「名词，鸭子，指代飞过的那只鸟而非动作」，0.57 s，日志 capture issue=0 13 ms、query tpl=repeated ok 574 ms；焦点与剪贴板未变。Chrome 的 UIA 仍是普通网页主路径，WebView2 子进程分支只在普通焦点链路无 TextPattern 时启用。
 
+## Firefox 162.0.1 网页（2026-12-16）
+
+独立临时配置（`--marionette`，未使用负责人日常配置），打开 `tests/fixtures/reading.html`，通过页面自带 `selectSample()` 在真实 DOM 建立选区后调用 `build\Release\ReaderProbe.exe --fixture`。构造样本，不含私人内容。
+
+| 样本 | 选区与结果 | 探针 ms | Rect | 结果 |
+|---|---|---:|---|---|
+| 第一个 duck | `duck`，span [96,100)，verified=true，level=Full | 45.96 | true | 原句定位正确 |
+| 第二个 duck | `duck`，span [106,110)，verified=true | 27.23 | true | 独立定位，不串用 |
+| granted | `granted`，span [76,83)，verified=true | 53.50 | **false** | 定位正确，但 UIA 未返回选区矩形 |
+| for granted | span [72,83)，mode=Phrase | 22.67 | true | 通过 |
+| 提案整句 | 整句 span [121,205)，mode=Sentence | 27.63 | true | 跨行原句完整 |
+| 引号短语 | `“How thoughtful,”`，mode=Phrase | 25.83 | true | 通过 |
+| 独立输入框 charge | 仅选区 `charge`，level=None | 25.32 | true | 与 Chrome/Edge 一致 |
+| 密码框 | issue=3 受保护区域，已停止读取 | 17.47 | false | 读取前拦截 |
+| 空选区 | issue=1 请先选中文字 | 50.22 | false | 通过 |
+
+所有样本 `focus=true`、`clipboard_unchanged=true`，正常样本 `issue=0`。限制：① 首次通过脚本建立的选区在 Firefox 刚获得前台时 UIA 返回 `ranges=0`（第二次起正常；Marionette 鼠标双击方式首击同样为空），真实鼠标操作需人工确认；② `granted` 一处选区定位正确但 `GetBoundingRectangles` 为空（`rect=false`），浮窗只能走无选区矩形的兜底定位，实际位置未截图核对；③ 测的是 DOM 脚本选区，不是物理鼠标拖动。
+
+## Firefox 内置 PDF（pdf.js）：保守拦截（2026-12-16）
+
+同一版本 Firefox 打开 `tests/fixtures/compat/reading-selectable.pdf`（pdf.js 查看器），通过查看器文本层建立 DOM 选区后运行探针：
+
+| 样本 | 探针结果 |
+|---|---|
+| `duck` / `trying` | `issue=11`「此文档的选区位置可能偏移，请手动复制粘贴原句」，`pdf=true`、`ranges=1`、`rect=false`，约 22–25 ms |
+| 首次 `granted` | `issue=1`（窗口刚获得焦点时的 harness 现象，同上） |
+
+结论：Firefox 内置 PDF 与 Edge 内置 PDF 一样被 `unsafeDocument`（`pdf=true`）保守拦截并打开手动粘贴入口，不计为自动取词通过；保留手动路径。
+
+## Microsoft Word 16.0.20326.20468（2026-12-16）
+
+Office 2021（Word 16.0，`reading.docx` 只读打开，兼容模式），用 Word COM `Range.Select()` 建立真实文档选区，再运行探针；另用测试钩子走完整浮窗。
+
+初测发现：`issue=0` 但 `verified=false`、`before=0/after=0`、`controls=[50030,50030,50004]`——Word 的 Document TextPattern 对选区返回的 enclosing element 是 Edit，被通用的「Edit 只取选区」规则误判（Chromium 表单需要这条规则防止拼入标签）。修复：`selectionOnlyRange(foundEdit, provider, enclosing)` 只在 `provider != Document` 或 focused 本身是 Edit 时按输入框处理；Document provider 继续读并核对前后文（新增 `selection_tests` 断言，CTest 11/11）。
+
+修复后探针快照：
+
+| 样本 | 选区 | 结果 | 探针 ms |
+|---|---|---|---:|
+| granted | `granted`，verified=true，level=Full，before=62 / after=197 | 原句与邻句正确 | 69.81 |
+| trying（100%） | `trying`，上下文 `He took her silence for granted.\rShe found his attitude rather trying.` | 定位正确 | 58.04 |
+| 130% 缩放下的 trying | `trying`，verified=true，level=Full | 定位正确 | 73.38 |
+| 提案整句（跨行） | `The proposal … changed.\r`，mode=Sentence，verified=true | 跨行整句完整（带段末 `\r`） | 59.22 |
+| 第一个 duck | `duck`，span [12,16)，原句完整 | 独立定位 | 64.03 |
+| 第二个 duck | `duck`，span [22,26) | 与第一个不串用 | 58.00 |
+
+浮窗端到端（`READING_ASSISTANT_TEST_HOOK=1`，真实 `llama-server`）：`app.log` 记录 `capture issue=0 ms=85`、`query tpl=word status=ok total_ms=931 first_ms=562 tokens=35`；截图核对浮窗：`granted /ˈɡrɑːntɪd/`、词性 adj.、本句义「理所当然的」、用法 `take ... for granted: 把……视为理所当然`、整句「他把她的沉默当成了理所当然。」、0.93 s，词典区正常。焦点与剪贴板序号不变。限制：Word 返回的选区/上下文含段落标记 `\r`（已在探针 JSON 中转义输出，`locate()` 按空白处理）；页面缩放只测 100% 与 130%，未测打印布局/其他视图。
+
+## Chrome 内置 PDF 跨行 / 跨栏（2026-12-16）
+
+Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtures/compat/reading-selectable.pdf`；用 CDP `Input.dispatchMouseEvent` 做真实双击/拖拽（坐标按 100% 缩放、视口 1234×855 校准）：
+
+| 操作与目视目标 | 探针结果 | ms | 结果 |
+|---|---|---:|---|
+| 双击第一个 `duck` | `selected="duck"`，span [12,16)，原句完整 | 32.19 | 通过 |
+| 双击第二个 `duck` | `selected="duck"`，span [22,26) | 31.90 | 通过，不串用 |
+| 双击 `granted` | `selected="granted"`，level=Full，带前一句 | 57.84 | 通过 |
+| 拖选跨行提案整句 | `selected="The proposal … adopted\r\nafter the evidence changed.\r"`，mode=Sentence | 32.52 | 跨行完整、未串栏 |
+| 双击左栏 `group` | `selected="group"`，上下文 `LEFT COLUMN\r\nThe group met at dawn.` | 33.78 | 无右栏内容 |
+| 双击右栏 `signal` | `selected="signal"`，上下文 `No one saw the signal.` | 30.93 | 无左栏内容 |
+| 拖选右栏两行 | `A train left the station.\r\nNo one saw the signal.\r`，含右栏标题，不含左栏 | 32.37 | 通过 |
+| 拖选左栏 `The inter- / national` | span [0,36)，mode=Sentence；拖拽终点少取了句末句号 | 33.41 | 记限制，不计通过 |
+
+所有有效样本 `issue=0 / verified=true / rect=true / focus=true / clipboard_unchanged=true`。限制：PDF 选区与上下文里带 `\r\n` 行分隔和行尾 `\r`（整句选中时 mode 仍为 Sentence）；跨行单词的拖选取决于拖拽终点，漏句号时会按残句/短语处理；浏览器窗口无法模拟人工鼠标速度，仅为受控输入。
+
+## 悬停取词（真实页面：Edge / Chrome，2026-12-16）
+
+在独立测试配置打开 `tests/fixtures/reading.html`，用 CDP 取 `trying` 的页面坐标，再用 `SetCursorPos` 把系统指针移到单词中央（确认 `WindowFromPoint` 为 `Chrome_RenderWidgetHostHWND`、页面 `elementFromPoint` 为 `p#one`），清空选区后调用 `ReaderProbe.exe --fixture`：
+
+- 新建浏览器进程、未启用完整无障碍时：第一次悬停探针返回 `issue=1`「请先选中文字」（Chrome/Edge 均如此）；Chrome 不重启连续再试，第 2、3 次起 `issue=0`、`verified=true`、`selected="trying"`、span [46,52)、上下文为「再按助手的快捷键查看中文释义。\nShe found his attitude rather trying.\nHe took her silence for granted.」（含前后句，符合悬停双语境设计）。
+- 带 `--force-renderer-accessibility` 启动时首次即成功：Edge 37.97 ms、Chrome 49.31 ms，`rect=true / focus=true / clipboard_unchanged=true`。
+- 结论：悬停在 Chromium 系浏览器依赖无障碍文本树（冷启动第一次可能落空，第二次起可用）；未测 Rodel Reader 悬停（当前环境未找到 Rodel Reader 安装），也未用真人鼠标做悬停回归。
+
+## 本轮未测试项（需负责人手动）
+
+- **Drawboard PDF 6.94.5.0**：Appx 已安装。启动时应用恢复了负责人已有文档标签页；为避免接触私人阅读内容，未在该应用内做构造文档测试。
+- **PDFgear**：本机未找到安装（卸载注册表项、Appx、Program Files、开始菜单均无），未测试。
+- **多显示器 / 混合 DPI**：本机当前仅一台 1920×1080、100% 缩放显示器；修改系统缩放属于改动系统设置，本轮未做。100%/125%/150% 与外接屏需负责人手动。
+- **Rodel Reader**：本轮未找到安装，EPUB 选区按上一节 2026-12-16 早期记录。
+
 ## 支持矩阵总览（2026-12-16）
 
 状态只覆盖本机已实测的版本与文档样本；未实际跑过的环境明确标为「未测试」，不计为成功。同一应用的网页与内置 PDF 分开记录，HTML 构造页见 [tests/fixtures/reading.html](../tests/fixtures/reading.html)，PDF/EPUB 见 `output/pdf/ReaderLab.*`。
@@ -90,11 +170,15 @@
 | Edge 159.0.4402.55 | 普通网页：duck×2、granted、for granted、跨行整句、空选区、表单、密码框 | UIA TextPattern | 已验证（16 例网页探针；浮窗端到端） | 焦点与剪贴板序号不变；见「普通网页」「真实 Edge 网页端到端」 |
 | Chrome 159.0.8154.59 | 普通网页：同类 8 类样本 | UIA TextPattern | 已验证（网页探针 + 浮窗回归） | 表单只取选区、密码框拦截；见「Chrome 网页回归」 |
 | Edge 159.0.4402.55 | 内置 PDF（ReaderLab.pdf 两页） | UIA TextPattern | 部分验证：自动路径受阻，手动回退可用 | UIA 选区错位，已保守拦截并打开手动复制粘贴；见「Edge 文本 PDF」 |
-| Chrome 159.0.8154.59 | 内置 PDF（ReaderLab.pdf 正文与右栏） | UIA TextPattern | 部分验证：单词可自动取词 | 跨行整句、跨栏整段未测；见「Chrome 内置 PDF」 |
-| Rodel Reader 2.2611.3.0 | EPUB（ReaderLab.epub，granted） | WinUI + WebView2 子进程 UIA | 部分验证：EPUB 单词/完整语境通过 | 仅实测一个 EPUB 样本；无 TextPattern 的 WinUI 阅读器退回手动；见「Rodel Reader EPUB」 |
-| Firefox 162.0 | 网页 / PDF | — | 未测试 | 已安装但未做取词实测 |
-| Microsoft Word | DOCX | — | 未测试 | 已安装但未做取词实测 |
-| Drawboard PDF / PDFgear | PDF | — | 未测试 | 已安装但未做构造文档复核 |
+| Chrome 159.0.8154.59 | 内置 PDF（reading-selectable.pdf：duck×2、granted、跨行整句、左/右栏、右栏两行） | UIA TextPattern | 已验证（探针；跨行整句与跨栏取词不串栏） | PDF 选区带 `\r\n`；跨行连字符拖选漏句号；见「Chrome 内置 PDF 跨行 / 跨栏」 |
+| Rodel Reader 2.2611.3.0 | EPUB（ReaderLab.epub，granted） | WinUI + WebView2 子进程 UIA | 部分验证：EPUB 单词/完整语境通过 | 仅实测一个 EPUB 样本；当前环境未找到安装，悬停未测；无 TextPattern 的 WinUI 阅读器退回手动；见「Rodel Reader EPUB」 |
+| Firefox 162.0.1 | 网页 reading.html：duck×2、granted、for granted、跨行整句、引号短语、输入框、密码框、空选区 | UIA TextPattern | 已验证（探针，DOM 脚本选区） | 首次焦点后的选区 ranges=0（第二次起正常）；granted 处 rect=false；见「Firefox 162.0.1 网页」 |
+| Firefox 162.0.1 | 内置 PDF（pdf.js，reading-selectable.pdf） | UIA TextPattern | 保守拦截：`pdf=true` → 手动粘贴入口 | issue=11，不计为自动取词通过；见「Firefox 内置 PDF」 |
+| Microsoft Word 16.0.20326.20468 | DOCX（reading.docx：duck×2、granted、trying、跨行整句），100% 与 130% 缩放 | 文档 TextPattern | 已验证（探针 + 浮窗端到端 granted 0.93 s） | 修复 enclosing=Edit 误判后取得完整语境；上下文含 `\r`；见「Microsoft Word」 |
+| Drawboard PDF 6.94.5.0（Appx） | PDF | — | 未测试（需负责人手动） | 启动时恢复私人文档标签页，未在该应用内操作；见「本轮未测试项」 |
+| PDFgear | PDF | — | 未测试（本机未安装） | 卸载注册表、Appx、Program Files、开始菜单均未找到 |
 | 其他文本编辑器 / 原生阅读器 | TXT / 其他 | — | 未测试 | 无 TextPattern 时走「无法读取选区」与手动入口 |
-| 多显示器 / 混合 DPI | 任意 | — | 未测试 | 浮窗定位代码按选区所在显示器工作区夹取，未做真实多屏回归 |
+| 悬停取词（Edge 159 / Chrome 159 网页） | 指针停在 trying 上 | UIA RangeFromPoint | 部分验证：需无障碍文本树；冷启动首次可能为空，第二次起成功 | 带 `--force-renderer-accessibility` 首次即成功（38–49 ms）；Rodel 未测；见「悬停取词」 |
+| 扫描 PDF（reading-scanned.pdf） | 整页图片 PDF | OCR（待第 3 步） | 未测试 | 夹具已备，按 ocr-support-plan 实施后再测 |
+| 多显示器 / 混合 DPI | 任意 | — | 未测试（需负责人手动） | 本机仅单屏 1920×1080 100%；不改系统缩放；浮窗定位夹取逻辑未做真实多屏回归 |
 | 真实键盘热键 | 全局 `Ctrl+Alt+Q` 及设置窗口改键 | RegisterHotKey | 未验证（设置窗口单元测试通过） | 本机合成键事件不进入前台窗口，真实按键需人工确认；见 decisions.md |

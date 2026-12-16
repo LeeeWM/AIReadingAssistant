@@ -64,27 +64,27 @@ def selectable_pdf():
         page.insert_text((x, y), text, fontname=font, fontsize=size, color=color)
 
     green, gray = (0.07, 0.38, 0.31), (0.33, 0.39, 0.37)
-    page.draw_line((46, 746), (566, 746), color=green, width=1.5)
-    line("READER LAB     /     COMPATIBILITY PDF", 46, 723, "hebo", 10, green)
-    line("Words in context", 46, 672, "tibo", 30)
-    line("Local test document     /     Selectable text", 46, 36, "helv", 10, gray)
+    page.draw_line((46, 64), (566, 64), color=green, width=1.5)
+    line("READER LAB     /     COMPATIBILITY PDF", 46, 86, "hebo", 10, green)
+    line("Words in context", 46, 138, "tibo", 30)
+    line("Local test document     /     Selectable text", 46, 762, "helv", 10, gray)
 
-    line("The archive held several unrelated examples.", 46, 620, size=16, color=gray)
+    line("The archive held several unrelated examples.", 46, 196, size=16, color=gray)
     for i, text in enumerate(SENTENCES):
-        line(text, 46, 566 - i * 43)
+        line(text, 46, 246 + i * 43)
     # Cross-line long sentence (two drawn lines).
-    line(LONG_FIRST, 46, 437)
-    line(LONG_SECOND, 46, 411)
+    line(LONG_FIRST, 46, 398)
+    line(LONG_SECOND, 46, 424)
 
-    line("The next examples are set in separate columns.", 46, 358, size=16, color=gray)
-    page.draw_line((46, 332), (566, 332), color=(0.4, 0.4, 0.4), width=0.6)
-    page.draw_line((305, 312), (305, 140), color=(0.4, 0.4, 0.4), width=0.6)
-    line("LEFT COLUMN", 46, 296, "hebo", 10, green)
+    line("The next examples are set in separate columns.", 46, 486, size=16, color=gray)
+    page.draw_line((46, 508), (566, 508), color=(0.4, 0.4, 0.4), width=0.6)
+    page.draw_line((305, 526), (305, 700), color=(0.4, 0.4, 0.4), width=0.6)
+    line("LEFT COLUMN", 46, 546, "hebo", 10, green)
     for i, text in enumerate(LEFT):
-        line(text, 46, 262 - i * 31, size=16)
-    line("RIGHT COLUMN", 330, 296, "hebo", 10, green)
+        line(text, 46, 582 + i * 31, size=16)
+    line("RIGHT COLUMN", 330, 546, "hebo", 10, green)
     for i, text in enumerate(RIGHT):
-        line(text, 330, 262 - i * 31, size=16)
+        line(text, 330, 582 + i * 31, size=16)
     doc.set_metadata({"title": "Reader Lab - Selectable Compatibility PDF", "creationDate": "", "modDate": ""})
     doc.save(str(path), garbage=3, deflate=True)
     doc.close()
