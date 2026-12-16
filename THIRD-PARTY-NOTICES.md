@@ -1,0 +1,33 @@
+# 第三方组件与许可说明
+
+本项目源代码仓库不包含任何模型权重、推理运行时二进制、CUDA 运行库或真实离线词典数据。以下组件在运行或自行打包时需要单独准备，其许可由各自提供方决定；发布包（`dist/`，不入库）只在你指定或本机已安装时复制它们。
+
+## 模型
+
+| 组件 | 版本与来源 | 许可 | 大小 / SHA-256 |
+|---|---|---|---|
+| Qwen3.5-4B Q5_K_M（推荐首选） | [Unsloth Qwen3.5-4B-GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)（提交 `e87f1764`），模型卡 [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) | Apache-2.0 | 3,143,656,608 B；`8814232b85594dcd46c50e5b8b29324a7efe9e746edbe8a3d1df3d3fce7aad39` |
+| Qwen3.5-9B Q4_K_M（对照，可用但不作默认） | [Unsloth Qwen3.5-9B-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF)（提交 `3885219b`） | Apache-2.0 | 5,680,522,464 B；`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` |
+
+使用模型即表示同时遵守模型卡中的 Apache-2.0 条款；发布包如打包模型，应保留本说明与相应许可文本。可用 `python benchmarks/inspect_gguf.py --hash <文件>` 复核文件元数据与 SHA-256。
+
+## 推理运行时与 CUDA 库
+
+| 组件 | 版本与来源 | 许可 | 说明 |
+|---|---|---|---|
+| llama.cpp / `llama-server.exe` 及同目录运行库 | 上游 [llama.cpp](https://github.com/ggml-org/llama.cpp)；本机实测 LM Studio 后端的 CUDA 12 构建 2.86.1 / 2.87.0，`llama-server` 1.1.0-dev b1-59b7165 | 上游 MIT；LM Studio 构建与其捆绑的运行库按 LM Studio / 提供方条款使用 | exe `llama-server.exe` 2.86.1 SHA-256 `a004d0e8adab4f610cdabb39c3efd19f9c46579a6d47d12bbcc4c34e79de5a15`；实测 2.87.0 亦可运行。发布包如复制 LM Studio 附带的文件，请自行确认其再分发条款。 |
+| NVIDIA CUDA 12 运行库（`cublas64_12.dll`、`cublasLt64_12.dll`、`cudart64_12.dll`） | 本机 `%USERPROFILE%\.lmstudio\extensions\backends\vendor\win-llama-cuda12-vendor-v2` | NVIDIA CUDA Toolkit / 运行库许可协议（NVIDIA EULA） | 仅由 `scripts/package.ps1` 复制到本地 `dist/`，不进入 Git 仓库；如需对外分发，请先核对 NVIDIA 的再分发条款。 |
+| MSVC 运行库（`MSVCP140.dll`、`VCRUNTIME140*.dll`、`VCOMP140.dll`、`libomp.dll` 等） | 随后端目录或 Visual Studio 提供 | Microsoft Visual C++ 可再分发组件许可 | 主程序本身使用静态运行库（`MultiThreaded`），不依赖额外 VC 运行库 DLL。 |
+| LM Studio | 0.4.30+2 | LM Studio 自身条款 | 本项目不修改、不终止用户自行启动的 LM Studio；仅可选复用其已下载的本机运行时。 |
+
+## 系统组件与数据库
+
+| 组件 | 说明 |
+|---|---|
+| Windows UI Automation / WinHTTP / Winsock / ComCtl32 / GDI32 | Windows 操作系统组件，随 Windows 提供。 |
+| `winsqlite3.dll`（SQLite） | Windows 10 1709+ 系统自带；程序按需动态加载，不随包分发 SQLite 二进制。SQLite 本身属于公有领域。 |
+| 离线词典数据 | 仓库不内置任何真实词典，仅含构造样本 `tests/fixtures/dictionary-sample.json`（CC0-1.0）。导入真实词典时请自行确认其许可，并在 `meta` 中保留来源、版本与许可证。 |
+
+## 本项目代码
+
+本项目源代码不附带公开再分发许可；如需对外发布，请先在仓库中补充你选择的项目许可。上述第三方组件的许可不因本项目未声明许可而改变。

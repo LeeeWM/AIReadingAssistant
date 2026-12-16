@@ -4,15 +4,19 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 
 - [产品需求与实施指南](docs/产品需求与实施指南.md)
 - [开发进度与验证入口](docs/progress.md)
+- [使用手册](docs/user-manual.md) · [发布说明](docs/release.md) · [离线验收](docs/offline-acceptance.md)
 - [兼容性矩阵](docs/compatibility.md) · [基准结果](docs/benchmark-results.md) · [实施决策](docs/decisions.md)
-- [开发约定](AGENTS.md)
+- [第三方许可说明](THIRD-PARTY-NOTICES.md) · [开发约定](AGENTS.md)
 
 ## 试用（Phase 1 原型）
 
 ```powershell
 .\scripts\build.ps1                              # Release 编译 + CTest
 .\build\Release\ReadingAssistant.exe             # 启动后驻留托盘并预热模型
+.\scripts\package.ps1 -Zip                       # 生成便携包与校验清单（dist/，不入库）
 ```
+
+完整操作、托盘与错误处理见[使用手册](docs/user-manual.md)；打包内容、模型/运行时校验与已知限制见[发布说明](docs/release.md)；断网验证步骤见[离线验收](docs/offline-acceptance.md)。
 
 1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）。
 2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子 / 文学细读 / 学术概念，查看原句、复制、收藏、打开“生词本”、固定、停止、关闭（Esc）。“生词本”窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
