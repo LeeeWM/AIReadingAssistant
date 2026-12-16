@@ -127,6 +127,11 @@ std::wstring Popup::levelText() const {
          : snapshot_.level == Level::None ? L"无语境" : L"完整语境";
 }
 
+bool Popup::hasContextExtra() const {
+    return haveSnapshot_ && snapshot_.level == Level::Sentence &&
+           snapshot_.context.size() > snapshot_.selected.size();
+}
+
 std::wstring Popup::contextPreview() const {
     const Snapshot& s = snapshot_;
     if (s.span.end > s.context.size() || s.span.start > s.span.end) return s.context;
@@ -154,9 +159,7 @@ std::vector<std::pair<int, std::wstring>> Popup::footerButtons() const {
         if (haveSnapshot_) buttons.emplace_back(int(CmdRetry), L"重试");
         if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
     } else if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
-    if (haveSnapshot_ && snapshot_.level == Level::Sentence &&
-        snapshot_.context.size() > snapshot_.selected.size())
-        buttons.emplace_back(int(CmdContext), contextOpen_ ? L"收起" : L"原句");
+    if (hasContextExtra()) buttons.emplace_back(int(CmdContext), contextOpen_ ? L"收起" : L"原句");
     buttons.emplace_back(int(CmdManual), L"手动");
     buttons.emplace_back(int(CmdPin), pinned_ ? L"已固定" : L"固定");
     buttons.emplace_back(int(CmdClose), L"关闭");
@@ -221,7 +224,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     y += chipH + sc(8);
 
     // Context preview
-    if (contextOpen_ && haveSnapshot_ && !snapshot_.context.empty()) {
+    if (contextOpen_ && hasContextExtra()) {
         const std::wstring preview = contextPreview();
         int h = textHeight(dc, fontBody_, preview, content, true);
         h = std::min(h, sc(84));
@@ -423,7 +426,7 @@ void Popup::paint(HDC target) {
         }
 
         // Context preview
-        if (contextOpen_ && haveSnapshot_ && !snapshot_.context.empty()) {
+        if (contextOpen_ && hasContextExtra()) {
             drawText(dc, fontBody_, contextPreview(), L.ctx, theme_.muted, DT_WORDBREAK);
         }
 
@@ -638,6 +641,7 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
     } else {
         resizeTo(L.width, L.height, false);
     }
+    if (!owns(GetForegroundWindow())) anchorWindow_ = GetForegroundWindow();
     SetForegroundWindow(hwnd_);
     SetFocus(context.empty() ? editTarget_ : editContext_);
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -654,6 +658,15 @@ void Popup::hide() {
     ShowWindow(hwnd_, SW_HIDE);
 }
 
+void Popup::onForegroundChanged(HWND foreground) {
+    if (screen_ == Screen::Hidden || pinned_) return;
+    if (owns(foreground)) return;
+    if (foreground == anchorWindow_) return;
+    const bool wasResult = screen_ == Screen::Result;
+    const bool busy = phase_ == Phase::Querying || phase_ == Phase::LoadingModel;
+    hide();
+    if (wasResult && busy && controller_) controller_->cancel();
+}
 void Popup::onUpdate(const Update& u) {
     if (!controller_ || u.id != controller_->currentId()) return;
     switch (u.kind) {
@@ -683,6 +696,7 @@ void Popup::onUpdate(const Update& u) {
             ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
             SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        if (!owns(GetForegroundWindow())) anchorWindow_ = GetForegroundWindow();
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -739,6 +753,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_APP + 30:
+        if (testHook_) execute(int(w));
+        return 0;
     case WM_APP_UPDATE: {
         const auto* update = reinterpret_cast<Update*>(l);
         if (update) { onUpdate(*update); delete update; }
@@ -801,6 +818,7 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_ACTIVATE: {
         const bool active = LOWORD(w) != WA_INACTIVE;
+        if (active) anchorWindow_ = nullptr;
         if (!active) {
             if (screen_ == Screen::Result && !pinned_) {
                 hide();

@@ -7,16 +7,27 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 - [兼容性矩阵](docs/compatibility.md) · [基准结果](docs/benchmark-results.md) · [实施决策](docs/decisions.md)
 - [开发约定](AGENTS.md)
 
+## 试用（Phase 1 原型）
+
+```powershell
+.\scripts\build.ps1                              # Release 编译 + CTest
+.\build\Release\ReadingAssistant.exe             # 启动后驻留托盘并预热模型
+```
+
+1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）。
+2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子，查看原句、复制、固定、停止、关闭（Esc）。
+3. 右键托盘图标可「手动查询…」「暂停取词」「卸载模型」「退出」。快捷键被占用时会有托盘气泡提示。
+4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts）。
+   日志：`%LOCALAPPDATA%\ReadingAssistant\app.log`（只有耗时、状态、模板名、token 数，不含阅读正文）。
+
+常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]."`（命令行整条查询链路）。
+
 ## 构建与测试
 
 ```powershell
-.\scripts\build.ps1                     # Release 编译 + CTest（selection_tests + python unittest）
+.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / python unittest）
 python -m unittest discover -s tests -v # 仅仓库测试
 ```
-
-## 取词探针
-
-`build\Release\ReaderProbe.exe` 读取当前前台窗口的 UIA 选区，输出 JSON 诊断（`--fixture` 才回显预定义构造文本）。用法与实测见 [兼容性矩阵](docs/compatibility.md)。
 
 ## 推理基准
 
@@ -27,3 +38,13 @@ python benchmarks\summarize.py output\4b-dev.json --modes
 ```
 
 只用 `benchmarks/cases.json` 里的构造样本。复现步骤与结果见 [基准结果](docs/benchmark-results.md)。
+
+## 端到端冒烟（需要 Edge + 已构建）
+
+```powershell
+$env:READING_ASSISTANT_TEST_HOOK = '1'
+Start-Process .\build\Release\ReadingAssistant.exe
+pwsh -File scripts\e2e.ps1 -Start -Sample 3 -Shot build\e2e.png
+```
+
+脚本用 Edge DevTools 协议（端口 9333，独立配置 `build\edge-ui`）在 `tests/fixtures/reading.html` 里建立真实选区，再通过测试钩子消息走与热键相同的取词路径并截屏。测试钩子只在环境变量 `READING_ASSISTANT_TEST_HOOK=1` 时生效。

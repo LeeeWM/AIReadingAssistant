@@ -19,3 +19,11 @@
 | 运行时 | [LM Studio](https://lmstudio.ai/) 本机已有的 Windows x64 后端 2.86.1，llama-server 1.1.0-dev b1-59b7165。上游 [llama.cpp](https://github.com/ggml-org/llama.cpp) MIT，LM Studio 构建及 NVIDIA 运行库按各自提供方条款使用，不随仓库分发 | exe `a004d0e8adab4f610cdabb39c3efd19f9c46579a6d47d12bbcc4c34e79de5a15`，实现 DLL `3797ea98c232813d8ff213ad322d08f4e4b7f56e5dd20cc7b28e0064acf6cab6` |
 
 两份 GGUF 均经本机 SHA-256 与发布文件 LFS 元数据比对。模型架构 qwen35、32 个块、量化格式版本 2，内置模板都有 `enable_thinking` 和思考标记，模板 SHA-256 同为 `7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67`。可用 `python benchmarks/inspect_gguf.py --hash 文件名` 复核。提示词和模型文件均采用 UTF-8 相关接口处理，Windows 选区和窗口内使用 UTF-16。
+
+## Phase 1 原型（2026-12-16）
+
+- **进程内结构**：单 exe + 隐藏宿主窗口（托盘、`WM_HOTKEY`、前台事件挂钩）+ 自绘浮窗；一个工作线程独占取词、模型进程与流式请求，通过 `PostMessage` 的 `Update` 结构把 generation `id` 带回 UI；UI 只接受 `id == currentId()` 的更新，新请求、取消、失焦都会递增 generation 让旧流退出。
+- **提示词与基准同源**：App 与 `ReaderAsk` 共用 `src/query/prompt.cpp` 的 `buildPayload`，与 `benchmarks/run.py` 的 `fixture()` 逐条对照（`tests/app_tests.cpp` 45 项），运行时读同一份 `prompts/*.txt`。
+- **运行时自动发现**：`rt::defaultConfig()` 选 `%USERPROFILE%\.lmstudio\extensions\backends` 下最新的 `llama.cpp-*cuda*` 后端（当前 2.87.0；基准记录用 2.86.1，两者都实测通过）和 `D:/LocalAI/.../Qwen3.5-4B-Q5_K_M.gguf`；生效值写入 `%APPDATA%\ReadingAssistant\config.json`，可手工修改。
+- **默认快捷键改为 `ctrl+alt+q`**：本机 `ctrl+alt+d` 已被其他程序占用（`RegisterHotKey` 返回 1409），曾让启动卡在模态提示上；现在注册失败只弹托盘气泡并写日志，不阻塞启动。
+- **测试钩子**：本机 `SendInput`/`keybd_event`/`mouse_event` 合成的输入不进入前台窗口，所以 App 在环境变量 `READING_ASSISTANT_TEST_HOOK=1` 时才响应 `RegisterWindowMessage("ReadingAssistant.TestHook")`（等价于按热键，前台窗口为来源）与浮窗 `WM_APP+30` 命令号（等价于点按钮）。未设置时两者都不响应；真实键盘仍需人工确认。

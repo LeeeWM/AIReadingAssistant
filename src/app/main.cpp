@@ -28,6 +28,8 @@ struct App {
     UINT hotkeyMods{}, hotkeyVk{};
 };
 App* g_app{};
+bool g_testHook{};
+UINT g_hookMessage{};
 
 HICON makeTrayIcon() {
     const int size = 32;
@@ -70,6 +72,23 @@ HICON makeTrayIcon() {
     return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
 }
 
+void notify(App& app, const std::wstring& title, const std::wstring& text) {
+    NOTIFYICONDATAW info = app.nid;
+    info.uFlags = NIF_INFO;
+    info.dwInfoFlags = NIIF_WARNING;
+    wcsncpy_s(info.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(info.szInfo, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &info);
+}
+void triggerCapture(App& app) {
+    logEvent(L"hotkey fired");
+    const HWND foreground = GetForegroundWindow();
+    if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return; }
+    app.controller->beginCapture(foreground);
+}
+void CALLBACK foregroundProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
+    if (idObject == OBJID_WINDOW && g_app && g_app->popup) g_app->popup->onForegroundChanged(hwnd);
+}
 std::wstring modelLabel(const App& app) {
     switch (app.controller->modelState()) {
     case ModelState::Ready: {
@@ -126,14 +145,10 @@ void showTrayMenu(App& app) {
 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     App& app = *g_app;
+    if (g_testHook && g_hookMessage && msg == g_hookMessage) { triggerCapture(app); return 0; }
     switch (msg) {
     case WM_HOTKEY:
-        if (w == kHotkeyId && app.hotkeyActive) {
-            const HWND foreground = GetForegroundWindow();
-            if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return 0; }
-            app.controller->beginCapture(foreground);
-            return 0;
-        }
+        if (w == kHotkeyId && app.hotkeyActive) { triggerCapture(app); return 0; }
         return 0;
     case kTrayMessage:
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
@@ -193,21 +208,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     Shell_NotifyIconW(NIM_ADD, &app.nid);
 
     if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk)) {
-        if (RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk)) {
+        if (RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk))
             app.hotkeyActive = true;
-        } else {
-            MessageBoxW(nullptr, (L"全局快捷键 " + app.config.hotkey +
-                                  L" 已被其他程序占用。\n仍可通过托盘菜单「手动查询…」使用；"
-                                  L"可修改配置里的 hotkey 后重启：\n" + configPath()).c_str(),
-                        L"阅读助手", MB_OK | MB_ICONWARNING);
-        }
+        else
+            notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「手动查询…」使用，或修改 config.json 的 hotkey 后重启。");
     } else {
-        MessageBoxW(nullptr, (L"配置里的 hotkey 格式无效（示例：ctrl+alt+d）。\n配置文件：\n" + configPath()).c_str(),
-                    L"阅读助手", MB_OK | MB_ICONWARNING);
+        notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。");
     }
     logEvent(std::wstring(L"start version=0.1 hotkey=") +
              (app.hotkeyActive ? std::wstring(app.config.hotkey) : std::wstring(L"inactive")) +
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
+    g_testHook = GetEnvironmentVariableW(L"READING_ASSISTANT_TEST_HOOK", nullptr, 0) > 0;
+    g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
+    if (g_testHook) { app.popup->enableTestHook(); logEvent(L"test hook enabled"); }
+    const HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+        foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     app.controller->warmup();
 
     MSG msg{};
@@ -216,6 +231,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&msg);
     }
 
+    if (fgHook) UnhookWinEvent(fgHook);
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
     delete app.popup;

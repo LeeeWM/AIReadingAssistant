@@ -5,7 +5,7 @@
 
 namespace reader::app {
 struct Config {
-    std::wstring hotkey{L"ctrl+alt+d"};
+    std::wstring hotkey{L"ctrl+alt+q"};
     double temperature{0.2};
     rt::RuntimeConfig runtime;
     std::wstring promptsDir; // empty = auto-detect

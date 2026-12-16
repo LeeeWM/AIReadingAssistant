@@ -14,11 +14,13 @@ public:
     bool create();
     HWND hwnd() const { return hwnd_; }
     void onUpdate(const Update& update);   // takes ownership-free copy; caller deletes
+    void onForegroundChanged(HWND foreground);
     void openManual(const std::wstring& selected, const std::wstring& context, const std::wstring& hint);
     void hide();
     bool visible() const { return screen_ != Screen::Hidden; }
     // True when the given window belongs to this popup (main window or edit child).
     bool owns(HWND window) const;
+    void enableTestHook() { testHook_ = true; }
 
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
@@ -65,6 +67,7 @@ private:
     void drawButton(HDC dc, const Hit& hit, const std::wstring& label, bool active) const;
     std::wstring statusText() const;
     std::wstring contextPreview() const;
+    bool hasContextExtra() const;
     std::wstring levelText() const;
     std::vector<std::pair<int, std::wstring>> footerButtons() const;
 
@@ -101,5 +104,7 @@ private:
     int bodyContentH_{}, bodyVisibleH_{};
     std::vector<Hit> hits_;
     bool trackingMouse_{};
+    HWND anchorWindow_{};
+    bool testHook_{};
 };
 } // namespace reader::app

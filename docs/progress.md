@@ -22,10 +22,43 @@
 - 发现本机 LM Studio 外部服务开启 `logSensitiveData`，构造原句即使 `store=false` 也会写入其 DEBUG 日志，因此原型改用自管 `llama-server.exe` 子进程（127.0.0.1 随机端口、随机 Bearer、`--log-disable --offline --no-webui --no-mmproj --reasoning off`），记录见 [实施决策](decisions.md)。
 - 基准工具：`benchmarks/run.py`（dev / holdout、三组温度、重复、取消、`--capture` 真实取词守卫）、`runtime.py`（子进程与显存采样）、`summarize.py`、`inspect_gguf.py`。`prompts/` 为 8 个提示词模板，当前版本 `c4d93f90b042`。
 - 测试集 `benchmarks/cases.json` 共 15 条：9 条 dev、6 条 holdout。结果与语义复核见 [基准结果](benchmark-results.md)。4B 在 temp 0.2 下 dev 9/9、holdout 6/6 达标，常驻显存约 4.6 GiB，加载约 2.8 s，约 75–80 tok/s，首字节约 110–180 ms。
-- `python -m unittest discover -s tests -v`：12 项全部通过（AGENTS.md 的 `Git commit` 写法与测试同步）。`build\Release\selection_tests.exe` 50 项通过。
+
+## 2026-12-16 · Phase 1 原型（可试用）
+
+代码（commit 见 git log，`src/` 下）：
+
+- `src/core/json.*`（最小 JSON 解析/转义）、`src/core/sse.*`（SSE 事件切分）。
+- `src/query/prompt.*`：`buildPayload()` 逐条移植 `benchmarks/run.py` 的 `fixture()`（【】目标标记、转义、repeated / idiom / dialogue / ambiguous 模板选择、`整句：` / `无语境，选中内容：` 数据格式）；提示词从 `prompts/*.txt` 运行时加载（默认 `<exe>\..\..\prompts`）。
+- `src/query/request.*`：`buildChatRequest()` 与基准脚本同一组参数（`enable_thinking=false`、`cache_prompt=true`、`seed=42`、`presence_penalty` 仅 0.7 时 1.5、`max_tokens` 96/128/384）。
+- `src/inference/http.*`（WinHTTP GET 与 SSE 流式 POST，可中断）、`src/inference/runtime.*`（自管 `llama-server.exe` 子进程：Job 对象随进程退出清理、随机端口与 64 位十六进制 Bearer、`--log-disable --offline --no-webui --no-slots --no-mmproj --no-context-shift --cache-ram 0 --reasoning off -c 2048 --parallel 1 --flash-attn on`、NUL 标准句柄、/health + 鉴权检查）、`src/inference/chat.*`（SSE → 增量文本、finish_reason、usage、reasoning 统计）。
+- `src/app/`：`main.cpp`（托盘图标 + 菜单：服务状态 / 手动查询 / 暂停取词 / 卸载模型 / 退出；全局快捷键 `ctrl+alt+q`，占用时托盘气泡提示）、`controller.*`（单 worker：取词 → 提示词 → 流式；generation 编号丢弃旧请求；新请求或停止时 abort 旧流；启动时后台预热模型）、`popup.*`（自绘浮窗：标题 + 语境标签、单词/短语/句子切换、“分析整句”把选区扩成整句、原句预览展开、流式正文滚动、状态行与耗时、复制/停止/重试/原句/手动/固定/关闭；未激活显示，点击正文才激活；Esc 关闭；失焦自动收起并取消；未固定时前台切到别的窗口也收起；切换深色/浅色主题、DPI 缩放）、手动查询表单（所选文字 + 原句两个 EDIT，支持在原句里划选目标词定位重复词；取词失败时自动打开并带原因）、`config.*`（`%APPDATA%\ReadingAssistant\config.json`：hotkey、temperature、engine、vendor、model、prompts）、`log.*`（`%LOCALAPPDATA%\ReadingAssistant\app.log` 只写时间、耗时、issue 码、模板名、token 数，不写原文/译文/窗口标题/路径）。
+- `src/cli/main.cpp`：`ReaderAsk.exe --text "…[word]…" [--mode word|phrase|sentence] [--temp] [--payload-only]`，与 App 共用同一套提示词、请求、自管服务与流解析，便于脚本验收。
+
+### 真实 Edge 网页端到端（2026-12-16 13:44–13:46）
+
+`build\edge-ui` 独立配置的 Edge 打开 `tests/fixtures/reading.html`，用 DevTools 协议在页面内建立真实 DOM 选区（等价于页面数字键），UIA 把文档设为焦点后用测试钩子走与 `WM_HOTKEY` 相同的路径（本机 `SendInput`/`keybd_event` 合成的键鼠事件不进入前台窗口，无法用脚本按键；见 decisions.md）。观察到的结果（截图为本地 `build\e2e-*.png`，不入库）：
+
+| 样本 | 浮窗结果 | 日志（capture / query） |
+|---|---|---|
+| 第一个 duck（`[12,16)`） | 「动词，低头，为了躲避飞过的鸭子。」仅原句 | issue=0 16 ms；tpl=repeated 576 ms，首片段 459 ms，11 tok |
+| 第二个 duck（`[22,26)`） | 「名词，鸭子，指代飞行中的鸟类」仅原句 | issue=0 12 ms；tpl=repeated 392 ms，首片段 284 ms，10 tok |
+| granted（`[24,31)`） | 「他把她沉默当作理所当然。 / He took her silence for granted.」tpl=idiom | issue=0 12 ms；563 ms，首片段 400 ms，15 tok |
+| 切到「句子」 | 整句标题 + 中文译文 + Core / Modifiers，0.91 s | tpl=sentence 907 ms，首片段 413 ms，45 tok |
+| 查看原句 | 展开 `【…】` 高亮原句预览（仅当选区小于原句时出现开关） | — |
+| 空选区 | 鼠标旁短暂提示「请先选中文字」，不调用模型 | issue=1 15 ms |
+| 未聚焦文档时触发 | 打开「手动查询」表单并显示「无法读取选区，请手动粘贴。暂不支持图片和扫描件。」 | issue=2 47 ms |
+
+- 进程占用：助手本身工作集约 16 MB；`llama-server` 约占 3.5 GB 工作集、显存常驻约 4.3–4.6 GB；退出助手后无残留 `llama-server`。
+- 该环境里每次查询的首片段 190–460 ms（比基准脚本的 110–180 ms 慢），推测与查询间隔后 GPU 降频/提示缓存冷启动有关，未单独定位；单词总耗时 0.35–0.58 s，整句约 0.9–1.3 s。
+
+### 尚未验证 / 未做
+
+- 真实键盘热键（`Ctrl+Alt+Q`）需要用户在实体键盘上确认一次：本机 `SendInput` 无效，脚本只能走测试钩子。
+- 托盘菜单、手动表单打字提交、复制按钮、取消按钮、固定/失焦收起、切到别的窗口自动收起：代码已实现，未做真实交互回归（仅靠同一套命令与消息路径单测/截图间接覆盖）。
+- PDF 阅读器、Rodel Reader EPUB、Chrome 重新回归；其余 Phase 2 项（设置界面、快捷键修改入口、睡眠恢复、PDF 适配）未开始。
+- 测试集仍 15 条，未扩到 130 条；Q6_K 等量化未测。
 
 ## 下一步
 
-- Phase 1 原型：全局快捷键 → UIA 取词 → 提示词构建 → 流式浮窗；手动输入/粘贴回退；模式切换与取消。
-- 用 v8 提示词重跑一次 Edge 真实取词汇合（`run.py --capture`）。
-- Rodel Reader EPUB 取词；把测试集扩到 130 条并分工 dev / holdout。
+- 请用户实际试用一次的路径：运行 `build\Release\ReadingAssistant.exe`（或重新 `.\scripts\build.ps1`），在 Edge/Chrome 里划词后按 `Ctrl+Alt+Q`；配置在 `%APPDATA%\ReadingAssistant\config.json`，日志在 `%LOCALAPPDATA%\ReadingAssistant\app.log`。
+- 根据反馈修交互问题；补托盘/手动/取消/固定的真实交互验证；再扩兼容性矩阵与 130 条测试集。
