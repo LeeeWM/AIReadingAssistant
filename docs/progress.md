@@ -342,3 +342,9 @@
 - **测试**：新增 `tests/fixtures/dictionary-phrases.json` 与 `tests/phrase_tests.cpp`（67 项：最长优先、未命中回落、重复词对齐、`takes for granted` 屈折回落、词典缺席降级、窗口边界等）；`hover_tests` 42→53 项；`selection_tests` 补 `modeOverride=Phrase`；`learning_tests` 补 `knows`。`.\scripts\build.ps1` CTest **12/12**（新增 `phrase`），Python 65 条通过。
 - **实测**：带 `READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json` 走悬停热键端到端，词典加载正常，`trying` 未命中短语回落单词：`hover capture issue=0 ms=31`、`query tpl=word ok 737 ms`。短语命中的界面端到端未单独跑（`reading.html` 的 `for granted` 所在第二段在自动化鼠标定位下悬停返回 issue=5，短语规则由 `phrase_tests` 覆盖）。
 - **限制**：超过 4 词的短语不扩；逗号/换行处不跨；每窗最多 8 键，极端屈折组合可能漏命中；`Level::None`（Edit/截断窗口）不扩展；首次悬停需加载词典（一次 JSON 解析 + SQLite open，worker 线程）。
+
+## 2026-12-16 晚 · 统一取词热键（悬停并入主快捷键）
+
+- **决定**：默认不再占用第二个全局热键。`Config::hoverHotkey` 默认改为空（与主 `hotkey` 共用）；主热键流程：有选区先读选区 → 没有选区就悬停读取指针下单词及前后句（含词典短语扩展）→ 仍读不到走现有提示/手动表单，后续接 OCR 兜底。
+- **兼容**：`hoverHotkey` 仍可在配置文件/设置页单独设置（只读指针、不读选区，不能与主键相同）；留空提示文案改为「与主取词快捷键共用」；`main.cpp` 空值时日志 `hover=disabled` 且不注册第二热键。当前本机配置 `%APPDATA%\ReadingAssistant\config.json` 的 `hoverHotkey` 已置空（`hotkey` 保持 `ctrl+q`）。
+- **测试**：`settings_tests` / `home_tests` 更新默认值与提示文案断言；`.\scripts\build.ps1` CTest **12/12** 通过。已同步 `docs/hover-lookup.md`、`docs/user-manual.md`。

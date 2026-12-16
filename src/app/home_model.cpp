@@ -196,8 +196,8 @@ const wchar_t* hoverHotkeyLabel() { return L"悬停取词快捷键"; }
 
 std::wstring hoverHotkeyHint(const std::wstring& hoverHotkey) {
     const std::wstring key = hotkeyDisplay(hoverHotkey);
-    if (key.empty()) return L"留空即关闭：鼠标停在词上也不会弹出查词浮窗。";
-    return L"鼠标停在词上时按 " + key + L" 才取词；留空即关闭。";
+    if (key.empty()) return L"留空：与主取词快捷键共用，有选区先读选区，否则读鼠标下的词。";
+    return L"鼠标停在词上时按 " + key + L" 取词；留空则与主取词快捷键共用。";
 }
 
 std::wstring vocabMeta(const storage::VocabEntry& entry) {

@@ -190,7 +190,7 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
             const bool hover = h == self->editHover_;
             const wchar_t* hint = search ? L"搜索单词或释义"
                                : note   ? L"写点笔记，例如记忆方法或例句"
-                               : hover  ? L"留空即关闭"
+                               : hover  ? L"留空即共用主快捷键"
                                         : nullptr;
             if (hint) {
                 if (HDC dc = GetDC(h)) {

@@ -234,20 +234,20 @@ int main() {
 
     // --- 悬停取词: the settings row the user can edit, and its default ---
     {
-        // The main 取词 shortcut keeps its default; 悬停取词 gets one of its own.
-        CHECK(Config{}.hoverHotkey == L"ctrl+alt+h");
+        // 悬停取词 shares the main shortcut by default (no extra global hotkey).
+        CHECK(Config{}.hoverHotkey.empty());
         CHECK(Config{}.hotkey == L"ctrl+alt+q");
-        CHECK(parseConfigJson("{}", Config{}).hoverHotkey == L"ctrl+alt+h");
-        // An empty value is the user switching the feature off.
-        CHECK(parseConfigJson("{\"hoverHotkey\":\"\"}", Config{}).hoverHotkey.empty());
+        CHECK(parseConfigJson("{}", Config{}).hoverHotkey.empty());
+        // A stored shortcut adds a separate hover key.
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"ctrl+alt+h\"}", Config{}).hoverHotkey == L"ctrl+alt+h");
 
         // The settings page shows a label and a hint that names the current shortcut.
         CHECK(std::wstring(hoverHotkeyLabel()) == L"悬停取词快捷键");
-        CHECK(hoverHotkeyHint(L"ctrl+alt+h") == L"鼠标停在词上时按 Ctrl + Alt + H 才取词；留空即关闭。");
+        CHECK(hoverHotkeyHint(L"ctrl+alt+h") == L"鼠标停在词上时按 Ctrl + Alt + H 取词；留空则与主取词快捷键共用。");
         CHECK(hoverHotkeyHint(L"ctrl+shift+f5").find(L"Ctrl + Shift + F5") != std::wstring::npos);
-        // Cleared field: the hint says the feature is off rather than naming a key.
-        CHECK(hoverHotkeyHint(L"").find(L"关闭") != std::wstring::npos);
-        CHECK(hoverHotkeyHint(L"   ").find(L"关闭") != std::wstring::npos);
+        // Cleared field: the hint explains that the main shortcut is shared.
+        CHECK(hoverHotkeyHint(L"").find(L"主取词快捷键") != std::wstring::npos);
+        CHECK(hoverHotkeyHint(L"   ").find(L"主取词快捷键") != std::wstring::npos);
         CHECK(hoverHotkeyHint(L"") != hoverHotkeyHint(L"ctrl+alt+h"));
     }
 

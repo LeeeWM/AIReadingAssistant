@@ -39,7 +39,7 @@ struct Config {
     // Only a parseHotkey-valid string is ever adopted; an empty value is the user turning the
     // feature off and is kept as such. A config.json written by an older build has no such key
     // and gets the default below.
-    std::wstring hoverHotkey{L"ctrl+alt+h"};
+    std::wstring hoverHotkey;  // optional extra shortcut; empty (default) shares the main hotkey
     double temperature{0.2};
     rt::RuntimeConfig runtime;
     std::wstring promptsDir; // empty = auto-detect

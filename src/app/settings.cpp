@@ -63,12 +63,12 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     if (!hoverText.empty()) {
         UINT hoverMods = 0, hoverVk = 0;
         if (!parseHotkey(hoverText, &hoverMods, &hoverVk)) {
-            if (error) *error = L"悬停取词快捷键格式无效：留空可关闭，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h。";
+            if (error) *error = L"悬停取词快捷键格式无效：留空与主取词快捷键共用，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h。";
             return false;
         }
         hoverHotkey = formatHotkey(hoverMods, hoverVk);
         if (hoverHotkey == formatHotkey(mods, vk)) {
-            if (error) *error = L"悬停取词快捷键不能与取词快捷键相同，请换一个组合，或留空关闭。";
+            if (error) *error = L"悬停取词快捷键不能与取词快捷键相同，请换一个组合，或留空共用主快捷键。";
             return false;
         }
     }

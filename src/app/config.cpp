@@ -118,9 +118,9 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
     if (!parsed || !parsed->isObject()) return config;
     if (const auto* v = parsed->find("hotkey"); v && v->isString() && !v->string.empty())
         config.hotkey = wideFromUtf8(v->string);
-    // 悬停取词快捷键. A valid shortcut is adopted, an empty string is the user turning the
-    // hover lookup off (kept as such); a missing key, a wrong type or a value parseHotkey
-    // rejects all keep the default ctrl+alt+h.
+    // 悬停取词快捷键. Empty (the default) means hover lookup shares the main hotkey: a
+    // selection wins, otherwise the word under the pointer is read. A valid shortcut adds
+    // a separate key; a missing key, wrong type or unparsable value keeps the default.
     if (const auto* v = parsed->find("hoverHotkey"); v && v->isString()) {
         std::wstring hoverText;
         for (wchar_t c : wideFromUtf8(v->string)) {

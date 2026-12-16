@@ -354,15 +354,15 @@ int main() {
     // --- 悬停取词: hoverHotkey in config.json ---
     {
         const Config defaults;
-        CHECK(defaults.hoverHotkey == L"ctrl+alt+h");      // the hover default, 取词 stays ctrl+alt+q
+        CHECK(defaults.hoverHotkey.empty());               // 默认共用主快捷键，不额外占热键
         CHECK(defaults.hotkey == L"ctrl+alt+q");
-        CHECK(serializeConfig(defaults).find("\"hoverHotkey\": \"ctrl+alt+h\"") != std::string::npos);
+        CHECK(serializeConfig(defaults).find("\"hoverHotkey\": \"\"") != std::string::npos);
 
         // A config written by an older build has no hoverHotkey key: the default applies.
         const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
-        CHECK(legacy.hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{}", defaults).hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{broken", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(legacy.hoverHotkey.empty());
+        CHECK(parseConfigJson("{}", defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{broken", defaults).hoverHotkey.empty());
 
         // A valid shortcut is adopted (normalised) and round-trips through the file.
         const Config custom = parseConfigJson("{\"hoverHotkey\":\"ctrl+shift+h\"}", defaults);
@@ -383,11 +383,11 @@ int main() {
 
         // Missing, wrong-typed and unparsable values fall back to the default instead of
         // leaving the app with a shortcut it could never register.
-        CHECK(parseConfigJson("{\"hoverHotkey\":\"ctrl+alt\"}", defaults).hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{\"hoverHotkey\":\"meta+h\"}", defaults).hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{\"hoverHotkey\":\"h\"}", defaults).hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{\"hoverHotkey\":5}", defaults).hoverHotkey == L"ctrl+alt+h");
-        CHECK(parseConfigJson("{\"hoverHotkey\":null}", defaults).hoverHotkey == L"ctrl+alt+h");
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"ctrl+alt\"}", defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"meta+h\"}", defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{\"hoverHotkey\":\"h\"}", defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{\"hoverHotkey\":5}", defaults).hoverHotkey.empty());
+        CHECK(parseConfigJson("{\"hoverHotkey\":null}", defaults).hoverHotkey.empty());
 
         // The two keys are independent: writing one never drops the other.
         const Config both = parseConfigJson("{\"hotkey\":\"ctrl+q\",\"hoverHotkey\":\"\"}", defaults);
@@ -441,8 +441,8 @@ int main() {
         CHECK(legacy.hotkey == L"ctrl+q");
         CHECK(legacy.temperature == 0.3);
         CHECK(legacy.lifecycle == LifecycleMode::Eco && legacy.idleUnloadMinutes == 5);
-        // No hoverHotkey key in that file: the default is filled in and written back.
-        CHECK(legacy.hoverHotkey == L"ctrl+alt+h");
+        // No hoverHotkey key in that file: the default (shared main hotkey) is written back.
+        CHECK(legacy.hoverHotkey.empty());
         UINT legacyMods = 0, legacyVk = 0;
         CHECK(parseHotkey(legacy.hotkey, &legacyMods, &legacyVk));
         CHECK(legacyMods == MOD_CONTROL && legacyVk == 'Q');
@@ -452,7 +452,7 @@ int main() {
             const std::string rewritten((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             CHECK(rewritten.find("\"hotkey\": \"ctrl+q\"") != std::string::npos);
             CHECK(rewritten.find("\"lifecycle\": \"eco\"") != std::string::npos);
-            CHECK(rewritten.find("\"hoverHotkey\": \"ctrl+alt+h\"") != std::string::npos);
+            CHECK(rewritten.find("\"hoverHotkey\": \"\"") != std::string::npos);
         }
         // A saved 悬停取词 (on or off) survives the loadConfig write-back.
         {
