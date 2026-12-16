@@ -96,6 +96,9 @@ private:
     // 悬停取词 P2: grow the hovered word into the longest dictionary phrase. Runs on the worker
     // thread only, and leaves the capture untouched when no dictionary knows the words.
     void expandHoverPhrase(Capture& capture);
+    // OCR 兜底: UIA 既没有选区也没读到悬停文字（扫描 PDF / 图片 / 白板）时，用指针周围的
+    // 屏幕截图 + 本地 Tesseract 识别指针下的单词。point 为空时取当前指针；失败时保持原结果。
+    void ocrFallback(HWND source, const POINT* point, Capture& capture_result);
     // Dictionaries are opened the first time a hover needs them; the worker owns them alone.
     struct HoverDictionary;
     std::unique_ptr<HoverDictionary> hoverDictionary_;

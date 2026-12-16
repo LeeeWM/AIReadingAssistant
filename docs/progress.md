@@ -349,6 +349,15 @@
 - **兼容**：`hoverHotkey` 仍可在配置文件/设置页单独设置（只读指针、不读选区，不能与主键相同）；留空提示文案改为「与主取词快捷键共用」；`main.cpp` 空值时日志 `hover=disabled` 且不注册第二热键。当前本机配置 `%APPDATA%\ReadingAssistant\config.json` 的 `hoverHotkey` 已置空（`hotkey` 保持 `ctrl+q`）。
 - **测试**：`settings_tests` / `home_tests` 更新默认值与提示文案断言；`.\scripts\build.ps1` CTest **12/12** 通过。已同步 `docs/hover-lookup.md`、`docs/user-manual.md`。
 
+## 2026-12-16 晚 · OCR 兜底接入（Tesseract 5.4，主热键自动降级）
+
+- **引擎决定与获取**：实测 Windows 自带 OCR 在本机（en-US）对构造扫描页 48 ms、逐字正确，但依赖系统语言包，不适合便携包「到哪都一样」；改为下载 UB Mannheim Tesseract 5.4.0.20240606 Windows x64 安装包（约 50 MB）并用 7-Zip 解包，不安装系统组件；最小运行时放到 `runtime\tesseract\`（`tesseract.exe` + 26 个依赖 DLL + `tessdata\eng.traineddata`，约 120 MB，`.gitignore` 已忽略）；`eng.traineddata` 为 tessdata_fast，SHA-256 `7d4322bd…`。构造扫描页命令行识别约 340 ms，文本全部正确。详见 `docs/ocr-benchmark.md` 与 `THIRD-PARTY-NOTICES.md`。
+- **OCR 采集模块**：新增 `src/capture/ocr.h|cpp`：Tesseract 路径发现（环境变量 `READING_ASSISTANT_TESSERACT` → exe 旁 runtime → 仓库根 runtime → cwd）；以指针为中心裁约 900×220 物理像素并夹在工作区；BitBlt 抓屏 + 24 位 BMP（写 `%LOCALAPPDATA%\ReadingAssistant\tmp\ocr-*.bmp`，识别后必删）；CreateProcess 无窗口启动 tesseract（`stdout --tessdata-dir ... -l eng --psm 3 --oem 1 tsv`，8 秒超时强杀）；TSV 解析（level=5、conf 过滤、block/par/line/word 阅读顺序、词间单空格/行间 `\n`）；按指针位置选目标词（±6px 边界、最近词 ≤20px、低置信 <40 判失败）；`captureOcrAt` 用 `locate(..., surround=true)` 生成 Snapshot 并返回目标词屏幕矩形作锚点。
+- **控制器接线**：`Controller::ocrFallback` 只在 Capture/HoverCapture 的 issue 为 Empty/Unsupported（不对 Protected/Switched 等）时尝试；日志 `ocr issue=<n> ms=<ms> words=<n>`，不写识别文字；成功则替换 Capture 并继续现有 `runQuery`（OCR 结果同样标记 `hover=true`，可走词典短语扩展）；失败保留原 issue 走手动查询。
+- **测试**：新增 `tests/ocr_tests.cpp`（117 项：TSV 解析/阅读顺序/目标词选取/±容差/低置信/空值坏行、BMP 头与 4 字节对齐写盘、全黑检测、坐标对齐、真实 Tesseract 对 `reading-scanned-page.png` 冒烟）；CMake 新增 `ocr` 测试（CTest 13/13）。`.\scripts\build.ps1` 全绿。
+- **端到端实测**：Chrome 独立配置打开含 `reading-scanned-page.png`（纯图片、无文本层）的页面，指针停在 `granted` 上，向宿主投递主热键 `WM_HOTKEY (id=1)`：日志 `capture issue=1 ms=217` → `ocr issue=0 ms=208 words=21`，浮窗弹出，标题识别为 `granted /ˈɡrɑːntɪd/`，音标/欧路词源词典/英汉大词典区正常显示。该次后续模型生成返回 `status=network`（并行环境服务波动），OCR 识别与查询触发已验证，模型成句待复测。
+- **未完成**：`scripts/package.ps1` 的 `-TesseractDir` 打包选项与 `-VerifyDir` 校验、`docs/offline-acceptance.md` 扫描 PDF 条目、`docs/user-manual.md` OCR 使用说明待补；OCR 超时/黑屏/引擎缺失降级路径有单测，真实扫描 PDF 在 Edge/Chrome 内的 `granted`/双 `duck`/整句验收未跑。
+
 ## 2026-12-16 晚 · 悬停短语扩展端到端确认（Edge 真实页面 + 真实 llama-server）
 
 - **自动化方法**：独立测试配置 `build\edge-hover-test` 启动 Edge（`--force-renderer-accessibility --remote-debugging-port=9344`）打开 `tests/fixtures/reading.html`；CDP 取第二段 `He took her silence for granted.` 中 `granted` 的页面坐标，把窗口移到固定位置后重新取 `screenX/screenY + getBoundingClientRect` 并 `SetCursorPos` 到词中央（确认前台为 Edge）；主程序用沙盒 `APPDATA/LOCALAPPDATA` + `READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json` + 真实 `llama-server` 启动，`READING_ASSISTANT_TEST_HOOK=1` 的 `ReadingAssistant.TestHook` 消息触发与主热键相同的 `triggerCapture` 路径（等价于无选区按 `Ctrl+Q`）。

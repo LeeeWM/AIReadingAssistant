@@ -20,6 +20,15 @@
 | MSVC 运行库（`MSVCP140.dll`、`VCRUNTIME140*.dll`、`VCOMP140.dll`、`libomp.dll` 等） | 随后端目录或 Visual Studio 提供 | Microsoft Visual C++ 可再分发组件许可 | 主程序本身使用静态运行库（`MultiThreaded`），不依赖额外 VC 运行库 DLL。 |
 | LM Studio | 0.4.30+2 | LM Studio 自身条款 | 本项目不修改、不终止用户自行启动的 LM Studio；仅可选复用其已下载的本机运行时。 |
 
+## OCR 引擎（可选组件）
+
+| 组件 | 版本与来源 | 许可 | 说明 |
+|---|---|---|---|
+| Tesseract OCR（Windows x64） | [UB Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) 5.4.0.20240606 构建（上游 [tesseract-ocr](https://github.com/tesseract-ocr/tesseract)） | Apache-2.0 | 仅在本地 `runtime\tesseract\` 放置（`tesseract.exe`、同目录依赖 DLL、`tessdata\eng.traineddata`），不进入 Git 仓库；随包分发时保留本说明与 `LICENSE-tesseract.txt`。 |
+| tessdata_fast 英文模型（`eng.traineddata`） | [tesseract-ocr/tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) `eng.traineddata` | Apache-2.0 | 4,113,088 B；SHA-256 `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2`。只用英文模型，不装中文包。 |
+
+OCR 仅在 UI Automation 取不到文字时由用户按键触发，用时启动子进程、识别完即退出；临时截图在识别完成后立即删除，日志不记录识别文字。
+
 ## 系统组件与数据库
 
 | 组件 | 说明 |

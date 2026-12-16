@@ -56,7 +56,7 @@
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| Release 构建 + CTest | 通过（12/12：selection / app / hover / settings / runtime / controller / project / learning / home / popup / eudic / phrase） | [开发进度](progress.md) 最新记录 |
+| Release 构建 + CTest | 通过（13/13：selection / app / hover / settings / runtime / controller / project / learning / home / popup / eudic / phrase / ocr） | [开发进度](progress.md) 最新记录 |
 | Python unittest | 65 条通过（`python -m unittest discover -s tests`） | [开发进度](progress.md) 最新记录 |
 | 推理基准 | 4B Q5_K_M temp 0.2：dev 9/9、holdout 6/6；显存约 4.6 GiB、约 75–80 tok/s | [基准结果](benchmark-results.md)（15 条基础模式样本） |
 | Phase 4 质量与性能 | 140 条六类构造样本，4B temp 0.2 通过 137/140；三组温度与 9B 对照；150 次连续查询/取消/空闲/重载压测完成 | [质量报告](quality-report.md) |

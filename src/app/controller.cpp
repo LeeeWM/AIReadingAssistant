@@ -2,6 +2,7 @@
 #include "app/log.h"
 #include "capture/automation.h"
 #include "capture/hover.h"
+#include "capture/ocr.h"
 #include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
 #include "dictionary/phrase.h"
@@ -298,6 +299,31 @@ void Controller::expandHoverPhrase(Capture& capture) {
                         capture.leftClipped, capture.rightClipped, true, Mode::Phrase);
     // A phrase that cannot be aligned keeps the word snapshot rather than inventing a span.
     if (phrase) capture.selection = std::move(phrase);
+}
+
+// OCR 兜底只在 UIA 完全取不到文字时尝试（扫描 PDF / 图片 / 白板）；受保护、切换窗口这些
+// 结果带着明确含义，不能拿截图识别去绕过去。日志只写 issue / 耗时 / 词数，绝不写识别文字。
+void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_result) {
+    const Issue issue = capture_result.selection.issue;
+    if (issue != Issue::Empty && issue != Issue::Unsupported) return;
+    if (!source || GetForegroundWindow() != source) return;
+    POINT at{};
+    if (point) {
+        at = *point;
+    } else if (!GetCursorPos(&at)) {
+        return;
+    }
+    const auto start = Clock::now();
+    OcrInfo ocr;
+    Capture recognized = captureOcrAt(source, at, &ocr);
+    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        Clock::now() - start).count();
+    logEvent(L"ocr issue=" + std::to_wstring(int(recognized.selection.issue)) + L" ms=" +
+             std::to_wstring(ms) + L" words=" + std::to_wstring(ocr.words));
+    if (!recognized.selection) return; // 仍然失败：保留原来的 issue，弹手动输入
+    // hover = true 让现有的词典短语扩展对 OCR 结果同样生效。
+    recognized.hover = true;
+    capture_result = std::move(recognized);
 }
 
 bool Controller::warm() {
@@ -602,6 +628,9 @@ void Controller::worker() {
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             if (job.id != generation_.load()) continue;
             logEvent(L"capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
+            // 选区与悬停都取不到文字时，用指针周围的屏幕截图 + 本地 OCR 兜底。
+            if (!capture_result.selection) ocrFallback(job.source, nullptr, capture_result);
+            if (job.id != generation_.load()) continue;
             if (!capture_result.selection) {
                 Update u;
                 u.kind = UpdateKind::Capture;
@@ -633,6 +662,10 @@ void Controller::worker() {
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             if (job.id != generation_.load()) continue;
             logEvent(L"hover capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
+            // RangeFromPoint 也没读到词时，同样用 OCR 兜底；指针位置用热键时刻的 job.point。
+            if (capture_result.selection.issue != Issue::Ok)
+                ocrFallback(job.source, &job.point, capture_result);
+            if (job.id != generation_.load()) continue;
             if (capture_result.selection.issue != Issue::Ok) {
                 Update u;
                 u.kind = UpdateKind::Capture;
