@@ -251,6 +251,53 @@ int main() {
             other.start = 22; other.end = 26;
             CHECK(!store.cacheLookup(other, &answer));
 
+            // Capacity: defaults are 5000 entries / 50 MB; eviction removes the oldest entry.
+            {
+                const CacheUsage defaults = store.cacheUsage();
+                CHECK(defaults.maxEntries == 5000);
+                CHECK(defaults.maxBytes == 50u * 1024u * 1024u);
+                CHECK(store.clearCache());
+                CHECK(store.setCacheLimits(2, 1024u * 1024u));
+                CacheFields f1 = fields; f1.selected = L"alpha";
+                CacheFields f2 = fields; f2.selected = L"beta";
+                CacheFields f3 = fields; f3.selected = L"gamma";
+                CHECK(store.cachePut(f1, "A", true));
+                CHECK(store.cachePut(f2, "B", true));
+                CHECK(store.cachePut(f3, "C", true));
+                CHECK(!store.cacheLookup(f1, &answer));   // oldest evicted by entry count
+                CHECK(store.cacheLookup(f2, &answer) && answer == "B");
+                CHECK(store.cacheLookup(f3, &answer) && answer == "C");
+                CacheUsage usage = store.cacheUsage();
+                CHECK(usage.entries == 2 && usage.bytes == 2);
+                CHECK(usage.maxEntries == 2 && usage.maxBytes == 1024u * 1024u);
+
+                // Byte budget: newest is kept, oldest entries are dropped until it fits.
+                CHECK(store.setCacheLimits(10, 6));
+                CacheFields f4 = fields; f4.selected = L"delta";
+                CHECK(store.cachePut(f4, "12345", true));
+                CHECK(store.cacheLookup(f4, &answer) && answer == "12345");
+                CHECK(store.cacheLookup(f3, &answer) && answer == "C");
+                CHECK(!store.cacheLookup(f2, &answer));   // 5 + 1 + 1 > 6: oldest dropped
+                usage = store.cacheUsage();
+                CHECK(usage.entries == 2 && usage.bytes == 6);
+
+                // One answer larger than the whole cache is skipped, never written and evicted.
+                CacheFields f5 = fields; f5.selected = L"epsilon";
+                CHECK(!store.cachePut(f5, "1234567", true));
+                CHECK(store.cacheUsage().entries == 2);
+
+                // Shrinking the entry budget trims immediately to the newest entries.
+                CHECK(store.setCacheLimits(1, 6));
+                CHECK(store.cacheLookup(f4, &answer));
+                CHECK(!store.cacheLookup(f3, &answer));
+                CHECK(store.cacheUsage().entries == 1);
+                // Degenerate limits clamp to 1 instead of disabling eviction.
+                CHECK(store.setCacheLimits(0, 0));
+                usage = store.cacheUsage();
+                CHECK(usage.maxEntries == 1 && usage.maxBytes == 1);
+                CHECK(store.setCacheLimits(5000, 50u * 1024u * 1024u));
+            }
+
             // Clear cache does not erase history or vocabulary.
             CHECK(store.clearCache());
             CHECK(!store.cacheLookup(fields, &answer));

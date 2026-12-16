@@ -36,6 +36,13 @@ struct CacheFields {
 struct CacheEntry {
     std::string key, created, answer;
 };
+// Current result-cache occupancy and the limits enforced on every write.
+struct CacheUsage {
+    size_t entries{};
+    size_t bytes{};     // sum of answer UTF-8 sizes
+    size_t maxEntries{5000};
+    size_t maxBytes{50u * 1024u * 1024u};
+};
 
 // Stable key covering every field that changes an answer (requirement 5.2).
 std::string cacheKey(const CacheFields& fields);
@@ -78,6 +85,10 @@ public:
     bool cachePut(const CacheFields& fields, std::string answer, bool completeSuccess);
     bool cacheLookup(const CacheFields& fields, std::string* answer) const;
     bool clearCache();
+    // Engine result-cache limits from config.json (defaults 5000 entries / 50 MB).
+    // Raises/lowers the limit and evicts the oldest entries immediately if it shrank.
+    bool setCacheLimits(size_t maxEntries, size_t maxBytes);
+    CacheUsage cacheUsage() const;
 
     bool exportFile(bool vocabulary, const Text& path, std::string* error = nullptr) const;
 
@@ -91,6 +102,7 @@ private:
     bool insertVocabulary(const VocabEntry& entry);
     bool deleteVocabulary(const std::string& id);
     bool updateVocabularyNote(const std::string& id, const std::string& note);
+    size_t cacheBytesLocked() const;
     bool insertCache(const CacheEntry& entry);
     bool deleteCache(const std::string& key);
 
@@ -100,6 +112,8 @@ private:
     std::vector<HistoryEntry> history_;
     std::vector<VocabEntry> vocab_;
     std::vector<CacheEntry> cache_;
+    size_t cacheMaxEntries_{5000};
+    size_t cacheMaxBytes_{50u * 1024u * 1024u};
     void* db_{};
     mutable std::mutex mutex_;
 };

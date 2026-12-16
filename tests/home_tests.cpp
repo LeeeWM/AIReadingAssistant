@@ -124,6 +124,15 @@ int main() {
     CHECK(meta.find(L"短语") != std::wstring::npos);
     CHECK(meta.find(L"2026-12-16 13:44:05") != std::wstring::npos);
 
+    // --- result cache occupancy line ---
+    CHECK(cacheUsageText(0, 0, 5000, 50u * 1024u * 1024u).find(L"0 条") != std::wstring::npos);
+    CHECK(cacheUsageText(0, 0, 5000, 50u * 1024u * 1024u).find(L"0 B") != std::wstring::npos);
+    const std::wstring usage = cacheUsageText(12, 1536, 5000, 50u * 1024u * 1024u);
+    CHECK(usage.find(L"12 条") != std::wstring::npos);
+    CHECK(usage.find(L"1.5 KB") != std::wstring::npos);
+    CHECK(usage.find(L"5000 条") != std::wstring::npos);
+    CHECK(usage.find(L"50.0 MB") != std::wstring::npos);
+
     // --- overview stat tiles: equal widths, exactly 12 px apart ---
     {
         // 796 logical px is the overview content width at 1060 px / 96 dpi (not divisible

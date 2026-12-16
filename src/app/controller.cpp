@@ -48,6 +48,7 @@ std::string quantizationOf(const std::string& model) {
 Controller::Controller(Config config, PromptSet prompts, HWND notify)
     : config_(std::move(config)), prompts_(std::move(prompts)), notify_(notify), runtime_(config_.runtime) {
     store_ = std::make_unique<storage::LearningStore>(std::filesystem::path(appDataDir()) / L"learning.db");
+    if (store_) store_->setCacheLimits(config_.cacheMaxEntries, config_.cacheMaxBytes);
     promptVersion_ = promptVersion(prompts_);
     temperature_.store(config_.temperature);
     lifecycle_.store(config_.lifecycle);

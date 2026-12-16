@@ -398,6 +398,34 @@ int main() {
         CHECK(backBoth.hotkey == L"ctrl+q" && backBoth.hoverHotkey.empty());
     }
 
+    // --- result-cache capacity in config.json (defaults 5000 entries / 50 MB) ---
+    {
+        const Config defaults;
+        CHECK(defaults.cacheMaxEntries == 5000);
+        CHECK(defaults.cacheMaxBytes == 50u * 1024u * 1024u);
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+q\"}", defaults);
+        CHECK(legacy.cacheMaxEntries == 5000 && legacy.cacheMaxBytes == 50u * 1024u * 1024u);
+        const Config custom = parseConfigJson(
+            "{\"cacheMaxEntries\":1200,\"cacheMaxBytes\":1048576}", defaults);
+        CHECK(custom.cacheMaxEntries == 1200 && custom.cacheMaxBytes == 1048576u);
+        const std::string text = serializeConfig(custom);
+        CHECK(text.find("\"cacheMaxEntries\": 1200") != std::string::npos);
+        CHECK(text.find("\"cacheMaxBytes\": 1048576") != std::string::npos);
+        const Config back = parseConfigJson(text, defaults);
+        CHECK(back.cacheMaxEntries == 1200 && back.cacheMaxBytes == 1048576u);
+        // Out-of-range, fractional or wrong-type values fall back to the defaults.
+        CHECK(parseConfigJson("{\"cacheMaxEntries\":0}", defaults).cacheMaxEntries == 5000);
+        CHECK(parseConfigJson("{\"cacheMaxEntries\":-5}", defaults).cacheMaxEntries == 5000);
+        CHECK(parseConfigJson("{\"cacheMaxEntries\":12.5}", defaults).cacheMaxEntries == 5000);
+        CHECK(parseConfigJson("{\"cacheMaxEntries\":\"bad\"}", defaults).cacheMaxEntries == 5000);
+        CHECK(parseConfigJson("{\"cacheMaxBytes\":10}", defaults).cacheMaxBytes == 50u * 1024u * 1024u);
+        CHECK(parseConfigJson("{\"cacheMaxBytes\":999999999999}", defaults).cacheMaxBytes ==
+              50u * 1024u * 1024u);
+        CHECK(parseConfigJson("{\"cacheMaxBytes\":1024.5}", defaults).cacheMaxBytes == 50u * 1024u * 1024u);
+        CHECK(serializeConfig(defaults).find("\"cacheMaxEntries\": 5000") != std::string::npos);
+        CHECK(serializeConfig(defaults).find("\"cacheMaxBytes\": 52428800") != std::string::npos);
+    }
+
     // --- saveConfig / loadConfig under a temporary APPDATA ---
     {
         wchar_t oldAppData[2048]{};

@@ -363,3 +363,11 @@
 - **边界矩阵**（探针均 `focus=true / clipboard_unchanged=true`）：Edge/Chrome 有选区 `for granted` + 指针在 `trying` → 读选区（31.70/35.09 ms）；无选区悬停 `granted` → issue=0 前后句完整；空白 → issue=1（224.64/250.46 ms 含重试）；独立输入框 `charge` → 仅 `charge` level=None（25.26/30.79 ms）；密码框 → issue=3 拦截（22.08/18.92 ms）；图片页 → issue=1（195.30/198.05 ms）。Word 16.0：无选区悬停 `granted` issue=0 verified=true（85.75 ms），选区 `trying` 优先（39.50 ms），空白 issue=1（46.76 ms）。Firefox 162：悬停可取词但 UIA 文本无段落换行导致语境含整页（记限制）；选区优先（31.77 ms）；输入框悬停 issue=1 不取词；密码框 issue=3；空白 issue=1。
 - **测试**：`hover_tests` 新增 12 项重试判定断言（53→63 项）；`.\scripts\build.ps1` CTest **12/12** 通过；Python unittest 65 条通过。
 - **未验证**：实体键盘按主热键、多显示器/125%/150% 缩放、Firefox 图片悬停、Word 输入框/密码框/图片（文档无此类对象）；Firefox 整页语境未改。
+
+## 2026-12-16 晚 · 结果缓存最大容量（config.json 上限 + 写入淘汰 + 主界面占用）
+
+- **配置**：`Config` 新增 `cacheMaxEntries`（默认 5000 条）与 `cacheMaxBytes`（默认 50 MB = 52428800 字节），`parseConfigJson` 校验范围（条目 1..10000000 整数、字节 1024..1073741824 整数，非法回落默认），`serializeConfig` 写回；`Controller` 构造时把上限传给 `LearningStore::setCacheLimits`。
+- **存储**：`LearningStore` 维护 `cacheMaxEntries_/cacheMaxBytes_`（默认 5000/50 MB）；`cachePut` 新答案超过整个字节上限时直接跳过（不写后立刻淘汰），写入后按最旧优先（向量尾部）同时按条数与答案 UTF-8 字节数淘汰；`setCacheLimits` 调小上限时立即裁剪；新增 `CacheUsage cacheUsage()` 返回条数/字节/上限；缓存键、命中/写入语义不变。
+- **界面**：历史页顶部开关卡下方显示 `结果缓存：已存 N 条 · X KB（上限 M 条 · Y MB）`（`home::cacheUsageText`），刷新数据时更新。
+- **测试**：`learning_tests` 新增容量/字节淘汰/单条超限/缩容/0 值钳制断言；`controller_tests` 验证 config 上限传入 store 且写入淘汰最旧；`settings_tests` 验证默认值/序列化/反序列化/非法值回落；`home_tests` 验证占用文案。`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
+- **未验证/限制**：主界面占用行未截图核对（布局无新增交互）；修改上限需重启程序生效（设置页不提供编辑，改 config.json）；按答案文本字节计占用，不含 SQLite 页开销。

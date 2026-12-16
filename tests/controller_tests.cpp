@@ -83,6 +83,32 @@ int wmain(int argc, wchar_t** argv) {
         SetEnvironmentVariableW(L"FAKE_LLAMA_EXIT_AFTER_MS", nullptr);
         SetEnvironmentVariableW(L"FAKE_LLAMA_FINISH_LENGTH", nullptr);
     };
+    {
+        // Cache capacity from config.json reaches the learning store and evicts the oldest.
+        Config limited = config;
+        limited.cacheMaxEntries = 1;
+        limited.cacheMaxBytes = 1024u * 1024u;
+        Controller controller(limited, prompts, nullptr);
+        CHECK(controller.store() && controller.store()->ready());
+        storage::CacheUsage usage = controller.store()->cacheUsage();
+        CHECK(usage.maxEntries == 1 && usage.maxBytes == 1024u * 1024u);
+        CHECK(controller.store()->setCacheEnabled(true));
+        CHECK(controller.store()->clearCache());
+        storage::CacheFields a;
+        a.selected = L"alpha"; a.context = L"First sentence."; a.start = 0; a.end = 5;
+        storage::CacheFields b = a;
+        b.selected = L"beta";
+        CHECK(controller.store()->cachePut(a, "first", true));
+        CHECK(controller.store()->cachePut(b, "second", true));
+        std::string answer;
+        CHECK(!controller.store()->cacheLookup(a, &answer));
+        CHECK(controller.store()->cacheLookup(b, &answer) && answer == "second");
+        usage = controller.store()->cacheUsage();
+        CHECK(usage.entries == 1 && usage.bytes == 6);
+        controller.store()->clearCache();
+        controller.store()->setCacheEnabled(false);   // leave the default for later blocks
+    }
+
     clearFakeEnv();
 
     // Manual unload cancels/unloads, survives resume without reloading, and only an explicit

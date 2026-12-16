@@ -170,6 +170,7 @@ private:
     // section state
     HomeSection section_{HomeSection::Overview};
     storage::Settings storeSettings_{};
+    storage::CacheUsage cacheUsage_{};
     std::vector<storage::VocabEntry> vocab_;
     std::vector<storage::HistoryEntry> history_;
     std::vector<size_t> filtered_;

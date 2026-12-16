@@ -446,15 +446,50 @@ bool LearningStore::clearCache() {
     return true;
 }
 
+size_t LearningStore::cacheBytesLocked() const {
+    size_t total = 0;
+    for (const auto& e : cache_) total += e.answer.size();
+    return total;
+}
+
+bool LearningStore::setCacheLimits(size_t maxEntries, size_t maxBytes) {
+    std::lock_guard lock(mutex_);
+    cacheMaxEntries_ = maxEntries ? maxEntries : 1;
+    cacheMaxBytes_ = maxBytes ? maxBytes : 1;
+    while (!cache_.empty() && (cache_.size() > cacheMaxEntries_ ||
+                               cacheBytesLocked() > cacheMaxBytes_)) {
+        const std::string oldest = cache_.back().key;
+        deleteCache(oldest);
+        cache_.pop_back();
+    }
+    return true;
+}
+
+CacheUsage LearningStore::cacheUsage() const {
+    std::lock_guard lock(mutex_);
+    CacheUsage usage;
+    usage.entries = cache_.size();
+    usage.bytes = cacheBytesLocked();
+    usage.maxEntries = cacheMaxEntries_;
+    usage.maxBytes = cacheMaxBytes_;
+    return usage;
+}
+
 bool LearningStore::cachePut(const CacheFields& fields, std::string answer, bool completeSuccess) {
     std::lock_guard lock(mutex_);
     if (!settings_.cacheEnabled || !completeSuccess || answer.empty()) return false;
+    // A single answer above the byte cap can never fit the cache: skip it instead of writing
+    // then immediately evicting it (which would leave the cache empty and report a write).
+    if (answer.size() > cacheMaxBytes_) return false;
     CacheEntry entry{cacheKey(fields), createdNow(), std::move(answer)};
     if (!insertCache(entry)) return false;
     const std::string key = entry.key;
     std::erase_if(cache_, [&](const auto& e) { return e.key == key; });
     cache_.insert(cache_.begin(), std::move(entry));
-    while (cache_.size() > settings_.cacheLimit) {
+    // Newest first: the oldest entries sit at the back and are evicted until both the entry
+    // count and the byte budget fit.
+    while (!cache_.empty() && (cache_.size() > cacheMaxEntries_ ||
+                               cacheBytesLocked() > cacheMaxBytes_)) {
         const std::string oldest = cache_.back().key;
         deleteCache(oldest);
         cache_.pop_back();

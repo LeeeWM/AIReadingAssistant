@@ -161,6 +161,16 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         v && v->isNumber() && v->number >= kPopupHeightMin && v->number <= kPopupHeightMax &&
         v->number == static_cast<int>(v->number))
         config.popupHeight = static_cast<int>(v->number);
+    // Result-cache capacity. Out-of-range or non-integer values keep the default, so a
+    // hand-edited file cannot disable eviction or ask for an absurd cache.
+    if (const auto* v = parsed->find("cacheMaxEntries");
+        v && v->isNumber() && v->number >= 1.0 && v->number <= 10000000.0 &&
+        v->number == static_cast<int>(v->number))
+        config.cacheMaxEntries = static_cast<size_t>(v->number);
+    if (const auto* v = parsed->find("cacheMaxBytes");
+        v && v->isNumber() && v->number >= 1024.0 && v->number <= 1073741824.0 &&
+        v->number == static_cast<double>(static_cast<long long>(v->number)))
+        config.cacheMaxBytes = static_cast<size_t>(v->number);
     // Pronunciation. A config written by an older build has neither key: 点击朗读 + the default
     // English voice. An unknown value is ignored the same way.
     if (const auto* v = parsed->find("readAloud"); v && v->isString())
@@ -182,7 +192,9 @@ std::string serializeConfig(const Config& config) {
            "  \"lifecycle\": " + json::quote(std::string(lifecycleModeKeyUtf8(config.lifecycle))) + ",\n"
            "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + ",\n"
            "  \"popupWidth\": " + std::to_string(config.popupWidth) + ",\n"
-           "  \"popupHeight\": " + std::to_string(config.popupHeight) + ",\n"
+           "  \"popupHeight\": " + std::to_string(config.popupHeight) + ",\n" +
+           "  \"cacheMaxEntries\": " + std::to_string(config.cacheMaxEntries) + ",\n" +
+           "  \"cacheMaxBytes\": " + std::to_string(config.cacheMaxBytes) + ",\n" +
            "  \"readAloud\": " + json::quote(std::string(readAloudKeyUtf8(config.readAloud))) + ",\n"
            "  \"voice\": " + json::quote(toUtf8(config.voice)) + "\n}\n";
 }

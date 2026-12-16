@@ -47,6 +47,10 @@ struct Config {
     int idleUnloadMinutes{10}; // Eco mode: unload after this many idle minutes (1..1440)
     int popupWidth{kPopupWidthDefault};   // floating window width, logical px
     int popupHeight{kPopupHeightDefault}; // floating window height, logical px
+    // Result-cache capacity (docs 需求对照): oldest entries are evicted when either budget is
+    // exceeded. Defaults: at most 5000 entries and 50 MB of answer text.
+    size_t cacheMaxEntries{5000};
+    size_t cacheMaxBytes{50u * 1024u * 1024u};
     // Pronunciation: Windows local speech (SAPI) by default. `voice` is a name fragment of
     // an installed voice ("Zira", "David"); empty picks the best English one.
     ReadAloud readAloud{ReadAloud::Click};

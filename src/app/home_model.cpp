@@ -207,6 +207,18 @@ std::wstring vocabMeta(const storage::VocabEntry& entry) {
     return meta;
 }
 
+std::wstring cacheUsageText(size_t entries, size_t bytes, size_t maxEntries, size_t maxBytes) {
+    auto size = [](size_t value) -> std::wstring {
+        wchar_t buf[48];
+        if (value < 1024) std::swprintf(buf, 48, L"%zu B", value);
+        else if (value < 1024u * 1024u) std::swprintf(buf, 48, L"%.1f KB", double(value) / 1024.0);
+        else std::swprintf(buf, 48, L"%.1f MB", double(value) / (1024.0 * 1024.0));
+        return buf;
+    };
+    return L"结果缓存：已存 " + std::to_wstring(entries) + L" 条 · " + size(bytes) +
+           L"（上限 " + std::to_wstring(maxEntries) + L" 条 · " + size(maxBytes) + L"）";
+}
+
 TileRow overviewTiles(int left, int right, int top, int height, int gap) {
     TileRow row;
     row.gap = gap < 0 ? 0 : gap;

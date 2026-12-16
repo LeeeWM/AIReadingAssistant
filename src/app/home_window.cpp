@@ -243,6 +243,7 @@ void HomeWindow::refreshData() {
     if (controller_) {
         if (auto* store = controller_->store()) {
             storeSettings_ = store->settings();
+            cacheUsage_ = store->cacheUsage();
             vocab_ = store->vocabulary();
             history_ = store->history();
             lookedUp_ = store->lookedUp();
@@ -919,7 +920,7 @@ void HomeWindow::drawHistory(HDC dc, const RECT& area) {
     int y = area.top + sc(kHeaderH);
 
     // privacy toggles
-    const RECT c1{x, y, right, y + sc(96)};
+    const RECT c1{x, y, right, y + sc(124)};
     card(dc, c1);
     struct ToggleCol { const wchar_t* label; const wchar_t* desc; bool on; int cmd; };
     const ToggleCol cols[3] = {
@@ -938,6 +939,10 @@ void HomeWindow::drawHistory(HDC dc, const RECT& area) {
         text(dc, fontSmall_, cols[i].desc, RECT{colX, c1.top + sc(52), colX + colW - sc(8), c1.top + sc(90)},
              theme_.muted, DT_LEFT | DT_WORDBREAK);
     }
+    text(dc, fontTiny_, home::cacheUsageText(cacheUsage_.entries, cacheUsage_.bytes,
+                                             cacheUsage_.maxEntries, cacheUsage_.maxBytes),
+         RECT{innerX, c1.top + sc(96), right - sc(20), c1.top + sc(114)},
+         theme_.faint, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // toolbar
     y = c1.bottom + sc(12);
