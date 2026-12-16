@@ -35,6 +35,19 @@ python -m unittest discover -s tests -v # 仅仓库测试
 .\scripts\home_shots.ps1                # 主窗口概览/历史/设置截图到同目录（首次使用与已查词两态，沙盒 APPDATA）
 ```
 
+## 应用图标
+
+`src/app/app.ico` 是 16/20/24/32/40/48/64/128/256 的多尺寸图标，由 `src/app/app.rc`（只含图标资源、纯 ASCII）编进 `src/app/app_icon.h` 里的 `IDI_APP_ICON`。运行时 `main.cpp` 用 `LoadImageW` 按尺寸取：托盘用系统小图标尺寸（`SM_CXSMICON`，100%–200% DPI 分别落到 16/20/24/32 帧），窗口与任务栏用大图标尺寸（`SM_CXICON`），资源缺失时回退 `LoadIconW(nullptr, IDI_APPLICATION)`；资源管理器/任务栏里的 exe 图标直接来自资源，无需额外文件。
+
+设计稿与栅格化都在 `scripts/make_icon.py`（Pillow + numpy，矢量几何 + 超采样，16/20/24 与 32/40 各有更粗的光学变体）。改配色改形状后重跑即可：
+
+```powershell
+python scripts\make_icon.py                    # 重新生成 src\app\app.ico 与预览图
+python scripts\make_icon.py --preview-only     # 只刷新预览图，不动 .ico
+```
+
+预览图在 `docs/design-brief/images/round2/icon-preview.png`：16/24/32/48/128/256 的真实像素，分别放在深色（`#202020`）与浅色（`#f3f3f3`）任务栏底色上。
+
 ## 推理基准
 
 ```powershell

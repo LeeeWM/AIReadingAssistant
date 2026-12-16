@@ -3,11 +3,14 @@ project(ReadingAssistant VERSION 0.1.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT MSVC)
   message(FATAL_ERROR "Use MSVC and a Windows 11 SDK")
 endif()
+# The application icon and any other Win32 resources live in src/app/app.rc.
+enable_language(RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-add_compile_options(/utf-8 /W4 /permissive- /EHsc /Zc:__cplusplus /MP)
+# C++ only: rc.exe rejects the /utf-8 and /EHsc switches.
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
@@ -24,7 +27,9 @@ add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
 add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
                src/app/popup.cpp src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
-               src/app/log.cpp src/app/resources.cpp)
+               src/app/log.cpp src/app/resources.cpp src/app/app.rc)
+# rc.exe resolves "app.ico" next to app.rc, not next to the build directory.
+set_source_files_properties(src/app/app.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
 target_link_libraries(ReadingAssistant PRIVATE inference query reading comctl32 shell32 gdi32 dxgi psapi dwmapi)
 
 include(CTest)

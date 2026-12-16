@@ -1,4 +1,5 @@
 // ReadingAssistant: tray app with a global hotkey, UIA capture and a streaming popup.
+#include "app/app_icon.h"
 #include "app/config.h"
 #include "app/controller.h"
 #include "app/home_window.h"
@@ -27,7 +28,8 @@ struct App {
     Controller* controller{};
     HomeWindow* home{};
     HWND host{};
-    HICON icon{};
+    HICON icon{};      // window/taskbar icon, loaded at the system large-icon size
+    HICON trayIcon{};  // tray icon, loaded at the system small-icon size
     NOTIFYICONDATAW nid{};
     bool hotkeyActive{};
     bool hotkeyPaused{};
@@ -40,45 +42,21 @@ bool g_testHook{};
 UINT g_hookMessage{};
 UINT g_homeMessage{};
 
-HICON makeTrayIcon() {
-    const int size = 32;
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = size;
-    info.bmiHeader.biHeight = -size;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* bits{};
-    HDC screen = GetDC(nullptr);
-    HBITMAP color = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, screen);
-    if (!color) return LoadIconW(nullptr, IDI_APPLICATION);
-    HDC dc = CreateCompatibleDC(nullptr);
-    const HGDIOBJ old = SelectObject(dc, color);
-    RECT all{0, 0, size, size};
-    HBRUSH accent = CreateSolidBrush(RGB(0x0B, 0x6B, 0x54));
-    FillRect(dc, &all, accent);
-    DeleteObject(accent);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(255, 255, 255));
-    HFONT font = CreateFontW(-22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const HGDIOBJ oldFont = SelectObject(dc, font);
-    RECT text{0, -1, size, size - 1};
-    DrawTextW(dc, L"A", 1, &text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    // 1bpp mask: all zeros => the 32bpp colour bitmap is used as-is (fully opaque).
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
-    ICONINFO ii{TRUE, 0, 0, mask, color};
-    HICON icon = CreateIconIndirect(&ii);
-    if (mask) DeleteObject(mask);
-    DeleteObject(color);
-    return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
+// Loads the embedded application icon (src/app/app.rc) at an exact pixel size.
+// app.ico ships 16..256px frames, so Windows can hand out a native size for the
+// tray (SM_CXSMICON: 16/20/24/32 by DPI) and for the window (SM_CXICON: 32/48).
+// `owned` reports whether the caller must DestroyIcon the result: the fallback
+// is the shared stock icon, which must not be destroyed.
+HICON loadAppIcon(HINSTANCE instance, int size, bool& owned) {
+    if (size > 0) {
+        if (HICON icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON),
+                                                       IMAGE_ICON, size, size, LR_DEFAULTCOLOR))) {
+            owned = true;
+            return icon;
+        }
+    }
+    owned = false;
+    return LoadIconW(nullptr, IDI_APPLICATION);
 }
 
 void notify(App& app, const std::wstring& title, const std::wstring& text) {
@@ -292,14 +270,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = hostProc;
     wc.hInstance = instance;
     wc.lpszClassName = kHostClass;
+    const UINT systemDpi = GetDpiForSystem();
+    bool windowIconOwned = false, trayIconOwned = false;
+    app.icon = loadAppIcon(instance, GetSystemMetricsForDpi(SM_CXICON, systemDpi), windowIconOwned);
+    app.trayIcon = loadAppIcon(instance, GetSystemMetricsForDpi(SM_CXSMICON, systemDpi), trayIconOwned);
+    // The stock IDI_APPLICATION fallback is a shared icon and must not be freed.
+    const auto releaseIcons = [&]() {
+        if (trayIconOwned && app.trayIcon) DestroyIcon(app.trayIcon);
+        if (windowIconOwned && app.icon) DestroyIcon(app.icon);
+        app.trayIcon = nullptr;
+        app.icon = nullptr;
+    };
+    wc.hIcon = app.icon;
+    wc.hIconSm = app.trayIcon;
     RegisterClassExW(&wc);
     app.host = CreateWindowExW(0, kHostClass, L"ReadingAssistant", WS_OVERLAPPED, 0, 0, 0, 0,
                                nullptr, nullptr, instance, nullptr);
-    if (!app.host) return 1;
+    if (!app.host) {
+        releaseIcons();
+        return 1;
+    }
     g_app = &app;
 
     app.controller = new Controller(app.config, app.prompts, nullptr);
-    app.icon = makeTrayIcon();
     HomeHooks hooks;
     hooks.icon = app.icon;
     hooks.loadSettings = [&app]() {
@@ -356,6 +349,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     app.home = new HomeWindow(instance, app.controller, std::move(hooks));
     if (!app.popup->create()) {
         MessageBoxW(nullptr, L"无法创建浮窗窗口。", L"阅读助手", MB_OK | MB_ICONERROR);
+        releaseIcons();
         return 1;
     }
     app.controller->setNotify(app.popup->hwnd());
@@ -367,7 +361,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     app.nid.uID = 1;
     app.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     app.nid.uCallbackMessage = kTrayMessage;
-    app.nid.hIcon = app.icon;
+    app.nid.hIcon = app.trayIcon;
     wcscpy_s(app.nid.szTip, L"本地阅读助手 · 点击打开主界面");
     Shell_NotifyIconW(NIM_ADD, &app.nid);
 
@@ -403,7 +397,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     app.popup = nullptr;
     delete app.controller;
     app.controller = nullptr;
-    if (app.icon) DestroyIcon(app.icon);
+    releaseIcons();
     DestroyWindow(app.host);
     g_app = nullptr;
     if (instanceMutex) CloseHandle(instanceMutex);
