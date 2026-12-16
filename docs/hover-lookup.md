@@ -28,7 +28,8 @@
 
 - 2026-12-16：`tests/hover_tests.cpp` 已加入 `CMakeLists.txt` 与 CTest（测试名 `hover`），`scripts/build.ps1` 全量构建与 CTest 11/11 通过。
 - 2026-12-16（探针）：Edge 159 / Chrome 159 独立配置打开 `tests/fixtures/reading.html`，用 `SetCursorPos` 把指针移到 `trying` 上、无选区时调用 `ReaderProbe.exe --fixture`：新建浏览器未启用完整无障碍时第一次返回「请先选中文字」，Chrome 不重启第 2 次起成功；带 `--force-renderer-accessibility` 首次即成功（Edge 37.97 ms、Chrome 49.31 ms），取到 `trying` 与前后句语境。
-- 尚未完成：真人鼠标悬停后按热键的端到端；Rodel Reader WebView2 悬停（当前环境未找到安装）；多显示器/混合 DPI 下的指针坐标与浮窗锚点；无 TextPattern 的阅读器仍走手动粘贴。
+- 2026-12-16 晚（短语扩展端到端）：Edge 独立测试配置打开 `tests/fixtures/reading.html`，用 CDP 坐标 + `SetCursorPos` 把真实指针停在第二段 `He took her silence for granted.` 的 `granted` 上（确认前台窗口），主程序以 `READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json`、真实 `llama-server` 和测试钩子（与主热键相同的 `triggerCapture`）触发：日志 `hotkey fired` → `capture issue=0 ms=31` → `query tpl=phrase status=ok total_ms=361 first_ms=184 tokens=16`；浮窗截图标题为 `for granted`、模式为「短语」、词典区 `phr.（认为是）理所当然`、整句 `He took her silence for granted.`；`ReaderProbe.exe --fixture` 同期返回 `selected="granted"`、span [62,69)、`level=Full`、前后句完整、`clipboard_unchanged=true`、`focus=true`。此前记录的 issue=5 是自动化切换前台/焦点时的竞态，不是短语扩展缺陷。
+- 尚未完成：真人实体键盘按热键的端到端（测试钩子等价于无选区按主热键）；朗读听读的人工听感确认；Rodel Reader WebView2 悬停（当前环境未找到安装）；多显示器/混合 DPI 下的指针坐标与浮窗锚点；无 TextPattern 的阅读器仍走手动粘贴。
 
 ## 接入位置
 

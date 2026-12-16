@@ -348,3 +348,10 @@
 - **决定**：默认不再占用第二个全局热键。`Config::hoverHotkey` 默认改为空（与主 `hotkey` 共用）；主热键流程：有选区先读选区 → 没有选区就悬停读取指针下单词及前后句（含词典短语扩展）→ 仍读不到走现有提示/手动表单，后续接 OCR 兜底。
 - **兼容**：`hoverHotkey` 仍可在配置文件/设置页单独设置（只读指针、不读选区，不能与主键相同）；留空提示文案改为「与主取词快捷键共用」；`main.cpp` 空值时日志 `hover=disabled` 且不注册第二热键。当前本机配置 `%APPDATA%\ReadingAssistant\config.json` 的 `hoverHotkey` 已置空（`hotkey` 保持 `ctrl+q`）。
 - **测试**：`settings_tests` / `home_tests` 更新默认值与提示文案断言；`.\scripts\build.ps1` CTest **12/12** 通过。已同步 `docs/hover-lookup.md`、`docs/user-manual.md`。
+
+## 2026-12-16 晚 · 悬停短语扩展端到端确认（Edge 真实页面 + 真实 llama-server）
+
+- **自动化方法**：独立测试配置 `build\edge-hover-test` 启动 Edge（`--force-renderer-accessibility --remote-debugging-port=9344`）打开 `tests/fixtures/reading.html`；CDP 取第二段 `He took her silence for granted.` 中 `granted` 的页面坐标，把窗口移到固定位置后重新取 `screenX/screenY + getBoundingClientRect` 并 `SetCursorPos` 到词中央（确认前台为 Edge）；主程序用沙盒 `APPDATA/LOCALAPPDATA` + `READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json` + 真实 `llama-server` 启动，`READING_ASSISTANT_TEST_HOOK=1` 的 `ReadingAssistant.TestHook` 消息触发与主热键相同的 `triggerCapture` 路径（等价于无选区按 `Ctrl+Q`）。
+- **探针**：`build\Release\ReaderProbe.exe --fixture` 返回 `issue=0 / verified=true / rect=true / focus=true / clipboard_unchanged=true`，`selected="granted"`，span [62,69)，`level=Full`，context 为前/本/后三句（`She found his attitude rather trying.\nHe took her silence for granted.\nShe saw him duck as a duck flew past.`），35.79 ms。
+- **主程序端到端日志**：`hotkey fired` → `capture issue=0 ms=31` → `query tpl=phrase status=ok total_ms=361 first_ms=184 tokens=16`（第二次复跑 capture 30 ms / 358 ms）；截图核对浮窗标题为 `for granted`、模式选中「短语」、词典区显示 `phr.（认为是）理所当然`、整句 `He took her silence for granted.`、耗时 0.36 s。
+- **结论**：此前 P2 报告的 issue=5 是自动化窗口未完成前台/焦点切换时的竞态，不是短语扩展逻辑问题；真实 Edge + 真实模型下最长短语命中、强制短语模式、词典区与语境均正常。朗读听读结果仍需负责人人工确认（本机未做听读验收）。
