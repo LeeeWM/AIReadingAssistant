@@ -1,1 +1,1 @@
-Translate this sentence into idiomatic Chinese on the first line. Then extract the core subject + verb + object in English, excluding ALL modifiers. Explain the modifiers briefly in Chinese. Avoid grammar labels.
+这是一句英语长难句，用户消息给出了整句。请输出三行：第一行完整译成自然中文（不要漏译任何从句）；第二行以“主干：”开头，只写核心主谓宾英文；第三行以“修饰：”开头，用简短中文说明修饰成分的作用。不要翻译“后一句”。

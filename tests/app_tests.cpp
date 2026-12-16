@@ -18,7 +18,7 @@ int main() {
         CHECK(s.snapshot.span == Span{30, 36});
 
         s = manual(L"granted", L"He took her silence for granted.");
-        CHECK(payloadOf(s.snapshot, "") == "idiom|原句：He took her silence for 【granted】.");
+        CHECK(payloadOf(s.snapshot, "") == "word|原句：He took her silence for 【granted】.");
         CHECK(s.snapshot.span == Span{24, 31});
 
         const Text ducks = L"She saw him duck as a duck flew past.";
@@ -42,7 +42,11 @@ int main() {
         CHECK(payloadOf(s.snapshot, "") == "dialogue|原句：【“How thoughtful,”】 she said, looking at the empty envelope.");
 
         s = manual(L"validity", L"By validity we mean that the conclusion follows from the premises.");
-        CHECK(payloadOf(s.snapshot, "") == "idiom|原句：By 【validity】 we mean that the conclusion follows from the premises.");
+        CHECK(payloadOf(s.snapshot, "") == "word|原句：By 【validity】 we mean that the conclusion follows from the premises.");
+
+        // Ordinary words after "to"/"by"/"of" are not idioms: they stay in word mode.
+        s = manual(L"pour", L"She began to pour milk into the cup.");
+        CHECK(payloadOf(s.snapshot, "") == "word|原句：She began to 【pour】 milk into the cup.");
 
         s = manual(L"bank", L"She sat on the bank and watched the current.");
         CHECK(payloadOf(s.snapshot, "") == "word|原句：She sat on the 【bank】 and watched the current.");
@@ -55,6 +59,7 @@ int main() {
 
         // Markers inside the original text must be neutralised, including angle brackets.
         CHECK(escapePayload(L"a<b>【c】") == "a＜b＞［c］");
+        CHECK(escapePayload(L"\uFFFC\nForeword\uFFFC") == "\nForeword");
         snap = bare(L"use <b> tags").snapshot;
         CHECK(buildPayload(snap).payload == "无语境，选中内容：use ＜b＞ tags");
 

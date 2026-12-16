@@ -1,1 +1,1 @@
-Explain the marked word's meaning here in one short Chinese line, following any definition in the sentence. For idioms give the meaning of the whole expression and quote the collocation. Don't repeat the input.
+用一句中文解释【】中单词在原句语境中的意思（不是词典义）：先写最贴切的中文释义，再写“，指……”说明它在句中具体指什么。结合句中搭配和线索判断词义，不要按词典第一义项作答；是固定搭配时直接写整体含义。不超过45字，一行，不翻译整句。

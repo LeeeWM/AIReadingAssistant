@@ -55,14 +55,6 @@ std::vector<View> tokens(View s) {
     return out;
 }
 
-bool preposition(View token) {
-    const std::wstring t = lower(token);
-    for (View p : {L"at", L"by", L"in", L"on", L"with", L"to", L"for", L"of", L"from", L"out",
-                   L"into", L"off"})
-        if (t == p) return true;
-    return false;
-}
-
 std::string modeName(Mode m) {
     switch (m) {
     case Mode::Word: return "word";
@@ -127,6 +119,7 @@ std::string escapePayload(View text) {
         switch (c) {
         case 0x3010: out += 0xFF3B; break; // 【 -> ［
         case 0x3011: out += 0xFF3D; break; // 】 -> ］
+        case 0xFFFC: break;                // UIA object-replacement markers carry no text
         case L'<': out += 0xFF1C; break;
         case L'>': out += 0xFF1E; break;
         default: out += c;
@@ -194,9 +187,6 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
             const std::wstring previous = before.empty() ? std::wstring() : std::wstring(before.back()) + L" ";
             const std::wstring following = after.empty() ? std::wstring() : L" " + std::wstring(after.front());
             out.payload += "\n局部片段：" + escapePayload(previous) + target + escapePayload(following);
-        } else if (snapshot.mode == Mode::Word) {
-            const auto before = tokens(left);
-            if (!before.empty() && preposition(before.back())) out.templateName = "idiom";
         } else if (snapshot.mode == Mode::Phrase &&
                    selected.find_first_of(L"“”\"") != View::npos) {
             out.templateName = "dialogue";

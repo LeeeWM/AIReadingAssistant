@@ -79,9 +79,6 @@ def fixture(case, probe=None):
             previous = left.split()[-1]+" " if left.split() else ""
             following = " "+right.split()[0] if right.split() else ""
             data += "\n局部片段："+esc(previous)+target+esc(following)
-        elif mode == "word" and left.split() and left.split()[-1].lower() in {
-                "at", "by", "in", "on", "with", "to", "for", "of", "from", "out", "into", "off"}:
-            template = "idiom"
         elif mode == "phrase" and any(c in word for c in '“”"'):
             template = "dialogue"
     return data, [offset, offset+units(word)], template

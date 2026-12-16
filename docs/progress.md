@@ -185,3 +185,11 @@
 - **替换**：旧 `SettingsWindow`（`settings.cpp` 只保留 `validateSettings`/`SettingsValues`）与 `learning_ui.*` 由主窗口取代；`Popup` 改为经 `setLibraryOpener`/`setDataChanged` 回调打开生词本并刷新数据。
 - **验证**：`.\scripts\build.ps1` 9/9 CTest 通过（新增 home），`python -m unittest discover -s tests` 28 条通过。测试钩子 `READING_ASSISTANT_TEST_HOOK=1` 下以 `RegisterWindowMessage("ReadingAssistant.Home")`（wParam 为分区号）配合 `build\home_profile_test.ps1` 与独立 APPDATA 样例库截图核对：四个分区、点击选行、搜索筛选（1/6 条）、无效输入的错误提示与样例数据下的长文本换行（本地 `build\hub-*.png`，不入库）。
 - **未验证 / 限制**：真实鼠标键盘下的拖动、边缘缩放、滚动条拖拽与托盘单击焦点切换（自动化用 PostMessage 点击 + 截图核对）；浅色主题与高 DPI 缩放下的截图核对；主窗口内「加载模型/卸载模型」按钮未在真实 `llama-server` 上点击验证（走与托盘相同的 `Controller::requestLoad/requestUnload`）。
+
+## 2026-12-16 · 修复悬停查词回复复述邻句与格式混乱
+
+- **复现**：Edge 页面悬停 `posthumous`（完整语境带入「后一句」与 `Foreword` 标题前缀）时，4B 在旧英文 `word.txt` 下原样复述「后一句：It is not a history…」，耗时约 1.18 s；`history` 记录与缓存均可见同答案。另发现单字前出现 `to/by/of` 等介词就被改派 `idiom` 模板，导致 `pour`、`axe` 等普通动词返回整句翻译夹带英文原句。
+- **修复**：重写 `prompts/common.txt`（只处理「原句/整句」，禁止复述邻句、输出标签或保留【】）、`prompts/word.txt`（中文单行“中文释义，指……”，强调按语境取熟词生义与固定搭配）与 `prompts/sentence.txt`（固定三行：完整译文 / 主干 / 修饰）；移除 `src/query/prompt.cpp` 与 `benchmarks/run.py` 中 Word 模式按前置介词改派 `idiom` 的规则；`escapePayload` 忽略 UIA 的 U+FFFC 占位符。
+- **实测**：`ReaderAsk` 与 `benchmarks/run.py --managed 4b` 复测同句与 140 条质量集：同一载荷由复述邻句变为“死后产生的，指马克思思想在作者去世后继续产生的影响。”；140/140 `ok`，人工复核 138/140（`s03`、`l02` 仍失败），提示词版本 `2b7e50516bcc`，记录更新在 `benchmarks/phase4-review.json` 与 `docs/quality-report.md`。
+- **测试**：`tests/app_tests.cpp` 更新 `granted`/`validity` 改回 `word` 模板、新增 `pour` 与 U+FFFC 转义断言；`scripts/build.ps1` 9/9 CTest 通过，`python -m unittest discover -s tests` 28 条通过。
+- **未验证**：真实 Edge/Chrome 页面再次悬停点击热键复测（本轮以相同载荷直连本机 llama-server 复现与验证）；9B 与其他温度未用新提示词重跑。
