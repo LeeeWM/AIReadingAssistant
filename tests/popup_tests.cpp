@@ -10,7 +10,8 @@ using namespace reader::app;
 namespace cmd {
 constexpr int kWord = 1, kPhrase = 2, kSentence = 3, kNuance = 4, kConcept = 5;
 constexpr int kContext = 6, kCopy = 7, kStop = 8, kRetry = 9, kSave = 10, kLearning = 11;
-constexpr int kPin = 12, kClose = 13, kManual = 14, kLoad = 17, kMore = 18;
+constexpr int kPin = 12, kClose = 13, kManual = 14, kRun = 15, kManualClose = 16;
+constexpr int kLoad = 17, kMore = 18;
 } // namespace cmd
 
 namespace {
@@ -320,6 +321,66 @@ int main() {
     Popup quiet(GetModuleHandleW(nullptr), nullptr);
     quiet.testInject(1);
     CHECK(quiet.testLayout().hits.empty());
+
+    // ---- manual query form: dark fields, one primary button, no wall of instructions ----
+    {
+        popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
+        auto manual = popup.testLayout();
+        CHECK(manual.width == 430);
+        CHECK(manual.hint.empty());                 // nothing repeated under or above the fields
+        const Popup::ProbeHit* run = find(manual, cmd::kRun);
+        const Popup::ProbeHit* close = find(manual, cmd::kManualClose);
+        CHECK(run != nullptr && close != nullptr);
+        CHECK(run->label == L"查询" && close->label == L"关闭");
+        CHECK(run->primary);                        // 查询 is the primary button
+        CHECK(!close->primary);
+        CHECK(run->enabled && close->enabled);
+        CHECK(run->rect.bottom - run->rect.top >= 32);
+        CHECK(run->rect.right <= close->rect.left);
+        CHECK(close->rect.right == manual.width - 14);
+        // Exactly the two buttons: no third control and no hint row collapsed under them.
+        CHECK(manual.hits.size() == 2);
+
+        // A real notice (capture issue / validation error) still has its own line above the
+        // fields and pushes the form down without moving the buttons out of the window.
+        popup.testOpenManual(L"trying", L"She found his attitude rather trying.",
+                             L"原句里有多处匹配，请在原句中划选目标");
+        auto noticed = popup.testLayout();
+        CHECK(noticed.hint == L"原句里有多处匹配，请在原句中划选目标");
+        CHECK(noticed.hits.size() == 2);
+        CHECK(noticed.height > manual.height);
+        CHECK(find(noticed, cmd::kRun)->primary);
+        CHECK(find(noticed, cmd::kRun)->rect.top > find(manual, cmd::kRun)->rect.top);
+        CHECK(find(noticed, cmd::kRun)->rect.right == find(manual, cmd::kRun)->rect.right);
+    }
+
+    // ---- manual field palette: dark fields on the dark popup, a light pair for the light one ----
+    {
+        const Popup::ManualPalette dark = Popup::manualPalette(true);
+        CHECK(dark.fill == RGB(0x0F, 0x16, 0x14));
+        CHECK(dark.ink == RGB(0xE6, 0xEF, 0xEC));
+        CHECK(dark.border == RGB(0x2C, 0x3A, 0x37));
+        CHECK(dark.focus == RGB(0x7F, 0xD9, 0xBD));
+        CHECK(dark.fill != RGB(0xFF, 0xFF, 0xFF));   // never the white system field
+        const Popup::ManualPalette light = Popup::manualPalette(false);
+        CHECK(light.fill == RGB(0xFF, 0xFF, 0xFF));
+        CHECK(light.ink == RGB(0x14, 0x20, 0x1D));
+        CHECK(light.border == RGB(0xCF, 0xDC, 0xD8));
+        CHECK(light.focus == RGB(0x2F, 0x8F, 0x78));
+        // The two themes really are separate palettes in both directions.
+        CHECK(light.fill != dark.fill && light.ink != dark.ink);
+        CHECK(light.border != dark.border && light.focus != dark.focus);
+    }
+
+    // ---- Ctrl+Enter submits from either field; plain Enter only from the one-line field ----
+    {
+        CHECK(Popup::manualSubmitKey(VK_RETURN, true, true));
+        CHECK(Popup::manualSubmitKey(VK_RETURN, true, false));     // Ctrl+Enter in 原句
+        CHECK(Popup::manualSubmitKey(VK_RETURN, false, true));     // plain Enter in 所选文字
+        CHECK(!Popup::manualSubmitKey(VK_RETURN, false, false));   // newline in 原句 stays one
+        CHECK(!Popup::manualSubmitKey('A', true, true));
+        CHECK(!Popup::manualSubmitKey(VK_ESCAPE, true, true));
+    }
 
     std::cout << checks << " popup checks passed\n";
     return 0;

@@ -38,8 +38,8 @@ int main() {
         noContext.mode = Mode::Concept;
         CHECK(buildPayload(noContext).templateName == "concept");
 
-        CHECK(label(Mode::Nuance) == L"文学细读");
-        CHECK(label(Mode::Concept) == L"学术概念");
+        CHECK(label(Mode::Nuance) == L"细读");
+        CHECK(label(Mode::Concept) == L"概念");
 
         PromptSet set;
         std::string error;
@@ -220,6 +220,12 @@ int main() {
             CHECK(store.clearCache());
             CHECK(!store.cacheLookup(fields, &answer));
             CHECK(store.history().size() == 3 && store.vocabulary().size() == 2);
+
+            // The 怎么用 flag lives in the meta table: one successful lookup sets it once.
+            CHECK(!store.lookedUp());
+            CHECK(store.markLookedUp());
+            CHECK(store.lookedUp());
+            CHECK(!store.markLookedUp());          // already set: no second write
         }
         {
             // Reopen from disk: entries and settings survive.
@@ -227,6 +233,7 @@ int main() {
             CHECK(reopened.ready());
             CHECK(reopened.settings().historyEnabled && reopened.settings().cacheEnabled);
             CHECK(!reopened.settings().saveSentence);
+            CHECK(reopened.lookedUp());
             CHECK(reopened.history().size() == 3);
             CHECK(reopened.history()[0].selected == "for granted");
             CHECK(reopened.vocabulary().size() == 2);

@@ -53,5 +53,16 @@
     "footerRuleY": 249,
     "accentTop": 258,
     "accentBottom": 289
+  },
+  {
+    "shot": "popup-manual",
+    "scenario": 10,
+    "width": 430,
+    "height": 287,
+    "clientWidth": 430,
+    "clientHeight": 287,
+    "footerRuleY": -1,
+    "accentTop": 211,
+    "accentBottom": 272
   }
 ]

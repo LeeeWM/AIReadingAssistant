@@ -51,7 +51,7 @@ private:
         CmdExport, CmdClear, CmdDelete, CmdSaveNote,
         CmdToggleHistory, CmdToggleSentence, CmdToggleCache,
         CmdModeResident, CmdModeEco, CmdModeManual,
-        CmdTemp02, CmdTemp04, CmdTemp07,
+        CmdTemp02, CmdTemp04, CmdTemp07, CmdToggleAdvanced,
         CmdSaveSettings, CmdOpenFolder,
         CmdVocabItem, CmdHistoryItem
     };
@@ -184,6 +184,10 @@ private:
     SettingsValues settingsCurrent_{};
     LifecycleMode pendingLifecycle_{LifecycleMode::Resident};
     std::wstring settingsError_;
+    // 高级 group of the settings page (sampling temperature), collapsed until opened.
+    home::SettingsView settingsView_{};
+    // A lookup has finished successfully at least once: the 怎么用 card folds away.
+    bool lookedUp_{};
 
     // transient message in the header
     std::wstring flash_;

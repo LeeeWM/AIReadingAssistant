@@ -61,6 +61,12 @@ public:
     bool setCacheEnabled(bool enabled);
     bool setSaveSentence(bool enabled);
 
+    // One-time onboarding flag kept in the meta table: true once a lookup has finished
+    // successfully, whatever the history / cache settings are. The hub window uses it to
+    // fold the 怎么用 card away. Returns true only when the stored value actually changed.
+    bool lookedUp() const { std::lock_guard lock(mutex_); return lookedUp_; }
+    bool markLookedUp();
+
     bool recordHistory(HistoryEntry entry);
     bool addVocabulary(VocabEntry entry);
     bool updateNote(std::string_view id, std::string_view note);
@@ -90,6 +96,7 @@ private:
 
     std::filesystem::path path_;
     Settings settings_;
+    bool lookedUp_{};
     std::vector<HistoryEntry> history_;
     std::vector<VocabEntry> vocab_;
     std::vector<CacheEntry> cache_;

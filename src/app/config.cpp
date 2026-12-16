@@ -64,11 +64,11 @@ const char* lifecycleModeKeyUtf8(LifecycleMode mode) {
 
 std::wstring lifecycleModeLabel(LifecycleMode mode) {
     switch (mode) {
-    case LifecycleMode::Resident: return L"常驻";
-    case LifecycleMode::Eco: return L"节能";
-    case LifecycleMode::Manual: return L"手动";
+    case LifecycleMode::Resident: return L"始终就绪";
+    case LifecycleMode::Eco: return L"空闲时释放显存";
+    case LifecycleMode::Manual: return L"手动加载";
     }
-    return L"常驻";
+    return L"始终就绪";
 }
 
 bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out) {

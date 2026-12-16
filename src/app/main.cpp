@@ -181,11 +181,11 @@ void showTrayMenu(App& app) {
                 kMenuUnload, L"卸载模型");
     HMENU modeMenu = CreatePopupMenu();
     AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Resident ? MF_CHECKED : 0),
-                kMenuModeResident, L"常驻（默认，留在显存）");
+                kMenuModeResident, L"始终就绪（默认，留在显存）");
     AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Eco ? MF_CHECKED : 0),
-                kMenuModeEco, L"节能（空闲后卸载，下次查询提示加载）");
+                kMenuModeEco, L"空闲时释放显存（空闲后卸载，下次查询提示加载）");
     AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Manual ? MF_CHECKED : 0),
-                kMenuModeManual, L"手动（由读者决定加载和卸载）");
+                kMenuModeManual, L"手动加载（由读者决定加载和卸载）");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modeMenu), L"运行模式");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");

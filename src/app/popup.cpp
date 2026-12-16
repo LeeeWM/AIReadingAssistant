@@ -18,8 +18,6 @@ constexpr UINT_PTR kHintTimer = 3;
 constexpr UINT kEditTargetId = 101;
 constexpr UINT kEditContextId = 102;
 constexpr UINT kHintDelayMs = 300;
-constexpr wchar_t kManualHintDefault[] =
-    L"粘贴原句后点击「查询」。在「原句」里用鼠标选中目标词，可指明同句重复词的位置。";
 constexpr wchar_t kSavedLabel[] = L"已收藏 ✓";
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -86,6 +84,7 @@ Popup::Theme Popup::readTheme() {
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
     Theme t{};
+    t.dark = light == 0;
     if (light) {
         t.bg = RGB(0xFA, 0xF9, 0xF4); t.ink = RGB(0x1F, 0x2A, 0x26);
         t.muted = RGB(0x63, 0x72, 0x6D); t.subtle = RGB(0x92, 0xA0, 0x9A);
@@ -106,6 +105,22 @@ Popup::Theme Popup::readTheme() {
         t.menuBg = RGB(0x21, 0x2D, 0x2A);
     }
     return t;
+}
+
+// The two manual-query fields are native EDIT children whose background comes from
+// WM_CTLCOLOREDIT; the frame is drawn by the popup itself (the children carry no border).
+Popup::ManualPalette Popup::manualPalette(bool dark) {
+    if (dark) {
+        return {RGB(0x0F, 0x16, 0x14), RGB(0xE6, 0xEF, 0xEC),
+                RGB(0x2C, 0x3A, 0x37), RGB(0x7F, 0xD9, 0xBD)};
+    }
+    return {RGB(0xFF, 0xFF, 0xFF), RGB(0x14, 0x20, 0x1D),
+            RGB(0xCF, 0xDC, 0xD8), RGB(0x2F, 0x8F, 0x78)};
+}
+
+bool Popup::manualSubmitKey(UINT vk, bool ctrlDown, bool oneLineField) {
+    if (vk != VK_RETURN) return false;
+    return ctrlDown || oneLineField;
 }
 
 Popup::Popup(HINSTANCE instance, Controller* controller)
@@ -131,6 +146,7 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
 
 Popup::~Popup() {
     destroyFonts();
+    if (fieldBrush_) { DeleteObject(fieldBrush_); fieldBrush_ = nullptr; }
     if (editTarget_) DestroyWindow(editTarget_);
     if (editContext_) DestroyWindow(editContext_);
     if (hwnd_) DestroyWindow(hwnd_);
@@ -172,16 +188,23 @@ bool Popup::create() {
     dpi_ = GetDpiForWindow(hwnd_);
     if (!dpi_) dpi_ = 96;
     createFonts();
-    editTarget_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+    // Borderless EDIT children: the frame is drawn by the popup (drawField) and the
+    // background comes from WM_CTLCOLOREDIT, so the fields match the dark/light theme
+    // instead of the square white system field.
+    editTarget_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                   0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(INT_PTR(kEditTargetId)),
                                   instance_, nullptr);
-    editContext_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                   WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL,
+    editContext_ = CreateWindowExW(0, L"EDIT", L"",
+                                   WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                                    0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(INT_PTR(kEditContextId)),
-                                   instance_, nullptr);
+                                  instance_, nullptr);
     if (!editTarget_ || !editContext_) return false;
     SendMessageW(editTarget_, WM_SETFONT, WPARAM(fontBody_), TRUE);
     SendMessageW(editContext_, WM_SETFONT, WPARAM(fontBody_), TRUE);
+    // The fields have no border of their own, so the text needs its own inset.
+    for (HWND edit : {editTarget_, editContext_})
+        SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                     MAKELPARAM(sc(8), sc(8)));
     SetWindowSubclass(editTarget_, &Popup::editProc, 1, DWORD_PTR(this));
     SetWindowSubclass(editContext_, &Popup::editProc, 2, DWORD_PTR(this));
     return true;
@@ -348,24 +371,27 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     if (screen_ == Screen::Manual) {
         L.width = sc(430);
         const int content = L.width - 2 * PAD;
-        int y = PAD + lineHeight(dc, fontHeading_) + sc(8);
-        y += textHeight(dc, fontSmall_, manualHint_, content, true) + sc(12);
-        y += lineHeight(dc, fontSmall_) + sc(4);
-        L.editTarget = {PAD, y, L.width - PAD, y + sc(26)};
-        y += sc(26) + sc(10);
-        y += lineHeight(dc, fontSmall_) + sc(4);
-        L.editContext = {PAD, y, L.width - PAD, y + sc(84)};
-        y += sc(84) + sc(8);
-        y += textHeight(dc, fontSmall_, L"在「原句」里用鼠标选中目标词，可指明同句重复词的位置。", content, true) + sc(10);
-        const int btnH = sc(28);
-        const int w2 = textWidth(dc, fontChip_, L"关闭") + sc(22);
-        const int w1 = textWidth(dc, fontChip_, L"查询") + sc(22);
-        const RECT close{PAD, 0, 0, 0};
-        (void)close;
-        const RECT r2{L.width - PAD - w2, y, L.width - PAD, y + btnH};
-        const RECT r1{r2.left - GAP - w1, y, r2.left - GAP, y + btnH};
-        L.hits.push_back({r1, CmdRun});
-        L.hits.push_back({r2, CmdManualClose});
+        int y = PAD + lineHeight(dc, fontHeading_) + sc(10);
+        // Only a real notice (a capture issue or a validation error) is shown; the old
+        // wallpaper of instructions under the fields is gone.
+        L.manualHint.clear();
+        if (!manualHint_.empty()) {
+            L.manualHint = manualHint_;
+            y += textHeight(dc, fontSmall_, manualHint_, content, true) + sc(10);
+        }
+        y += lineHeight(dc, fontSmall_) + sc(6);
+        L.editTarget = {PAD, y, L.width - PAD, y + sc(30)};
+        y += sc(30) + sc(14);
+        y += lineHeight(dc, fontSmall_) + sc(6);
+        L.editContext = {PAD, y, L.width - PAD, y + sc(88)};
+        y += sc(88) + sc(16);
+        const int btnH = sc(34);
+        const int wClose = textWidth(dc, fontChip_, L"关闭") + sc(24);
+        const int wRun = textWidth(dc, fontChip_, L"查询") + sc(38);
+        const RECT rClose{L.width - PAD - wClose, y, L.width - PAD, y + btnH};
+        const RECT rRun{rClose.left - GAP - wRun, y, rClose.left - GAP, y + btnH};
+        L.hits.push_back({rRun, CmdRun, L"查询", true, true});      // the primary button
+        L.hits.push_back({rClose, CmdManualClose, L"关闭", true});
         hits_ = L.hits;
         L.height = y + btnH + PAD;
         return L;
@@ -687,6 +713,18 @@ void Popup::drawCheck(HDC dc, int left, int centerY, COLORREF color) const {
     DeleteObject(pen);
 }
 
+// The EDIT children have no border of their own: their background is painted from
+// WM_CTLCOLOREDIT and this 1px frame is drawn by the popup, one logical pixel outside the
+// control. The focused field gets the brighter outline.
+void Popup::drawField(HDC dc, const RECT& inner, HWND edit) const {
+    const ManualPalette palette = manualPalette(theme_.dark);
+    RECT frame = inner;
+    InflateRect(&frame, sc(1), sc(1));
+    const bool focused = edit && GetFocus() == edit;
+    fillRound(dc, frame, sc(7), palette.fill);                 // rounded field background
+    strokeRound(dc, frame, sc(7), focused ? palette.focus : palette.border);
+}
+
 // Footer button: flat pill (hover + pressed background) or the single primary button.
 void Popup::drawPill(HDC dc, const Hit& hit, bool primary) {
     const bool hovered = hit.enabled && hit.cmd == hoverCmd_;
@@ -779,23 +817,26 @@ void Popup::paint(HDC target) {
     } else if (screen_ == Screen::Manual) {
         RECT title{PAD, PAD, rc.right - PAD, PAD + lineHeight(dc, fontHeading_)};
         drawText(dc, fontHeading_, L"手动查询", title, theme_.ink, DT_SINGLELINE);
-        int y = title.bottom + sc(8);
+        int y = title.bottom + sc(10);
         const int content = L.width - 2 * PAD;
-        const int hintH = textHeight(dc, fontSmall_, manualHint_, content, true);
-        RECT hint{PAD, y, L.width - PAD, y + hintH};
-        drawText(dc, fontSmall_, manualHint_, hint, manualError_ ? theme_.error : theme_.muted, DT_WORDBREAK);
-        y += hintH + sc(12);
+        if (!manualHint_.empty()) {
+            const int hintH = textHeight(dc, fontSmall_, manualHint_, content, true);
+            RECT hint{PAD, y, L.width - PAD, y + hintH};
+            drawText(dc, fontSmall_, manualHint_, hint, manualError_ ? theme_.error : theme_.muted,
+                     DT_WORDBREAK);
+            y += hintH + sc(10);
+        }
         RECT label1{PAD, y, L.width - PAD, y + lineHeight(dc, fontSmall_)};
         drawText(dc, fontSmall_, L"所选文字", label1, theme_.muted, DT_SINGLELINE);
-        RECT label2{PAD, L.editContext.top - sc(4) - lineHeight(dc, fontSmall_), L.width - PAD,
-                    L.editContext.top - sc(4)};
+        RECT label2{PAD, L.editContext.top - sc(6) - lineHeight(dc, fontSmall_), L.width - PAD,
+                    L.editContext.top - sc(6)};
         drawText(dc, fontSmall_, L"原句 / 上下文（可留空）", label2, theme_.muted, DT_SINGLELINE);
-        RECT hint2{PAD, L.editContext.bottom + sc(8), L.width - PAD,
-                   L.editContext.bottom + sc(8) + sc(18)};
-        drawText(dc, fontSmall_, L"在「原句」里用鼠标选中目标词，可指明同句重复词的位置。", hint2,
-                 theme_.muted, DT_WORDBREAK);
-        for (const auto& hit : L.hits)
-            drawButton(dc, hit, hit.cmd == CmdRun ? L"查询" : L"关闭", false);
+        drawField(dc, L.editTarget, editTarget_);
+        drawField(dc, L.editContext, editContext_);
+        for (const auto& hit : L.hits) {
+            if (hit.primary) drawPill(dc, hit, true);          // 查询 = primary button
+            else drawButton(dc, hit, hit.label, false);
+        }
     } else {
         paintResult(dc, L, rc);
     }
@@ -1177,7 +1218,9 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
     if (screen_ == Screen::Toast) KillTimer(hwnd_, kToastTimer);
     screen_ = Screen::Manual;
     manualError_ = false;
-    manualHint_ = hint.empty() ? std::wstring(kManualHintDefault) : hint;
+    // Only a real notice (capture issue / validation error) is shown; an empty hint means
+    // no instruction block above the fields.
+    manualHint_ = hint;
     SetWindowTextW(editTarget_, selected.c_str());
     SetWindowTextW(editContext_, context.c_str());
     HDC dc = GetDC(hwnd_);
@@ -1276,6 +1319,9 @@ void Popup::onUpdate(const Update& u) {
         if (u.phase == Phase::Done) cacheHit_ = u.cacheHit;
         if (u.phase == Phase::Done && haveSnapshot_ && store_ && !body_.empty()) {
             try {
+                // One successful lookup is enough to fold the 怎么用 card away, whatever
+                // the history / cache switches say.
+                if (store_->markLookedUp() && dataChanged_) dataChanged_();
                 storage::HistoryEntry entry;
                 entry.mode = modeKey(snapshot_.mode);
                 entry.selected = utf8(snapshot_.selected);
@@ -1309,6 +1355,29 @@ void Popup::testInject(int scenario) {
     screen_ = Screen::Result;
 
     const std::wstring tryingContext = L"The plan looked simple. She found his attitude rather trying. Nobody argued.";
+    if (scenario == 10) {                  // the manual query form, filled in
+        screen_ = Screen::Manual;
+        manualError_ = false;
+        manualHint_.clear();
+        snapshot_.selected = L"trying";
+        snapshot_.context = tryingContext;
+        if (hwnd_) {
+            SetWindowTextW(editTarget_, L"trying");
+            SetWindowTextW(editContext_, tryingContext.c_str());
+            HDC dc = GetDC(hwnd_);
+            const Layout L = computeLayout(dc);
+            ReleaseDC(hwnd_, dc);
+            syncEditVisibility(L);
+            resizeTo(L.width, L.height, false);
+            clampIntoWorkArea(L.width, L.height);
+            ShowWindow(hwnd_, SW_SHOW);
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetForegroundWindow(hwnd_);
+            SetFocus(editContext_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
     const std::wstring handleContext = L"The door was locked. She turned the handle slowly. Nobody answered.";
     const std::wstring posthumousContext =
         L"He is not a historian. He studies the posthumous influence of Marx. That is all.";
@@ -1399,6 +1468,21 @@ void Popup::testOpenMenu(bool open) {
     menuOpen_ = open;
 }
 
+void Popup::testOpenManual(const std::wstring& selected, const std::wstring& context,
+                           const std::wstring& hint) {
+    if (!testHook_) return;
+    snapshot_ = Snapshot{};
+    haveSnapshot_ = false;
+    body_.clear(); error_.clear(); notice_.clear(); toast_.clear();
+    manualError_ = !hint.empty();
+    manualHint_ = hint;
+    menuOpen_ = contextOpen_ = pinned_ = false;
+    hoverCmd_ = pressedCmd_ = hintCmd_ = CmdNone;
+    screen_ = Screen::Manual;
+    snapshot_.selected = selected;
+    snapshot_.context = context;
+}
+
 void Popup::testSetAnswer(const std::wstring& body) {
     if (!testHook_) return;
     body_ = body;
@@ -1424,8 +1508,9 @@ Popup::ProbeLayout Popup::testLayout() {
     out.height = L.height;
     out.footer = L.footer;
     out.divider = L.footerDivider;
+    out.hint = L.manualHint;
     for (const auto& hit : L.hits)
-        out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled});
+        out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled, hit.primary});
     for (const auto& block : L.blocks)
         if (block.kind == BlockBody)
             out.rows.push_back({block.style, block.label, block.text, block.r.top, block.r.bottom,
@@ -1439,9 +1524,16 @@ LRESULT CALLBACK Popup::editProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR,
     auto* self = reinterpret_cast<Popup*>(ref);
     if (msg == WM_KEYDOWN) {
         if (w == VK_ESCAPE) { self->hide(); return 0; }
-        if (w == VK_RETURN && h == self->editTarget_) { self->execute(CmdRun); return 0; }
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (manualSubmitKey(UINT(w), ctrl, h == self->editTarget_)) {
+            self->execute(CmdRun);      // Ctrl+Enter in either field, plain Enter in 所选文字
+            return 0;
+        }
     }
     if (msg == WM_CHAR && w == 27) return 0;
+    // The field frame belongs to the popup, so focus moving between the two edits repaints it.
+    if ((msg == WM_SETFOCUS || msg == WM_KILLFOCUS) && self && self->hwnd_)
+        InvalidateRect(self->hwnd_, nullptr, FALSE);
     return DefSubclassProc(h, msg, w, l);
 }
 
@@ -1467,6 +1559,23 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_CTLCOLOREDIT: {
+        // The two manual-query edits are native controls: their background and text colour
+        // come from here (no white system field on the dark popup).
+        HDC dc = reinterpret_cast<HDC>(w);
+        const ManualPalette palette = manualPalette(theme_.dark);
+        if (fieldBrush_ && fieldBrushColor_ != palette.fill) {
+            DeleteObject(fieldBrush_);
+            fieldBrush_ = nullptr;
+        }
+        if (!fieldBrush_) {
+            fieldBrush_ = CreateSolidBrush(palette.fill);
+            fieldBrushColor_ = palette.fill;
+        }
+        SetBkColor(dc, palette.fill);
+        SetTextColor(dc, palette.ink);
+        return reinterpret_cast<LRESULT>(fieldBrush_);
+    }
     case WM_APP + 30:
         if (testHook_) execute(int(w));
         return 0;
@@ -1567,7 +1676,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
             if (screen_ == Screen::Result && !pinned_) {
                 hide();
                 if (controller_) controller_->cancel();
-            } else if (screen_ == Screen::Manual) {
+            } else if (screen_ == Screen::Manual && !testHook_) {
+                // Screenshot runs drive the form from another process, so the test hook keeps
+                // it on screen while that process owns the foreground.
                 hide();
             }
         }
@@ -1599,6 +1710,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         createFonts();
         SendMessageW(editTarget_, WM_SETFONT, WPARAM(fontBody_), TRUE);
         SendMessageW(editContext_, WM_SETFONT, WPARAM(fontBody_), TRUE);
+        for (HWND edit : {editTarget_, editContext_})
+            SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                         MAKELPARAM(sc(8), sc(8)));
         const RECT* suggested = reinterpret_cast<const RECT*>(l);
         SetWindowPos(hwnd_, HWND_TOPMOST, suggested->left, suggested->top,
                      suggested->right - suggested->left, suggested->bottom - suggested->top,

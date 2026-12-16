@@ -21,7 +21,7 @@ struct ServiceStatus {
 
 // "ctrl+alt+q" -> "Ctrl + Alt + Q"
 std::wstring hotkeyDisplay(const std::wstring& hotkey);
-// word/phrase/sentence/nuance/concept -> Chinese label
+// word/phrase/sentence/nuance/concept -> Chinese label (单词/短语/句子/细读/概念)
 std::wstring modeLabel(const std::string& mode);
 // "2026-12-16 13:44:05" -> "12-16 13:44"
 std::wstring shortDate(const std::string& created);
@@ -37,4 +37,36 @@ std::vector<size_t> filterVocabulary(const std::vector<storage::VocabEntry>& ite
 std::wstring dictionaryStatus(const dictionary::Lexicon& lexicon, std::wstring* detail);
 std::wstring lifecycleHint(LifecycleMode mode);
 std::wstring vocabMeta(const storage::VocabEntry& entry);
+
+// ---- overview page ----
+// The three stat tiles share one width and sit exactly `gap` apart. Any leftover
+// pixel (the content width is rarely divisible by three) stays in the right margin,
+// so no tile is ever wider than its neighbours.
+struct TileRow {
+    RECT tiles[3]{};
+    int width{};
+    int gap{};
+};
+TileRow overviewTiles(int left, int right, int top, int height, int gap);
+// The 怎么用 card teaches the very first lookup: it folds away once one succeeded.
+// Existing history or vocabulary entries count as a successful lookup too, so a
+// profile created before the stored flag existed starts in the folded state.
+bool showHowTo(bool lookedUp, size_t historyCount, size_t vocabCount);
+// Headline of the card: 去任意英文页面选中一个词，按 {current shortcut}
+std::wstring howToHeadline(const std::wstring& hotkey);
+
+// ---- history list / detail ----
+// Second list line: the first line of the explanation, never the sentence again.
+std::wstring historySubtitle(const storage::HistoryEntry& entry);
+// The 语境 block is hidden when it only repeats the title.
+bool showHistoryContext(const storage::HistoryEntry& entry);
+
+// ---- settings page ----
+// Collapse state of the 高级 group (sampling temperature); collapsed until opened.
+struct SettingsView {
+    bool advancedOpen{false};
+};
+void toggleAdvanced(SettingsView& view);
+// Only 空闲时释放显存 asks for the idle minutes.
+bool showIdleMinutes(LifecycleMode mode);
 } // namespace reader::app::home

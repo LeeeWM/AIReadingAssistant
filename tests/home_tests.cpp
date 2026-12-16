@@ -13,12 +13,12 @@ int main() {
     CHECK(hotkeyDisplay(L"win+space") == L"Win + Space");
     CHECK(hotkeyDisplay(L"") == L"");
 
-    // --- mode labels ---
+    // --- mode labels (unified with the popup's 细读 / 概念 chips) ---
     CHECK(modeLabel("word") == L"单词");
     CHECK(modeLabel("phrase") == L"短语");
     CHECK(modeLabel("sentence") == L"句子");
-    CHECK(modeLabel("nuance") == L"文学细读");
-    CHECK(modeLabel("concept") == L"学术概念");
+    CHECK(modeLabel("nuance") == L"细读");
+    CHECK(modeLabel("concept") == L"概念");
     CHECK(modeLabel("other") == L"other");
 
     // --- short date / first line ---
@@ -43,7 +43,7 @@ int main() {
         const auto paused = describeService(ModelState::Ready, 2800, LifecycleMode::Eco,
                                             L"ctrl+alt+q", false, L"");
         CHECK(paused.detail.find(L"取词已暂停") != std::wstring::npos);
-        CHECK(paused.detail.find(L"节能") != std::wstring::npos);
+        CHECK(paused.detail.find(L"空闲时释放显存") != std::wstring::npos);
 
         const auto loading = describeService(ModelState::Loading, -1, LifecycleMode::Resident,
                                              L"ctrl+alt+q", true, L"");
@@ -114,7 +114,7 @@ int main() {
     }
 
     // --- lifecycle hints and vocabulary meta ---
-    CHECK(lifecycleHint(LifecycleMode::Resident).find(L"常驻") != std::wstring::npos);
+    CHECK(lifecycleHint(LifecycleMode::Resident).find(L"始终就绪") != std::wstring::npos);
     CHECK(lifecycleHint(LifecycleMode::Eco).find(L"空闲") != std::wstring::npos);
     CHECK(lifecycleHint(LifecycleMode::Manual).find(L"手动") == std::wstring::npos);
     storage::VocabEntry entry;
@@ -123,6 +123,114 @@ int main() {
     const std::wstring meta = vocabMeta(entry);
     CHECK(meta.find(L"短语") != std::wstring::npos);
     CHECK(meta.find(L"2026-12-16 13:44:05") != std::wstring::npos);
+
+    // --- overview stat tiles: equal widths, exactly 12 px apart ---
+    {
+        // 796 logical px is the overview content width at 1060 px / 96 dpi (not divisible
+        // by three), so this is the case that used to give the last tile an extra pixel.
+        const TileRow row = overviewTiles(238, 1034, 100, 88, 12);
+        CHECK(row.width == 257);
+        CHECK(row.gap == 12);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(row.tiles[i].right - row.tiles[i].left == row.width);
+            CHECK(row.tiles[i].top == 100 && row.tiles[i].bottom == 188);
+        }
+        CHECK(row.tiles[1].left - row.tiles[0].right == 12);
+        CHECK(row.tiles[2].left - row.tiles[1].right == 12);
+        CHECK(row.tiles[0].left == 238);
+        // The row never overflows the content width; the leftover pixel stays in the margin.
+        CHECK(row.tiles[2].right <= 1034 && 1034 - row.tiles[2].right < 3);
+        // A width divisible by three fills the row exactly.
+        const TileRow exact = overviewTiles(0, 3 * 200 + 2 * 12, 0, 88, 12);
+        CHECK(exact.width == 200 && exact.tiles[2].right == 624);
+        // Degenerate input never produces negative widths.
+        const TileRow tiny = overviewTiles(0, 10, 0, 88, 12);
+        CHECK(tiny.width == 1);
+    }
+
+    // --- 怎么用 folds away after the first successful lookup ---
+    {
+        CHECK(showHowTo(false, 0, 0));           // never looked up: the card teaches
+        CHECK(!showHowTo(true, 0, 0));           // stored flag from a lookup
+        CHECK(!showHowTo(false, 1, 0));          // existing history (older profile)
+        CHECK(!showHowTo(false, 0, 1));          // existing vocabulary (older profile)
+        CHECK(!showHowTo(true, 5, 5));
+        // The headline names the current shortcut, so a rebound key shows up here.
+        CHECK(howToHeadline(L"ctrl+alt+q") == L"去任意英文页面选中一个词，按 Ctrl + Alt + Q");
+        CHECK(howToHeadline(L"ctrl+shift+f5") == L"去任意英文页面选中一个词，按 Ctrl + Shift + F5");
+        CHECK(howToHeadline(L"") == L"去任意英文页面选中一个词");
+    }
+
+    // --- history list second line: first line of the explanation, not the sentence ---
+    {
+        storage::HistoryEntry h;
+        h.selected = "trying";
+        h.context = "She found his attitude rather trying.";
+        h.answer = "词性：adj.\n本句义：令人心烦的，难相处的\n整句：她觉得他的态度相当令人烦恼。";
+        CHECK(historySubtitle(h) == L"词性：adj.");        // never the original sentence
+        CHECK(historySubtitle(h) != L"She found his attitude rather trying.");
+        h.answer = "\n\n  第一行解释  \n第二行";
+        CHECK(historySubtitle(h) == L"第一行解释");
+        h.answer = "";                                     // empty answer falls back to context
+        CHECK(historySubtitle(h) == L"She found his attitude rather trying.");
+        h.answer = "\n \n";
+        h.context = "";
+        CHECK(historySubtitle(h).empty());
+
+        // 语境 is hidden when it only repeats the title.
+        h.context = "She found his attitude rather trying.";
+        h.selected = "She found his attitude rather trying.";
+        CHECK(!showHistoryContext(h));
+        h.context = "  She found his attitude rather trying.  ";   // surrounding blanks ignored
+        CHECK(!showHistoryContext(h));
+        h.context = "She found his attitude rather trying.";
+        h.selected = "trying";
+        CHECK(showHistoryContext(h));
+        h.context = "";
+        CHECK(!showHistoryContext(h));
+        h.context = "   ";
+        CHECK(!showHistoryContext(h));
+    }
+
+    // --- settings: 高级 group starts collapsed, 运行模式 labels, idle minutes only for Eco ---
+    {
+        SettingsView view;                                 // default state
+        CHECK(!view.advancedOpen);
+        toggleAdvanced(view);
+        CHECK(view.advancedOpen);
+        toggleAdvanced(view);
+        CHECK(!view.advancedOpen);
+
+        CHECK(showIdleMinutes(LifecycleMode::Eco));
+        CHECK(!showIdleMinutes(LifecycleMode::Resident));
+        CHECK(!showIdleMinutes(LifecycleMode::Manual));
+
+        // New names, unchanged storage keys.
+        CHECK(lifecycleModeLabel(LifecycleMode::Resident) == L"始终就绪");
+        CHECK(lifecycleModeLabel(LifecycleMode::Eco) == L"空闲时释放显存");
+        CHECK(lifecycleModeLabel(LifecycleMode::Manual) == L"手动加载");
+        CHECK(std::wstring(lifecycleModeKey(LifecycleMode::Resident)) == L"resident");
+        CHECK(std::wstring(lifecycleModeKey(LifecycleMode::Eco)) == L"eco");
+        CHECK(std::wstring(lifecycleModeKey(LifecycleMode::Manual)) == L"manual");
+        LifecycleMode parsed{};
+        CHECK(parseLifecycleMode(L"eco", &parsed) && parsed == LifecycleMode::Eco);
+        CHECK(parseLifecycleMode(L"manual", &parsed) && parsed == LifecycleMode::Manual);
+    }
+
+    // --- default shortcut Ctrl+Alt+Q, an existing user's config is kept ---
+    {
+        const Config defaults;
+        CHECK(defaults.hotkey == L"ctrl+alt+q");
+        // A config written by an older build (or one the user changed by hand) survives.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+q\",\"temperature\":0.4}", defaults);
+        CHECK(legacy.hotkey == L"ctrl+q");
+        CHECK(legacy.temperature == 0.4);
+        const Config own = parseConfigJson("{\"hotkey\":\"ctrl+alt+d\"}", defaults);
+        CHECK(own.hotkey == L"ctrl+alt+d");
+        // Nothing stored yet: the new default applies.
+        CHECK(parseConfigJson("{}", defaults).hotkey == L"ctrl+alt+q");
+        CHECK(parseConfigJson("{broken", defaults).hotkey == L"ctrl+alt+q");
+    }
 
     std::cout << checks << " home checks passed\n";
     return 0;

@@ -20,7 +20,7 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 
 1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）；也可不划选、把鼠标停在单词上直接按快捷键（悬停取词，见 [悬停取词](docs/hover-lookup.md)）。
 2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；模式行为 单词 / 短语 / 句子 │ 细读 / 概念（悬停有说明），底部固定单行工具栏：左侧「固定」「⋯」（查看原句 / 手动查询 / 打开生词本），右侧「复制」与唯一主按钮（收藏 / 已收藏 ✓ / 停止 / 重试 / 加载模型）；耗时与「缓存命中」显示在正文下方右侧。浮窗不抢焦点，获得焦点后 Esc 关闭、Ctrl+C 复制。「生词本」窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
-3. 右键托盘图标可「手动查询…」「设置…」「暂停取词」「卸载模型」「退出」。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（如 `ctrl+alt+q`）和温度（0–2），保存即生效。
+3. 右键托盘图标可「手动查询…」「设置…」「暂停取词」「卸载模型」「退出」。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（默认 `ctrl+alt+q`）、运行模式（始终就绪 / 空闲时释放显存 / 手动加载）和收在「高级」里的温度（0–2），保存即生效。
 4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件；离线词典放到 `%APPDATA%\ReadingAssistant\dictionary.json`（格式见 [离线词典格式](docs/dictionary-format.md)，未放置时省略 IPA/基础释义），学习数据保存在同目录 `learning.db`。
    日志：`%LOCALAPPDATA%\ReadingAssistant\app.log`（只有耗时、状态、模板名、token 数，不含阅读正文）。
 
@@ -31,7 +31,8 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 ```powershell
 .\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / home / popup / project / learning）
 python -m unittest discover -s tests -v # 仅仓库测试
-.\scripts\popup_shots.ps1               # 浮窗五态截图到 docs\design-brief\images\round2（仅测试钩子，不取词不加载模型）
+.\scripts\popup_shots.ps1               # 浮窗五态 + 手动查询表单截图到 docs\design-brief\images\round2（仅测试钩子，不取词不加载模型）
+.\scripts\home_shots.ps1                # 主窗口概览/历史/设置截图到同目录（首次使用与已查词两态，沙盒 APPDATA）
 ```
 
 ## 推理基准

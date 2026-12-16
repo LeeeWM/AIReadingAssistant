@@ -9,7 +9,9 @@ enum class LifecycleMode { Resident, Eco, Manual };
 
 const wchar_t* lifecycleModeKey(LifecycleMode mode);   // resident / eco / manual
 const char* lifecycleModeKeyUtf8(LifecycleMode mode);
-std::wstring lifecycleModeLabel(LifecycleMode mode);   // 常驻 / 节能 / 手动
+// User-facing names: 始终就绪 / 空闲时释放显存 / 手动加载. The stored keys stay unchanged,
+// so config.json written by an older build keeps its meaning.
+std::wstring lifecycleModeLabel(LifecycleMode mode);
 bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out);
 
 struct Config {

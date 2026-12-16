@@ -34,9 +34,19 @@ public:
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
 
+    // Palette of the two manual-query input fields, painted by the popup itself because the
+    // EDIT children carry no border. Pure so both themes can be asserted without a window.
+    struct ManualPalette { COLORREF fill, ink, border, focus; };
+    static ManualPalette manualPalette(bool dark);
+    // Manual form keyboard handling: Ctrl+Enter submits from either field, plain Enter only
+    // from the one-line field (the context box keeps its newline).
+    static bool manualSubmitKey(UINT vk, bool ctrlDown, bool oneLineField);
+
     // Layout probe: needs no window and never touches the screen. Only active when the
     // READING_ASSISTANT_TEST_HOOK hook is enabled.
-    struct ProbeHit { int cmd{}; RECT rect{}; std::wstring label; bool enabled{true}; };
+    struct ProbeHit {
+        int cmd{}; RECT rect{}; std::wstring label; bool enabled{true}; bool primary{};
+    };
     // One drawn answer row: style 0 = plain paragraph, 1 = grey label row, 2 = focus row.
     struct ProbeRow {
         int style{}; std::wstring label, text;
@@ -47,11 +57,15 @@ public:
         RECT footer{}, divider{};
         std::vector<ProbeHit> hits;
         std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
+        std::wstring hint;                     // manual form: the one-line notice above the fields
     };
     void testInject(int scenario);         // representative Result state, 1..9
     void testSetAnswer(const std::wstring& body);   // replaces the streamed answer
     void testSetMode(Mode mode);
     void testOpenMenu(bool open);
+    // Manual query form (Screen::Manual) with the given fields and optional notice.
+    void testOpenManual(const std::wstring& selected, const std::wstring& context,
+                        const std::wstring& hint);
     ProbeLayout testLayout();
 
 private:
@@ -62,7 +76,7 @@ private:
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
         CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18
     };
-    struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; };
+    struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
     // A block of text inside the body viewport, positioned in content coordinates.
     enum BlockKind { BlockContext = 0, BlockRule = 1, BlockDict = 2, BlockBody = 3, BlockTail = 4 };
     struct Block {
@@ -87,12 +101,14 @@ private:
         RECT footerDivider{}, footer{};
         RECT menu{};
         RECT hint{};
+        std::wstring manualHint{};      // manual form: notice text shown above the fields
         RECT editTarget{}, editContext{};
         std::vector<Hit> hits;
     };
     // Footer slot: cmd + label + whether it accepts clicks (greyed otherwise).
     struct Slot { int cmd{}; std::wstring label; bool enabled{true}; };
     struct Theme {
+        bool dark{};            // drives the manual form palette (see manualPalette)
         COLORREF bg{}, ink{}, muted{}, accent{}, line{}, hover{}, error{}, warn{};
         COLORREF pressed{};     // pressed background for flat buttons
         COLORREF subtle{};      // weakest gray: timing and cache hint
@@ -132,6 +148,8 @@ private:
     void drawEllipsis(HDC dc, const RECT& r, COLORREF color) const;
     void drawCheck(HDC dc, int left, int centerY, COLORREF color) const;
     void drawPill(HDC dc, const Hit& hit, bool primary);
+    // Hand-drawn frame of a manual input field (the EDIT child itself has no border).
+    void drawField(HDC dc, const RECT& inner, HWND edit) const;
     void drawChip(HDC dc, const RECT& pill, const std::wstring& label, bool active, int cmd);
     void drawMenuItem(HDC dc, const Hit& hit);
     std::wstring statusText() const;
@@ -169,6 +187,8 @@ private:
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
     HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{};
+    HBRUSH fieldBrush_{};              // WM_CTLCOLOREDIT background of the manual fields
+    COLORREF fieldBrushColor_{};
     UINT dpi_{96};
     static Theme readTheme();
     Theme theme_{};

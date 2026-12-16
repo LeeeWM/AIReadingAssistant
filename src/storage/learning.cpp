@@ -281,6 +281,7 @@ bool LearningStore::load() {
             else if (key == "cacheEnabled") parseBool(settings_.cacheEnabled);
             else if (key == "historyLimit") parseSize(settings_.historyLimit);
             else if (key == "cacheLimit") parseSize(settings_.cacheLimit);
+            else if (key == "lookedUp") parseBool(lookedUp_);
         }
     }
     history_.clear();
@@ -338,6 +339,14 @@ bool LearningStore::setSaveSentence(bool enabled) {
     const bool old = settings_.saveSentence;
     settings_.saveSentence = enabled;
     if (!writeSettings()) { settings_.saveSentence = old; return false; }
+    return true;
+}
+
+bool LearningStore::markLookedUp() {
+    std::lock_guard lock(mutex_);
+    if (lookedUp_ || !db_) return false;
+    if (!writeMeta("lookedUp", "1")) return false;
+    lookedUp_ = true;
     return true;
 }
 

@@ -119,7 +119,9 @@ int main() {
         CHECK(badMode2.lifecycle == LifecycleMode::Manual &&
               badMode2.idleUnloadMinutes == defaults.idleUnloadMinutes);
         CHECK(std::wstring(lifecycleModeKey(LifecycleMode::Eco)) == L"eco");
-        CHECK(lifecycleModeLabel(LifecycleMode::Manual) == L"手动");
+        CHECK(lifecycleModeLabel(LifecycleMode::Resident) == L"始终就绪");
+        CHECK(lifecycleModeLabel(LifecycleMode::Eco) == L"空闲时释放显存");
+        CHECK(lifecycleModeLabel(LifecycleMode::Manual) == L"手动加载");
         LifecycleMode parsedMode{};
         CHECK(parseLifecycleMode(L" Resident ", &parsedMode) && parsedMode == LifecycleMode::Resident);
         CHECK(!parseLifecycleMode(L"nope", &parsedMode));
@@ -166,7 +168,39 @@ int main() {
         CHECK(loaded.runtime.engine == L"C:/x/llama-server.exe");
         CHECK(loaded.runtime.model == L"C:/x/model.gguf");
         CHECK(loaded.promptsDir == L"C:/x/prompts");
-        CHECK(loaded.lifecycle == LifecycleMode::Manual && loaded.idleUnloadMinutes == 25);
+        // A file written by an older build (its own hotkey and an old lifecycle key) is
+        // read back as it is: the new default Ctrl+Alt+Q never overwrites a stored choice.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"hotkey\":\"ctrl+q\",\"temperature\":0.3,\"engine\":\"C:/x/llama-server.exe\","
+                   "\"vendor\":\"C:/x/vendor\",\"model\":\"C:/x/model.gguf\",\"prompts\":\"C:/x/prompts\","
+                   "\"lifecycle\":\"eco\",\"idle_unload_minutes\":5}";
+        }
+        const Config legacy = loadConfig();
+        CHECK(legacy.hotkey == L"ctrl+q");
+        CHECK(legacy.temperature == 0.3);
+        CHECK(legacy.lifecycle == LifecycleMode::Eco && legacy.idleUnloadMinutes == 5);
+        UINT legacyMods = 0, legacyVk = 0;
+        CHECK(parseHotkey(legacy.hotkey, &legacyMods, &legacyVk));
+        CHECK(legacyMods == MOD_CONTROL && legacyVk == 'Q');
+        // The rewritten file keeps the user's hotkey too.
+        {
+            std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
+            const std::string rewritten((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(rewritten.find("\"hotkey\": \"ctrl+q\"") != std::string::npos);
+            CHECK(rewritten.find("\"lifecycle\": \"eco\"") != std::string::npos);
+        }
+        // With no stored hotkey the new default applies.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"temperature\":0.2}";
+        }
+        const Config fresh = loadConfig();
+        CHECK(fresh.hotkey == L"ctrl+alt+q");
+        UINT mods3 = 0, vk3 = 0;
+        CHECK(parseHotkey(fresh.hotkey, &mods3, &vk3));
+        CHECK(mods3 == (MOD_CONTROL | MOD_ALT) && vk3 == 'Q');
+        CHECK(Config{}.hotkey == L"ctrl+alt+q");
 
         // A corrupt file falls back to defaults and is rewritten in normalised form.
         {

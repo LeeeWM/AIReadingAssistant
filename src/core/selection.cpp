@@ -319,8 +319,8 @@ View label(Mode m) {
     case Mode::Word: return L"单词";
     case Mode::Phrase: return L"短语";
     case Mode::Sentence: return L"句子";
-    case Mode::Nuance: return L"文学细读";
-    case Mode::Concept: return L"学术概念";
+    case Mode::Nuance: return L"细读";
+    case Mode::Concept: return L"概念";
     }
     return L"单词";
 }

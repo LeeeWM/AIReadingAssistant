@@ -98,6 +98,38 @@ class Phase5Tests(unittest.TestCase):
         storage = (ROOT / "src/storage/learning.cpp").read_text(encoding="utf8")
         self.assertIn("add(f.generation)", storage)
 
+    def test_round3_interface_fixes(self):
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf8")
+        popup_h = (ROOT / "src/app/popup.h").read_text(encoding="utf8")
+        # Manual query: themed fields (WM_CTLCOLOREDIT + a frame drawn by the popup), no
+        # duplicated instruction block, primary 查询 button, Ctrl+Enter submits.
+        for needle in ["WM_CTLCOLOREDIT", "manualPalette", "drawField", "manualSubmitKey",
+                       "CmdRun", "markLookedUp"]:
+            self.assertIn(needle, popup)
+        self.assertNotIn("WS_EX_CLIENTEDGE", popup)
+        self.assertNotIn("kManualHintDefault", popup)
+        self.assertNotIn("在「原句」里用鼠标选中目标词", popup)
+        self.assertIn("bool primary", popup_h)
+
+    def test_round3_hub_and_docs(self):
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf8")
+        for needle in ["overviewTiles", "showHowTo", "howToHeadline", "historySubtitle",
+                       "showHistoryContext", "toggleAdvanced", "showIdleMinutes",
+                       "CmdToggleAdvanced", "lifecycleModeLabel", "空闲卸载"]:
+            self.assertIn(needle, home)
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf8")
+        for label in ["始终就绪", "空闲时释放显存", "手动加载"]:
+            self.assertIn(label, config)
+        self.assertIn('hotkey{L"ctrl+alt+q"}', (ROOT / "src/app/config.h").read_text(encoding="utf8"))
+        brief = (ROOT / "docs/design-brief/README.md").read_text(encoding="utf8")
+        self.assertIn("默认 `Ctrl + Alt + Q`", brief)
+        self.assertNotIn("默认 `Ctrl + Q`", brief)
+        # Mode names are unified with the popup chips everywhere in the UI code.
+        self.assertNotIn("文学细读", home)
+        self.assertNotIn("学术概念", home)
+        self.assertNotIn("文学细读", (ROOT / "src/app/home_model.cpp").read_text(encoding="utf8"))
+        self.assertNotIn("学术概念", (ROOT / "src/app/home_model.cpp").read_text(encoding="utf8"))
+
     def test_dictionary_fixture_has_license_metadata(self):
         data = json.loads((ROOT / "tests/fixtures/dictionary-sample.json").read_text(encoding="utf8"))
         meta = data["meta"]

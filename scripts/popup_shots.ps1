@@ -72,7 +72,8 @@ try {
     @(2, 'popup-sentence'),
     @(3, 'popup-generating'),
     @(4, 'popup-error'),
-    @(5, 'popup-saved')
+    @(5, 'popup-saved'),
+    @(10, 'popup-manual')
   )
   if ($Scenarios -ne '') {
     $shots = @()
@@ -100,8 +101,25 @@ try {
       $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
       $g.Dispose()
       $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
-      # Footer rule: the lowest full-width 1px line below the body (theme line #3A4B46).
       $midX = [int]($w / 2)
+      if ($scenario -eq 10) {
+        # Manual form: the fields are painted #0F1614 (not white) and 查询 is the accent
+        # primary button (#7FD9BD in the dark theme).
+        $field = 0; $accent = 0
+        for ($y = 0; $y -lt $h; $y += 2) {
+          for ($x = 0; $x -lt $w; $x += 2) {
+            $c = $bmp.GetPixel($x, $y)
+            if ($c.R -eq 0x0F -and $c.G -eq 0x16 -and $c.B -eq 0x14) { $field++ }
+            elseif ($c.R -eq 0x7F -and $c.G -eq 0xD9 -and $c.B -eq 0xBD) { $accent++ }
+          }
+        }
+        $ruleY = -1
+        if ($field -gt 200 -and $accent -gt 20) { break }
+        $bmp.Dispose()
+        if ($attempt -eq 4) { throw "manual form not painted in $name (field=$field accent=$accent)" }
+        continue
+      }
+      # Footer rule: the lowest full-width 1px line below the body (theme line #3A4B46).
       $ruleY = -1
       for ($y = $h - 2; $y -gt 0; $y--) {
         $c = $bmp.GetPixel($midX, $y)

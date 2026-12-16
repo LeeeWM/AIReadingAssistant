@@ -59,8 +59,8 @@ std::wstring modeLabel(const std::string& mode) {
     if (mode == "word") return L"单词";
     if (mode == "phrase") return L"短语";
     if (mode == "sentence") return L"句子";
-    if (mode == "nuance") return L"文学细读";
-    if (mode == "concept") return L"学术概念";
+    if (mode == "nuance") return L"细读";
+    if (mode == "concept") return L"概念";
     return wide(mode);
 }
 
@@ -167,7 +167,7 @@ std::wstring lifecycleHint(LifecycleMode mode) {
     case LifecycleMode::Eco: return L"空闲一段时间后自动卸载模型，下一次查询再重新加载。";
     case LifecycleMode::Manual: return L"由你决定何时加载和卸载模型，适合显存紧张时。";
     case LifecycleMode::Resident:
-    default: return L"模型常驻显存，查询随时可用；需要时可手动卸载释放显存。";
+    default: return L"模型始终就绪，查询随时可用；需要时可手动卸载释放显存。";
     }
 }
 
@@ -177,4 +177,42 @@ std::wstring vocabMeta(const storage::VocabEntry& entry) {
     if (!when.empty()) meta += L" · " + when;
     return meta;
 }
+
+TileRow overviewTiles(int left, int right, int top, int height, int gap) {
+    TileRow row;
+    row.gap = gap < 0 ? 0 : gap;
+    const int width = (right - left - 2 * row.gap) / 3;
+    row.width = width < 1 ? 1 : width;
+    for (int i = 0; i < 3; ++i) {
+        const int x = left + i * (row.width + row.gap);
+        row.tiles[i] = RECT{x, top, x + row.width, top + height};
+    }
+    return row;
+}
+
+bool showHowTo(bool lookedUp, size_t historyCount, size_t vocabCount) {
+    return !(lookedUp || historyCount > 0 || vocabCount > 0);
+}
+
+std::wstring howToHeadline(const std::wstring& hotkey) {
+    const std::wstring key = hotkeyDisplay(hotkey);
+    if (key.empty()) return L"去任意英文页面选中一个词";
+    return L"去任意英文页面选中一个词，按 " + key;
+}
+
+std::wstring historySubtitle(const storage::HistoryEntry& entry) {
+    std::wstring line = firstLine(entry.answer);
+    if (!line.empty()) return line;
+    return firstLine(entry.context);   // an empty explanation falls back to the context
+}
+
+bool showHistoryContext(const storage::HistoryEntry& entry) {
+    const std::wstring context = trim(wide(entry.context));
+    if (context.empty()) return false;
+    return context != trim(wide(entry.selected));
+}
+
+void toggleAdvanced(SettingsView& view) { view.advancedOpen = !view.advancedOpen; }
+
+bool showIdleMinutes(LifecycleMode mode) { return mode == LifecycleMode::Eco; }
 } // namespace reader::app::home

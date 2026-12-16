@@ -241,6 +241,7 @@ void HomeWindow::refreshData() {
             storeSettings_ = store->settings();
             vocab_ = store->vocabulary();
             history_ = store->history();
+            lookedUp_ = store->lookedUp();
         }
     }
     if (hooks_.loadSettings) settingsCurrent_ = hooks_.loadSettings();
@@ -666,15 +667,11 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
     else
         button(dc, RECT{xModel, btnY, xModel + wModel, btnY + btnH}, L"加载模型", CmdLoadModel, BtnSecondary);
 
-    // --- stat tiles ---
-    y = c1.bottom + sc(kGap);
-    const int gap = sc(12), tileH = sc(88);
-    const int tw = (cw - 2 * gap) / 3;
-    const RECT tiles[3] = {
-        {x, y, x + tw, y + tileH},
-        {x + tw + gap, y, x + 2 * (tw + gap), y + tileH},
-        {x + 2 * (tw + gap), y, right, y + tileH},
-    };
+    // --- stat tiles: three equal widths, 12 px apart ---
+    const int tileGap = sc(12);
+    y = c1.bottom + tileGap;
+    const home::TileRow row = home::overviewTiles(x, right, y, sc(88), tileGap);
+    const RECT* tiles = row.tiles;
     auto tile = [&](const RECT& r, const std::wstring& caption, const std::wstring& main,
                     const std::wstring& sub, HFONT mainFont, COLORREF mainColor, int cmd) {
         const bool hover = mouseInside_ && PtInRect(&r, mouse_);
@@ -699,35 +696,42 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
     tile(tiles[2], L"离线词典", dictMain, dictDetail, fontCard_,
          lexicon_.size() > 0 ? theme_.ink : theme_.muted, CmdNavSettings);
 
-    // --- how-to card ---
-    y = tiles[0].bottom + sc(kGap);
-    const RECT c3{x, y, right, y + sc(126)};
-    card(dc, c3);
-    text(dc, fontCard_, L"怎么用", RECT{x + sc(22), c3.top + sc(14), right - sc(20), c3.top + sc(36)},
-         theme_.ink, DT_LEFT | DT_SINGLELINE);
-    const int colGap = sc(18);
-    const int colW = (cw - sc(44) - 2 * colGap) / 3;
-    const std::wstring keyLabel = home::hotkeyDisplay(settingsCurrent_.hotkey);
-    struct Step { std::wstring title; std::wstring desc; };
-    const Step steps[3] = {
-        {L"选中文字", L"在网页、PDF 或 EPUB 里划选单词或句子"},
-        {keyLabel.empty() ? std::wstring(L"按快捷键") : keyLabel, L"按下全局快捷键，浮窗会出现在选区旁边"},
-        {L"查看与收藏", L"切换模式、分析整句，或收藏进生词本"},
-    };
-    for (int i = 0; i < 3; ++i) {
-        const int colX = x + sc(22) + i * (colW + colGap);
-        const int ccx = colX + sc(13), ccy = c3.top + sc(58);
-        circle(dc, ccx, ccy, sc(13), theme_.accentSoft);
-        text(dc, fontBold_, std::to_wstring(i + 1), RECT{ccx - sc(13), ccy - sc(13), ccx + sc(13), ccy + sc(13)},
-             theme_.accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        text(dc, fontBold_, steps[i].title, RECT{colX + sc(34), ccy - sc(11), colX + colW, ccy + sc(11)},
-             theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        text(dc, fontSmall_, steps[i].desc, RECT{colX, c3.top + sc(80), colX + colW, c3.top + sc(120)},
-             theme_.muted, DT_LEFT | DT_WORDBREAK);
+    // --- how-to card: only until the first lookup succeeded ---
+    int rowBottom = tiles[0].bottom;
+    if (home::showHowTo(lookedUp_, history_.size(), vocab_.size())) {
+        y = tiles[0].bottom + tileGap;
+        const RECT c3{x, y, right, y + sc(158)};
+        card(dc, c3);
+        text(dc, fontCard_, L"怎么用", RECT{x + sc(22), c3.top + sc(14), right - sc(20), c3.top + sc(36)},
+             theme_.ink, DT_LEFT | DT_SINGLELINE);
+        text(dc, fontBody_, home::howToHeadline(settingsCurrent_.hotkey),
+             RECT{x + sc(22), c3.top + sc(42), right - sc(22), c3.top + sc(66)}, theme_.ink,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const int colGap = sc(18);
+        const int colW = (cw - sc(44) - 2 * colGap) / 3;
+        const std::wstring keyLabel = home::hotkeyDisplay(settingsCurrent_.hotkey);
+        struct Step { std::wstring title; std::wstring desc; };
+        const Step steps[3] = {
+            {L"选中文字", L"在网页、PDF 或 EPUB 里划选单词或句子"},
+            {keyLabel.empty() ? std::wstring(L"按快捷键") : keyLabel, L"按下全局快捷键，浮窗会出现在选区旁边"},
+            {L"查看与收藏", L"切换模式、分析整句，或收藏进生词本"},
+        };
+        for (int i = 0; i < 3; ++i) {
+            const int colX = x + sc(22) + i * (colW + colGap);
+            const int ccx = colX + sc(13), ccy = c3.top + sc(96);
+            circle(dc, ccx, ccy, sc(13), theme_.accentSoft);
+            text(dc, fontBold_, std::to_wstring(i + 1), RECT{ccx - sc(13), ccy - sc(13), ccx + sc(13), ccy + sc(13)},
+                 theme_.accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(dc, fontBold_, steps[i].title, RECT{colX + sc(34), ccy - sc(11), colX + colW, ccy + sc(11)},
+                 theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, fontSmall_, steps[i].desc, RECT{colX, c3.top + sc(118), colX + colW, c3.top + sc(152)},
+                 theme_.muted, DT_LEFT | DT_WORDBREAK);
+        }
+        rowBottom = c3.bottom;
     }
 
     // --- recent vocabulary ---
-    const int ry = c3.bottom + sc(kGap);
+    const int ry = rowBottom + sc(kGap);
     const int bottom = area.bottom - sc(kPad);
     if (bottom - ry >= sc(92)) {
         const RECT c4{x, ry, right, bottom};
@@ -976,7 +980,7 @@ void HomeWindow::drawHistory(HDC dc, const RECT& area) {
             text(dc, fontTiny_, home::shortDate(e.created), RECT{r.right - sc(76), r.top + sc(10), r.right - sc(12), r.top + sc(28)},
                  theme_.faint, DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS);
             const int chipW = chip(dc, r.left + sc(12), r.top + sc(35), home::modeLabel(e.mode), theme_.field, theme_.muted);
-            text(dc, fontSmall_, home::firstLine(e.context.empty() ? e.answer : e.context),
+            text(dc, fontSmall_, home::historySubtitle(e),
                  RECT{r.left + sc(12) + chipW + sc(8), r.top + sc(35), r.right - sc(12), r.top + sc(55)},
                  theme_.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
             addHit(r, CmdHistoryItem, int(k));
@@ -1018,7 +1022,7 @@ void HomeWindow::drawHistory(HDC dc, const RECT& area) {
     rel += sc(26);
     line(dc, dx, originY + rel, dr, originY + rel, theme_.border, 1);
     rel += sc(14);
-    if (!e.context.empty()) {
+    if (home::showHistoryContext(e)) {
         text(dc, fontSmall_, L"语境", RECT{dx, originY + rel, dr, originY + rel + sc(18)}, theme_.muted,
              DT_LEFT | DT_SINGLELINE);
         rel += sc(22);
@@ -1051,46 +1055,60 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     rHotkey_ = RECT{hkField.left + sc(10), hkField.top + sc(7), hkField.right - sc(10), hkField.bottom - sc(6)};
     showHotkey_ = true;
 
-    // card 2: temperature
+    // card 2: 高级 group — sampling temperature, collapsed by default
     y = c1.bottom + sc(12);
-    const RECT c2{x, y, right, y + sc(98)};
+    const bool advanced = settingsView_.advancedOpen;
+    const RECT c2{x, y, right, y + (advanced ? sc(132) : sc(60))};
     card(dc, c2);
-    text(dc, fontCard_, L"采样温度", RECT{x + sc(22), c2.top + sc(14), x + sc(300), c2.top + sc(36)},
+    text(dc, fontCard_, L"高级", RECT{x + sc(22), c2.top + sc(14), x + sc(300), c2.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
-    text(dc, fontSmall_, L"越低越稳定，越高越多样。推荐 0.2。",
-         RECT{x + sc(22), c2.top + sc(42), right - sc(300), c2.top + sc(88)}, theme_.muted,
-         DT_LEFT | DT_WORDBREAK);
-    const int rowY = c2.top + sc(32);
-    const RECT tempField{right - sc(22) - sc(72), rowY, right - sc(22), rowY + sc(34)};
-    fieldBox(dc, tempField, focusedEdit_ == kEditTemp);
-    rTemp_ = RECT{tempField.left + sc(10), tempField.top + sc(7), tempField.right - sc(8), tempField.bottom - sc(6)};
-    showTemp_ = true;
-    const wchar_t* presets[3] = {L"0.2", L"0.4", L"0.7"};
-    const int presetCmds[3] = {CmdTemp02, CmdTemp04, CmdTemp07};
-    const std::wstring tempText = editText(editTemp_);
-    int px = tempField.left - sc(8);
-    for (int i = 2; i >= 0; --i) {
-        const int w = sc(48);
-        const RECT pr{px - w, rowY + sc(3), px, rowY + sc(31)};
-        button(dc, pr, presets[i], presetCmds[i], tempText == presets[i] ? BtnPrimary : BtnSecondary);
-        px -= w + sc(6);
+    button(dc, RECT{right - sc(22) - sc(84), c2.top + sc(12), right - sc(22), c2.top + sc(44)},
+           advanced ? L"收起" : L"展开 ›", CmdToggleAdvanced, BtnSecondary);
+    if (!advanced) {
+        const std::wstring tempValue = editText(editTemp_);
+        text(dc, fontSmall_, L"采样温度 " + (tempValue.empty() ? std::wstring(L"0.2") : tempValue),
+             RECT{x + sc(22), c2.top + sc(34), right - sc(120), c2.top + sc(52)}, theme_.muted,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        line(dc, x + sc(22), c2.top + sc(52), right - sc(22), c2.top + sc(52), theme_.border, 1);
+        text(dc, fontBold_, L"采样温度", RECT{x + sc(22), c2.top + sc(62), x + sc(300), c2.top + sc(84)},
+             theme_.ink, DT_LEFT | DT_SINGLELINE);
+        text(dc, fontSmall_, L"越低越稳定，越高越多样。推荐 0.2。",
+             RECT{x + sc(22), c2.top + sc(86), right - sc(300), c2.top + sc(108)}, theme_.muted,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const int rowY = c2.top + sc(62);
+        const RECT tempField{right - sc(22) - sc(72), rowY, right - sc(22), rowY + sc(34)};
+        fieldBox(dc, tempField, focusedEdit_ == kEditTemp);
+        rTemp_ = RECT{tempField.left + sc(10), tempField.top + sc(7), tempField.right - sc(8), tempField.bottom - sc(6)};
+        showTemp_ = true;
+        const wchar_t* presets[3] = {L"0.2", L"0.4", L"0.7"};
+        const int presetCmds[3] = {CmdTemp02, CmdTemp04, CmdTemp07};
+        const std::wstring tempText = editText(editTemp_);
+        int px = tempField.left - sc(8);
+        for (int i = 2; i >= 0; --i) {
+            const int w = sc(48);
+            const RECT pr{px - w, rowY + sc(3), px, rowY + sc(31)};
+            button(dc, pr, presets[i], presetCmds[i], tempText == presets[i] ? BtnPrimary : BtnSecondary);
+            px -= w + sc(6);
+        }
     }
 
-    // card 3: lifecycle
+    // card 3: lifecycle — 始终就绪 / 空闲时释放显存 / 手动加载
     y = c2.bottom + sc(12);
-    const RECT c3{x, y, right, y + sc(156)};
+    const bool idleOn = home::showIdleMinutes(pendingLifecycle_);
+    const RECT c3{x, y, right, y + (idleOn ? sc(156) : sc(116))};
     card(dc, c3);
     text(dc, fontCard_, L"运行模式", RECT{x + sc(22), c3.top + sc(14), x + sc(300), c3.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
     text(dc, fontSmall_, home::lifecycleHint(pendingLifecycle_),
          RECT{x + sc(22), c3.top + sc(40), right - sc(22), c3.top + sc(60)}, theme_.muted,
          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    const RECT segBox{x + sc(22), c3.top + sc(70), x + sc(22) + sc(300), c3.top + sc(70) + sc(36)};
+    const RECT segBox{x + sc(22), c3.top + sc(70), x + sc(22) + sc(420), c3.top + sc(70) + sc(36)};
     roundBox(dc, segBox, sc(10), theme_.field, theme_.fieldBorder);
-    struct Seg { LifecycleMode mode; const wchar_t* label; int cmd; };
-    const Seg segs[3] = {{LifecycleMode::Resident, L"常驻", CmdModeResident},
-                         {LifecycleMode::Eco, L"节能", CmdModeEco},
-                         {LifecycleMode::Manual, L"手动", CmdModeManual}};
+    struct Seg { LifecycleMode mode; std::wstring label; int cmd; };
+    const Seg segs[3] = {{LifecycleMode::Resident, lifecycleModeLabel(LifecycleMode::Resident), CmdModeResident},
+                         {LifecycleMode::Eco, lifecycleModeLabel(LifecycleMode::Eco), CmdModeEco},
+                         {LifecycleMode::Manual, lifecycleModeLabel(LifecycleMode::Manual), CmdModeManual}};
     const int segW = (segBox.right - segBox.left - sc(6)) / 3;
     for (int i = 0; i < 3; ++i) {
         const RECT sr{segBox.left + sc(3) + i * segW, segBox.top + sc(3),
@@ -1103,18 +1121,23 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         addHit(sr, segs[i].cmd);
     }
-    const int idleY = c3.top + sc(116);
-    const bool idleOn = pendingLifecycle_ == LifecycleMode::Eco;
-    text(dc, fontSmall_, L"空闲卸载", RECT{x + sc(22), idleY, x + sc(22) + sc(64), idleY + sc(32)},
-         idleOn ? theme_.muted : theme_.faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    const RECT idleField{x + sc(22) + sc(64), idleY + sc(1), x + sc(22) + sc(64) + sc(64), idleY + sc(1) + sc(30)};
-    fieldBox(dc, idleField, focusedEdit_ == kEditIdle && idleOn);
-    rIdle_ = RECT{idleField.left + sc(10), idleField.top + sc(5), idleField.right - sc(8), idleField.bottom - sc(5)};
-    showIdle_ = true;
-    idleEnabled_ = idleOn;
-    text(dc, fontSmall_, L"分钟无查询后自动卸载模型",
-         RECT{idleField.right + sc(10), idleY, right - sc(22), idleY + sc(32)},
-         idleOn ? theme_.muted : theme_.faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    // Only 空闲时释放显存 needs the idle minutes; the other two modes hide the field.
+    if (idleOn) {
+        const int idleY = c3.top + sc(116);
+        text(dc, fontSmall_, L"空闲卸载", RECT{x + sc(22), idleY, x + sc(22) + sc(64), idleY + sc(32)},
+             theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const RECT idleField{x + sc(22) + sc(64), idleY + sc(1), x + sc(22) + sc(64) + sc(64), idleY + sc(1) + sc(30)};
+        fieldBox(dc, idleField, focusedEdit_ == kEditIdle);
+        rIdle_ = RECT{idleField.left + sc(10), idleField.top + sc(5), idleField.right - sc(8), idleField.bottom - sc(5)};
+        showIdle_ = true;
+        idleEnabled_ = true;
+        text(dc, fontSmall_, L"分钟无查询后自动卸载模型",
+             RECT{idleField.right + sc(10), idleY, right - sc(22), idleY + sc(32)},
+             theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        showIdle_ = false;
+        idleEnabled_ = false;
+    }
 
     // card 4: dictionary & data folder
     y = c3.bottom + sc(12);
@@ -1461,6 +1484,10 @@ void HomeWindow::execute(int cmd, int data) {
     case CmdTemp02: if (editTemp_) SetWindowTextW(editTemp_, L"0.2"); InvalidateRect(hwnd_, nullptr, FALSE); break;
     case CmdTemp04: if (editTemp_) SetWindowTextW(editTemp_, L"0.4"); InvalidateRect(hwnd_, nullptr, FALSE); break;
     case CmdTemp07: if (editTemp_) SetWindowTextW(editTemp_, L"0.7"); InvalidateRect(hwnd_, nullptr, FALSE); break;
+    case CmdToggleAdvanced:
+        home::toggleAdvanced(settingsView_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
     case CmdSaveSettings: saveSettings(); break;
     case CmdOpenFolder: openConfigFolder(); break;
     case CmdVocabItem:
