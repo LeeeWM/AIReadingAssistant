@@ -71,6 +71,11 @@ bool Lexicon::loadJson(std::string_view bytes, std::string* error) {
         if (value.isArray()) for (const auto& item : value.array) add(item);
         else add(value);
     }
+    // Index exactly what lookup() can answer, so knows() never claims a word the entries lost.
+    for (const auto& record : next.entries_) {
+        next.known_.insert(record.key);
+        for (const auto& form : record.forms) next.known_.insert(lowerAscii(form));
+    }
     if (error) error->clear();
     *this = std::move(next);
     return true;
@@ -88,6 +93,11 @@ size_t Lexicon::size() const {
         }
     }
     return count;
+}
+
+bool Lexicon::knows(View text) const {
+    const std::string key = lowerAscii(trimmedUtf8(text));
+    return !key.empty() && known_.find(key) != known_.end();
 }
 
 Lookup Lexicon::lookup(View text) const {

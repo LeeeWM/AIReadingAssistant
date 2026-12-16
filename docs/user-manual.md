@@ -49,7 +49,7 @@
 
 - `engine`：`llama-server.exe` 完整路径；`vendor`：包含 `cublas64_12.dll` 等 CUDA 12 运行库的目录；`model`：GGUF 文件路径；`prompts`：含 10 个提示词模板的目录（便携包内指向包内 `prompts\`）。
 - `lifecycle`：`resident` 始终就绪（默认，留在显存）/ `eco` 空闲时释放显存 / `manual` 手动加载；`idle_unload_minutes`：空闲时释放显存模式下无查询多久后卸载（1–1440，默认 10）。键名（`resident` / `eco` / `manual`）保持不变，旧配置文件照旧读取。
-- 文件损坏、字段为空或温度越界时程序回退默认值并重写规范化配置；`hotkey` 需至少含一个修饰键（如 `ctrl+alt+q`、`ctrl+shift+f5`、`win+space`）。默认 `ctrl+alt+q`（`Ctrl+Alt+Q`）；已保存在 `config.json` 里的快捷键不会被默认值覆盖。
+- 文件损坏、字段为空或温度越界时程序回退默认值并重写规范化配置；`hotkey` 需至少含一个修饰键（如 `ctrl+alt+q`、`ctrl+shift+f5`、`win+space`），默认 `ctrl+alt+q`（`Ctrl+Alt+Q`）；`hoverHotkey` 为悬停取词快捷键，默认 `ctrl+alt+h`（`Ctrl+Alt+H`），留空禁用且不能与 `hotkey` 相同；已保存在 `config.json` 里的快捷键不会被默认值覆盖。
 - **注意**：源码默认自动发现逻辑按目录名字典序选择 CUDA 运行库，可能与 CUDA 12 后端不匹配；若启动后报找不到 CUDA DLL 或健康检查失败，请直接用 `configure.ps1` 或把 `vendor` 指向 `...\backends\vendor\win-llama-cuda12-vendor-v2`。
 
 ## 2. 启动与托盘
@@ -85,7 +85,7 @@
    - 键盘：浮窗获得焦点后按 Esc 关闭（⋯ 菜单展开时先收起菜单）、Ctrl+C 复制正文。浮窗不抢焦点，未激活时不吞阅读软件的 Esc。
 5. 新选区再次触发即为新查询：旧请求立即失去显示权限并被取消，单并发只保留最新请求，旧片段/报错不会覆盖新结果。
 6. 空选区时鼠标旁轻提示“请先选中文字”，不调用模型；无法读取选区（如 Edge 内置 PDF 选区错位、无 TextPattern 的阅读器）时打开手动查询并说明原因。
-7. 悬停取词（可选）：不划选文字，把鼠标停在英文单词上按同一快捷键，助手读取指针下的单词及前后完整邻句；只在按键触发时读取一次，不跟踪鼠标、不读剪贴板。仅支持有 UIA TextPattern 的界面（详见 [悬停取词](hover-lookup.md)），真实页面悬停仍待人工验证。
+7. 悬停取词（可选）：不划选文字，把鼠标停在英文单词上按悬停取词快捷键（默认 `Ctrl+Alt+H`，设置页可改、留空关闭），助手读取指针下的单词及前后完整邻句；若该词所在的 2–4 词搭配在离线词典中命中，会自动扩成最长短语（如 `for granted`、`take for granted`），未命中回落单词。只在按键触发时读取一次，不跟踪鼠标、不读剪贴板；不读当前选区。仅支持有 UIA TextPattern 的界面（详见 [悬停取词](hover-lookup.md)），真实页面悬停仍待人工验证。
 
 ### 手动查询与回退
 

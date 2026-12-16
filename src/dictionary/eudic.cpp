@@ -147,12 +147,33 @@ std::vector<std::string> lookupCandidates(View word) {
 struct EudicIndex::Impl {
     sqlite3* db{};
     std::unordered_map<std::string, EudicLookup> cache;
+    // Existence answers for the phrase probe, kept apart from the full-entry cache.
+    std::unordered_map<std::string, bool> known;
 
     ~Impl() { shutdown(); }
     void shutdown() {
         if (db && sqlite().close) sqlite().close(db);
         db = nullptr;
         cache.clear();
+        known.clear();
+    }
+    bool exists(const std::string& key) {
+        if (!db || key.empty()) return false;
+        if (const auto it = known.find(key); it != known.end()) return it->second;
+        bool found = false;
+        sqlite3_stmt* stmt = nullptr;
+        const bool prepared = sqlite().prepare(db, "SELECT 1 FROM entries WHERE norm = ?1 LIMIT 1",
+                                               -1, &stmt, nullptr) == kOk;
+        if (prepared && stmt &&
+            sqlite().bindText(stmt, 1, key.data(), int(key.size()), transientDestructor()) == kOk) {
+            int rc = sqlite().step(stmt);
+            while (rc == kBusy || rc == kLocked) rc = sqlite().step(stmt);
+            found = rc == kRow;
+        }
+        if (stmt) sqlite().finalize(stmt);
+        if (known.size() >= 128) known.clear();
+        known.emplace(key, found);
+        return found;
     }
     // One row per book: prefers the headword exactly as written, then the longest body
     // (a book can carry both `duck` and a stub re-print of the same word).
@@ -304,5 +325,12 @@ EudicLookup EudicIndex::lookup(View word) {
     if (impl_->cache.size() >= 64) impl_->cache.clear();
     impl_->cache.emplace(cacheKey, result);
     return result;
+}
+
+bool EudicIndex::knows(View word) {
+    if (!loaded() || word.empty()) return false;
+    // The spread of the phrase probe is unknown words, so the key is normalised once and the
+    // answer cached; no body, no ordering, no per-book work.
+    return impl_->exists(normalizeKey(word));
 }
 } // namespace reader::dictionary

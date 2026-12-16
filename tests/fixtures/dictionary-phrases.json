@@ -1,0 +1,40 @@
+{
+  "meta": {
+    "name": "Constructed Phrase Fixture",
+    "version": "test-1",
+    "license": "CC0-1.0",
+    "source": "Constructed for repository tests; not a real dictionary"
+  },
+  "entries": {
+    "for granted": {
+      "pos": "phr.",
+      "zh": "（认为是）理所当然",
+      "definition": "as an established fact, without question",
+      "collocations": ["take for granted"]
+    },
+    "take for granted": {
+      "pos": "phr.",
+      "zh": "视为理所当然；想当然",
+      "definition": "assume something without proof or thanks",
+      "collocations": ["take it for granted"]
+    },
+    "grant": {
+      "pos": "v.",
+      "zh": "授予；同意",
+      "definition": "give or allow something",
+      "ipa": ["ɡrɑːnt"],
+      "forms": ["granted", "grants", "granting"]
+    },
+    "in charge of": {
+      "pos": "phr.",
+      "zh": "负责；掌管",
+      "definition": "responsible for",
+      "collocations": ["put in charge of"]
+    },
+    "self-aware": {
+      "pos": "adj.",
+      "zh": "有自知之明的",
+      "definition": "knowing one's own character"
+    }
+  }
+}

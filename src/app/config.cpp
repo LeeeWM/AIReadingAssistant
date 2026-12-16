@@ -32,6 +32,12 @@ std::wstring exeDirectory() {
 
 std::wstring appDataDir() { return env(L"APPDATA") + L"\\ReadingAssistant"; }
 std::wstring configPath() { return appDataDir() + L"\\config.json"; }
+std::wstring dictionaryPath() {
+    // READING_ASSISTANT_DICTIONARY overrides the user's own dictionary.json, the same rule the
+    // settings and dictionary views already apply.
+    const std::wstring overridePath = env(L"READING_ASSISTANT_DICTIONARY");
+    return overridePath.empty() ? appDataDir() + L"\\dictionary.json" : overridePath;
+}
 
 std::wstring defaultPromptsDir() {
     namespace fs = std::filesystem;

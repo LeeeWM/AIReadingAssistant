@@ -310,6 +310,10 @@ HoverProbe fromPointRange(Range* point, bool editOnly, POINT cursor) {
         result.verifiedRange = !editOnly;
         result.before = word->start;
         result.after = context->size() - word->end;
+        // Only this branch reads a word under the pointer; selection paths stay hover == false.
+        result.hover = true;
+        result.leftClipped = leftClipped;
+        result.rightClipped = rightClipped;
         return {std::move(result)};
     }
     return {{selection.issue}};

@@ -14,6 +14,10 @@
 #include <string>
 #include <thread>
 
+namespace reader {
+struct Capture; // capture/automation.h
+}
+
 namespace reader::app {
 enum class UpdateKind { Capture, Begin, Delta, Phase };
 enum class Phase { LoadingModel, Querying, Done, Cancelled, Truncated, Error, NeedsLoad };
@@ -89,6 +93,12 @@ private:
     void runQuery(uint64_t id, const Snapshot& snapshot);
     storage::CacheFields cacheFields(const Snapshot& snapshot);
     void idleUnload();
+    // 悬停取词 P2: grow the hovered word into the longest dictionary phrase. Runs on the worker
+    // thread only, and leaves the capture untouched when no dictionary knows the words.
+    void expandHoverPhrase(Capture& capture);
+    // Dictionaries are opened the first time a hover needs them; the worker owns them alone.
+    struct HoverDictionary;
+    std::unique_ptr<HoverDictionary> hoverDictionary_;
 
     Config config_;
     PromptSet prompts_;

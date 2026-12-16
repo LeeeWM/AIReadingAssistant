@@ -331,4 +331,14 @@
 - **采集与控制器**：`Controller::beginHoverCapture(HWND source, POINT point)`；`Job::Type::HoverCapture` 在 worker 里只走 `captureHoverAt(source, point)`（UIA `RangeFromPoint`，即使页面有选区也不读选区），日志只记 `hover capture issue=<n> ms=<ms>`；失败投递现有 `UpdateKind::Capture` 走提示/手动降级，成功投递 `Begin`（带单词矩形锚点）并 `runQuery`。
 - **配置与界面**：`Config::hoverHotkey`（旧配置缺省回落 `ctrl+alt+h`，空串禁用，非法值回落，解析时规范化）；`SettingsValues::hoverHotkey` + `validateSettings` 校验（留空禁用、非法报错、不能与主快捷键相同）；设置页快捷键卡片新增「悬停取词快捷键」输入行（留空即关闭）；`main.cpp` 注册第二个热键 `kHoverHotkeyId=2`，启动/恢复/暂停/设置保存/退出统一处理，注册失败只写日志与托盘提示，不影响主热键与启动；托盘菜单加提示行。
 - **测试**：`settings_tests` 增补悬停热键校验与配置读写（默认、旧配置回落、空串禁用、非法回落、规范化、与主键冲突拒绝、loadConfig 回写不丢键）；`home_tests` 补文案；`.\scripts\build.ps1` CTest **11/11** 通过，Python 65 条通过。
-- **未验证**：真实实体键盘按 `Ctrl+Alt+H` 与鼠标悬停的端到端（合成键不进前台窗口，需负责人手动按一次或用 WM_HOTKEY 测试待补）；设置页新输入行的像素级布局未实机截图；短语扩展与 OCR 兜底为下一步。
+- **实测（端到端）**：Chrome 独立配置打开 `tests/fixtures/reading.html`，点击页面取得焦点后把指针移到 `trying` 上，向宿主窗口投递 `WM_HOTKEY (id=2)` 模拟悬停热键：`app.log` 记录 `hover hotkey fired`、`hover capture issue=0 ms=19`、`query tpl=word status=ok total_ms=898 first_ms=581 tokens=29`；浮窗可见（343×544），显示 `trying /ˈtraɪɪŋ/`、本句义「令人烦恼的」、整句译文、优词/英汉词典区，0.53 s。再次触发同词命中缓存/快速返回。注意：测试需先真实点击页面让焦点进入文档（未点击时 UIA 焦点在浏览器外壳，悬停返回 issue=5）。
+- **未验证**：真实实体键盘按 `Ctrl+Alt+H`（本机合成键不进前台窗口，需负责人手动按一次）；设置页新输入行的像素级布局未实机截图；OCR 兜底未开始。
+
+## 2026-12-16 晚 · 悬停短语识别（P2：词典命中则扩为最长短语）
+
+- **纯文本候选窗口（reading）**：`core/selection.*` 新增 `maxPhraseWords=4`、`phraseWindows()`、`phraseTokens()`（以被悬停词为锚，词数 4→2 降序，同长度按下标升序；只跨空格/制表符，遇标点/换行即断；连字符与撇号词算一个词）；`locate()` 增加可选 `modeOverride`（短语命中后强制 `Mode::Phrase`，避免 `as it is` 被判成 Sentence 丢词典区/朗读）。`Capture` 增加 `hover/leftClipped/rightClipped`（仅悬停路径置位，位置在 `fromPointRange`）。
+- **词典命中（learning）**：`Lexicon::knows()`（加载时建键/词形哈希索引）、`EudicIndex::knows()`（normalizeKey + `SELECT 1 ... LIMIT 1` + 128 条小缓存，不动正文缓存）；新增 `src/dictionary/phrase.h|cpp`：`PhraseProbe{lexicon,eudic,hit}`、`phraseKeys()`、`phraseSpanAt()`——逐窗口生成候选键（原窗、被悬停词/末词有限屈折回落，每窗上限 8 键），先 lexicon 后 eudic，首个命中即返回，不编造省略号短语。
+- **控制器接入**：`Controller` 延迟加载词典（`READING_ASSISTANT_DICTIONARY` 或 `%APPDATA%\ReadingAssistant\dictionary.json` + 欧路默认索引），仅当 `hover && mode==Word && level!=None` 才做短语探测；命中用 `locate(..., true, Mode::Phrase)` 重建 Selection，失败/未命中保留原单词快照；词典由 worker 线程独占，日志仍只有 issue/耗时。
+- **测试**：新增 `tests/fixtures/dictionary-phrases.json` 与 `tests/phrase_tests.cpp`（67 项：最长优先、未命中回落、重复词对齐、`takes for granted` 屈折回落、词典缺席降级、窗口边界等）；`hover_tests` 42→53 项；`selection_tests` 补 `modeOverride=Phrase`；`learning_tests` 补 `knows`。`.\scripts\build.ps1` CTest **12/12**（新增 `phrase`），Python 65 条通过。
+- **实测**：带 `READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json` 走悬停热键端到端，词典加载正常，`trying` 未命中短语回落单词：`hover capture issue=0 ms=31`、`query tpl=word ok 737 ms`。短语命中的界面端到端未单独跑（`reading.html` 的 `for granted` 所在第二段在自动化鼠标定位下悬停返回 issue=5，短语规则由 `phrase_tests` 覆盖）。
+- **限制**：超过 4 词的短语不扩；逗号/换行处不跨；每窗最多 8 键，极端屈折组合可能漏命中；`Level::None`（Edit/截断窗口）不扩展；首次悬停需加载词典（一次 JSON 解析 + SQLite open，worker 线程）。

@@ -1,5 +1,6 @@
 #include "check.h"
 #include "core/selection.h"
+#include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
 #include "query/prompt.h"
 #include "query/request.h"
@@ -109,6 +110,40 @@ int main() {
         CHECK(!missing.loadJson("{broken", &error) && error == "invalid dictionary JSON");
         CHECK(!missing.loadJson("{\"meta\":{}}", &error));
         CHECK(formatBrief(Lookup{}).empty());
+    }
+
+    // --- Existence probes used by 悬停取词 P2 (hash index here, 欧路 key there) ---
+    {
+        Lexicon lexicon;
+        std::string error;
+        CHECK(!lexicon.knows(L"try"));            // nothing loaded, nothing known
+        CHECK(!lexicon.knows(L""));
+        CHECK(lexicon.loadFile(L"tests/fixtures/dictionary-sample.json", &error));
+        CHECK(lexicon.knows(L"try"));
+        CHECK(lexicon.knows(L" bank "));          // trimmed and lowercased like lookup()
+        CHECK(lexicon.knows(L"BANK"));
+        CHECK(lexicon.knows(L"Trying"));          // a recorded form
+        CHECK(lexicon.knows(L"tried"));
+        CHECK(!lexicon.knows(L"unknown"));
+        CHECK(!lexicon.knows(L"duck"));           // not in this fixture
+    }
+    {
+        EudicIndex index;
+        CHECK(!index.knows(L"trying"));           // a closed index answers nothing
+        std::string error;
+        CHECK(index.open(L"tests/fixtures/eudic-sample.db", &error));
+        CHECK(index.loaded());
+        CHECK(index.knows(L"trying"));
+        CHECK(index.knows(L"Trying"));            // the key is normalised on both sides
+        CHECK(index.knows(L"take for granted"));
+        CHECK(index.knows(L"Take for Granted."));
+        CHECK(!index.knows(L"posthumous"));
+        CHECK(!index.knows(L""));
+        // The probe leaves the full-entry cache of lookup() alone.
+        CHECK(index.lookup(L"trying")[EudicSource::Comprehensive].found);
+        CHECK(index.knows(L"trying"));
+        index.close();
+        CHECK(!index.knows(L"trying"));
     }
 
     // --- Cache key fields (requirement 5.2) ---

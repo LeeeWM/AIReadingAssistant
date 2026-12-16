@@ -64,6 +64,9 @@ public:
     int entryCount(EudicSource source) const;
     // Cached lookup (the popup asks again every time the answer grows).
     EudicLookup lookup(View word);
+    // Whether the index holds any entry for this key (phrase probing only asks for existence,
+    // so it never reads a body). Own small cache; false while the index is closed.
+    bool knows(View word);
 
 private:
     struct Impl;

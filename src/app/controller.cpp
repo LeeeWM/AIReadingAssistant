@@ -2,6 +2,9 @@
 #include "app/log.h"
 #include "capture/automation.h"
 #include "capture/hover.h"
+#include "dictionary/eudic.h"
+#include "dictionary/lexicon.h"
+#include "dictionary/phrase.h"
 #include "inference/chat.h"
 #include "query/request.h"
 #include <objbase.h>
@@ -258,6 +261,42 @@ void Controller::idleUnload() {
     loadRequired_.store(true);
     manuallyUnloaded_ = true;
     logEvent(L"runtime idle unloaded");
+}
+
+// Opened once per Controller, on the worker thread that also probes it: no lock, no sharing.
+struct Controller::HoverDictionary {
+    dictionary::Lexicon lexicon;
+    dictionary::EudicIndex eudic;
+    bool opened{};
+    void open() {
+        if (opened) return;
+        opened = true;
+        // Missing dictionary.json or 欧路 index: both simply do not answer and the hovered word
+        // stays a word. Nothing here may surface to the user.
+        lexicon.loadFile(dictionaryPath());
+        eudic.open(dictionary::EudicIndex::defaultPath());
+    }
+    dictionary::PhraseProbe probe() { return {&lexicon, &eudic}; }
+};
+
+void Controller::expandHoverPhrase(Capture& capture) {
+    if (!capture.hover || !capture.selection) return;
+    const Snapshot& snapshot = capture.selection.snapshot;
+    // Only a word with a sentence around it can grow: a Mode::Word snapshot with no context
+    // (Level::None) has nothing to extend into.
+    if (snapshot.mode != Mode::Word || snapshot.level == Level::None) return;
+    if (!hoverDictionary_) hoverDictionary_ = std::make_unique<HoverDictionary>();
+    hoverDictionary_->open();
+    // A copy of the window the hover captured: the snapshot itself is replaced below.
+    const Text context = snapshot.context;
+    const auto span = dictionary::phraseSpanAt(context, snapshot.span, hoverDictionary_->probe());
+    if (!span) return;
+    // The phrase is the same text the user sees under the pointer, only longer: the hovered
+    // word is inside it, so the snapshot is rebuilt with the existing locate() rules.
+    auto phrase = locate(View(context).substr(span->start, span->end - span->start), context, *span,
+                        capture.leftClipped, capture.rightClipped, true, Mode::Phrase);
+    // A phrase that cannot be aligned keeps the word snapshot rather than inventing a span.
+    if (phrase) capture.selection = std::move(phrase);
 }
 
 bool Controller::warm() {
@@ -571,6 +610,9 @@ void Controller::worker() {
                 post(new Update(u));
                 continue;
             }
+            // capture() falls back to the pointer when there is no selection; that word grows
+            // into a phrase exactly like an explicit hover hotkey does.
+            if (capture_result.hover) expandHoverPhrase(capture_result);
             {
                 Update u;
                 u.kind = UpdateKind::Begin;
@@ -599,6 +641,9 @@ void Controller::worker() {
                 post(new Update(u));
                 continue;
             }
+            // The word under the pointer becomes the longest phrase the dictionaries know;
+            // an unmatched word, or no dictionary at all, keeps the word snapshot as it is.
+            expandHoverPhrase(capture_result);
             {
                 Update u;
                 u.kind = UpdateKind::Begin;

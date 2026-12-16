@@ -79,6 +79,30 @@ int main() {
     CHECK(stillDynamic && stillDynamic.snapshot.level == Level::Full);
     CHECK(stillDynamic.snapshot.context.find(L"Another flew away.") == Text::npos);
 
+    // 悬停取词 P2: phrase windows and their tokens are pure functions of the context.
+    {
+        const Text phrase = L"take for granted";
+        const auto opening = hoverWordAt(phrase, 0);
+        CHECK(opening.has_value());
+        const auto windows = phraseWindows(phrase, *opening);
+        CHECK(windows.size() == 2);
+        CHECK(windows[0] == (Span{0, phrase.size()}));   // longest first
+        CHECK(windows[1] == (Span{0, 8}));               // take for
+        const auto tokens = phraseTokens(phrase, windows[0]);
+        CHECK(tokens.size() == 3);
+        CHECK(tokens[0] == L"take" && tokens[1] == L"for" && tokens[2] == L"granted");
+        // Punctuation ends a window; a hyphenated word stays one word.
+        const Text broken = L"take, for granted";
+        const auto tail = phraseWindows(broken, *hoverWordAt(broken, broken.find(L"granted")));
+        CHECK(tail.size() == 1 && tail[0] == (Span{6, 17}));
+        const Text hyphen = L"a self-aware reader";
+        CHECK(phraseTokens(hyphen, Span{0, hyphen.size()}).size() == 3);
+        // A window needs two words, and an invalid span is rejected rather than clamped.
+        CHECK(phraseWindows(phrase, *opening, 1).empty());
+        CHECK(phraseWindows(phrase, Span{4, 2}).empty());
+        CHECK(phraseTokens(phrase, Span{0, 999}).empty());
+    }
+
     // UIA entry points degrade without a foreground source window.
     CHECK(captureHover(nullptr).selection.issue == Issue::Switched);
     CHECK(captureHoverAt(nullptr, POINT{0, 0}).selection.issue == Issue::Switched);

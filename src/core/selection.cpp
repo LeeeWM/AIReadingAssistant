@@ -163,6 +163,36 @@ bool continuesNext(View sentence) {
 size_t utf8Size(View text) {
     try { return utf8(text).size(); } catch (const std::invalid_argument&) { return SIZE_MAX; }
 }
+
+// --- 悬停取词 P2: whole-word tokens of a context, same character rules as hoverWordAt ---
+bool wordChar(wchar_t c) {
+    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+           (c >= L'0' && c <= L'9') || (c >= 0x80 && iswalpha(c));
+}
+bool wordConnector(wchar_t c) {
+    return c == L'\'' || c == L'\u2019' || c == L'-' || c == L'\u2010' || c == L'\u2011';
+}
+// Only spaces and tabs keep two words in one phrase window: a line break or punctuation ends it.
+bool windowGap(View text) {
+    for (wchar_t c : text) if (c != L' ' && c != L'\t') return false;
+    return true;
+}
+std::vector<Span> wordTokens(View text) {
+    std::vector<Span> out;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (!wordChar(text[i])) { ++i; continue; }
+        size_t j = i + 1;
+        while (j < text.size()) {
+            if (wordChar(text[j])) ++j;
+            else if (wordConnector(text[j]) && j + 1 < text.size() && wordChar(text[j + 1])) ++j;
+            else break;
+        }
+        out.push_back({i, j});
+        i = j;
+    }
+    return out;
+}
 } // namespace
 
 View trim(View text) {
@@ -207,6 +237,43 @@ Mode classify(View s) {
     return words >= 10 ? Mode::Sentence : Mode::Phrase;
 }
 
+std::vector<Span> phraseWindows(View context, Span word, int maxWords) {
+    std::vector<Span> out;
+    if (maxWords < 2 || word.start >= word.end || word.end > context.size()) return out;
+    const auto tokens = wordTokens(context);
+    if (tokens.size() < 2) return out;
+    size_t anchor = SIZE_MAX;
+    for (size_t k = 0; k < tokens.size(); ++k) {
+        if (tokens[k].start <= word.start && word.end <= tokens[k].end) { anchor = k; break; }
+    }
+    if (anchor == SIZE_MAX) return out;
+    // Grow while the words are only separated by spaces or tabs.
+    size_t left = anchor, right = anchor;
+    while (left > 0 && windowGap(context.substr(tokens[left - 1].end,
+                                                tokens[left].start - tokens[left - 1].end))) --left;
+    while (right + 1 < tokens.size() &&
+           windowGap(context.substr(tokens[right].end,
+                                    tokens[right + 1].start - tokens[right].end))) ++right;
+    const size_t most = std::min(size_t(maxWords), right - left + 1);
+    for (size_t count = most; count >= 2; --count) {
+        for (size_t first = left; first + count <= right + 1; ++first) {
+            const size_t last = first + count - 1;
+            if (first > anchor || last < anchor) continue;
+            out.push_back({tokens[first].start, tokens[last].end});
+        }
+    }
+    return out;
+}
+
+std::vector<View> phraseTokens(View context, Span window) {
+    std::vector<View> out;
+    if (window.start >= window.end || window.end > context.size()) return out;
+    const View slice = context.substr(window.start, window.end - window.start);
+    for (const Span& token : wordTokens(slice))
+        out.push_back(slice.substr(token.start, token.end - token.start));
+    return out;
+}
+
 Selection bare(View s) {
     if (trim(s).empty()) return {Issue::Empty};
     if (s.size() > maxSelectedBytes) return {Issue::TooLong};
@@ -218,8 +285,11 @@ Selection bare(View s) {
 }
 
 Selection locate(View selected, View context, Span p, bool leftClipped, bool rightClipped,
-                 bool surround) {
+                 bool surround, std::optional<Mode> modeOverride) {
     auto fallback = bare(selected);
+    // An explicit mode survives every degraded path, so a caller that already knows the
+    // selection is a dictionary phrase never ends up with a re-classified word.
+    if (modeOverride && fallback) fallback.snapshot.mode = *modeOverride;
     if (!fallback) return fallback;
     if (p.start > p.end || p.end > context.size() ||
         context.substr(p.start, p.end-p.start) != selected) return {Issue::Mismatch};

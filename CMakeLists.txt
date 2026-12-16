@@ -65,7 +65,7 @@ endif()
 
 # Phase 5 learning features: offline dictionary, learning storage, vocabulary/history UI.
 add_library(learning src/dictionary/lexicon.cpp src/dictionary/eudic.cpp
-                     src/dictionary/richtext.cpp src/storage/learning.cpp)
+                     src/dictionary/phrase.cpp src/dictionary/richtext.cpp src/storage/learning.cpp)
 target_include_directories(learning PUBLIC src)
 target_link_libraries(learning PUBLIC reading)
 target_link_libraries(ReadingAssistant PRIVATE learning comdlg32 sapi)
@@ -93,4 +93,9 @@ if(BUILD_TESTING)
   target_link_libraries(eudic_tests PRIVATE learning)
   add_test(NAME eudic COMMAND eudic_tests)
   set_tests_properties(eudic PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  # 悬停取词 P2: a hovered word grows into the longest dictionary phrase, longest first.
+  add_executable(phrase_tests tests/phrase_tests.cpp)
+  target_link_libraries(phrase_tests PRIVATE learning query)
+  add_test(NAME phrase COMMAND phrase_tests)
+  set_tests_properties(phrase PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()

@@ -24,6 +24,11 @@ struct Capture {
     RECT rect{};
     size_t before{}, after{};
     bool verifiedRange{};
+    // Hover capture only: the word under the pointer was read with RangeFromPoint (no selection
+    // was involved), and the surrounding text window was cut by the read limit on that side.
+    bool hover{};
+    bool leftClipped{};
+    bool rightClipped{};
     bool hasRect() const { return rect.right > rect.left && rect.bottom > rect.top; }
 };
 // Call on a worker initialized with COINIT_MULTITHREADED.

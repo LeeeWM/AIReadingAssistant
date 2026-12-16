@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace reader {
 using Text = std::wstring;
@@ -41,6 +42,16 @@ struct Selection {
 // Conservative UTF-8 budgets leave space for the fixed prompt, tags, and generation.
 inline constexpr size_t maxSelectedBytes = 1024;
 inline constexpr size_t maxContextBytes = 1280;
+// 悬停取词 P2: the longest dictionary phrase a hovered word may grow into ("for granted",
+// "take for granted"). Windows never span more words than this.
+inline constexpr int maxPhraseWords = 4;
+// Consecutive whole-word slices of `context` that contain `word`, longest first (maxWords down
+// to 2 words), then by ascending start index. Two words share a window only when nothing but
+// spaces or tabs separates them: a line break or punctuation (", . ; : ! ? — … " “ ” ( )" …)
+// ends it. A hyphenated ("self-aware") or apostrophe ("don't") token counts as one word.
+std::vector<Span> phraseWindows(View context, Span word, int maxWords = maxPhraseWords);
+// The whole words inside one window, as slices of `context` (data() points into `context`).
+std::vector<View> phraseTokens(View context, Span window);
 std::string utf8(View text);
 Text fromUtf8(std::string_view text);
 View trim(View text);
@@ -49,7 +60,10 @@ View describe(Issue issue);
 View label(Level level);
 View label(Mode mode);
 Selection bare(View text);
+// `modeOverride` replaces the mode classify() would pick (悬停取词 turns a word into the phrase
+// the dictionary knows); span, context and alignment are computed exactly as without it.
 Selection locate(View selected, View context, Span position,
-                 bool leftClipped = false, bool rightClipped = false, bool surround = false);
+                 bool leftClipped = false, bool rightClipped = false, bool surround = false,
+                 std::optional<Mode> modeOverride = std::nullopt);
 Selection manual(View selected, View context, std::optional<Span> explicitlyMarked = {});
 } // namespace reader

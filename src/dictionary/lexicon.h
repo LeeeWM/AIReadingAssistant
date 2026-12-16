@@ -2,6 +2,7 @@
 #include "core/selection.h"
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace reader::dictionary {
@@ -33,6 +34,9 @@ public:
     bool loadFile(const Text& path, std::string* error = nullptr);
     bool loadJson(std::string_view json, std::string* error = nullptr);
     Lookup lookup(View text) const;
+    // Whether `text` is a headword or one of the recorded forms. O(1) through the hash index
+    // built while loading; a dictionary that never loaded simply knows nothing.
+    bool knows(View text) const;
     const Metadata& metadata() const { return meta_; }
     size_t size() const; // number of distinct headwords
 private:
@@ -42,6 +46,7 @@ private:
     };
     Metadata meta_;
     std::vector<Record> entries_;
+    std::unordered_set<std::string> known_; // lowercased headwords and forms of entries_
 };
 
 // One-line dictionary hint for the popup. Empty when !found (no-dictionary degradation).

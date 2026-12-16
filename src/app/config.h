@@ -56,6 +56,8 @@ struct Config {
 // %APPDATA%\ReadingAssistant\config.json
 std::wstring configPath();
 std::wstring appDataDir();
+// READING_ASSISTANT_DICTIONARY, else %APPDATA%\ReadingAssistant\dictionary.json.
+std::wstring dictionaryPath();
 // <exe>\prompts, <exe>\..\..\prompts, <cwd>\prompts — first that has common.txt.
 std::wstring defaultPromptsDir();
 // Loads config.json, fills missing runtime paths from rt::defaultConfig(), writes the file back.

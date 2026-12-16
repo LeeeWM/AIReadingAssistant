@@ -100,6 +100,30 @@ int main() {
         CHECK(plain.snapshot.context == plainSentence);
     }
     CHECK(manual(L"trying", L"She found his attitude rather trying.").snapshot.mode == Mode::Word);
+    {
+        // 悬停取词 P2: an explicit mode overrides the classification, never the alignment.
+        const auto phrase = locate(L"as it is", L"as it is", Span{0, 8}, false, false, false,
+                                   Mode::Phrase);
+        CHECK(phrase && phrase.snapshot.mode == Mode::Phrase);
+        CHECK(phrase.snapshot.aligned());
+        CHECK(phrase.snapshot.selected == L"as it is");
+        CHECK(phrase.snapshot.span == Span{0, 8});
+        // Without the override nothing changes: "as it is" still reads as a sentence.
+        CHECK(classify(L"as it is") == Mode::Sentence);
+        CHECK(locate(L"as it is", L"as it is", Span{0, 8}).snapshot.mode == Mode::Sentence);
+        // A phrase inside a sentence keeps its own span and the sentence around it.
+        const Text sentence = L"He took it for granted.";
+        const size_t at = sentence.find(L"for granted");
+        const Span span{at, at + 11};
+        const auto located = locate(sentence.substr(at, 11), sentence, span, false, false, true,
+                                   Mode::Phrase);
+        CHECK(located && located.snapshot.mode == Mode::Phrase);
+        CHECK(located.snapshot.selected == L"for granted");
+        CHECK(located.snapshot.span == span);
+        CHECK(located.snapshot.context == sentence);
+        CHECK(located.snapshot.level == Level::Sentence);
+        CHECK(located.snapshot.aligned());
+    }
     CHECK(classify(L"can't") == Mode::Word);
     CHECK(classify(L"self-aware") == Mode::Word);
     CHECK(classify(L"U.S.") == Mode::Word);
