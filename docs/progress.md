@@ -307,3 +307,8 @@
 - 新增 `docs/ocr-benchmark.md`：记录预检结果、需负责人提供的 Tesseract 5.x x64 发行版 + `tessdata_fast/eng.traineddata` 及放置方式（`runtime\tesseract\`）、20 张构造样张对照方案与判定标准。阶段 A 的准确率/耗时均标为未实测；阶段 B/C/D 未开始。
 - PowerShell 7 直接加载 `Windows.Media.Ocr.OcrEngine` WinRT 类型失败（`Unable to find type`），Windows OCR 对照待用 C#/C++/WinRT 小工具补做。
 - `docs/需求对照与剩余计划.md` 顶部补充 2026-12-16 晚状态；本轮无代码/测试变更。
+
+## 2026-12-16 · Drawboard PDF 手动补测（负责人操作）
+
+- 负责人手动实测 Drawboard PDF 6.94.5.0：打开文档划词按快捷键后直接弹出「手动查询」表单，提示「无法读取选区，请手动粘贴。暂不支持图片和扫描件。」——自动取词不可用，现有 `Unsupported` 降级路径正常打开手动粘贴入口，未见错位选区、未调模型。已更新 `docs/compatibility.md` 的「Drawboard PDF」小节与支持矩阵行；不另加应用专属拦截规则。
+- 版本说明：本轮探针与 Word 浮窗端到端均使用 `build\Release\`（`ReadingAssistant.exe` 19:43、`ReaderProbe.exe` 19:50 重建）；会话末尾误把旧 `dist\ReadingAssistant-0.1.0-win-x64\ReadingAssistant.exe`（17:27）拉起来当托盘实例，已确认当前运行的是 `build\Release\ReadingAssistant.exe`（20:02 启动），后续测试与托盘实例统一用 `build\Release\`，不碰 dist 旧包。

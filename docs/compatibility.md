@@ -154,9 +154,12 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 - 带 `--force-renderer-accessibility` 启动时首次即成功：Edge 37.97 ms、Chrome 49.31 ms，`rect=true / focus=true / clipboard_unchanged=true`。
 - 结论：悬停在 Chromium 系浏览器依赖无障碍文本树（冷启动第一次可能落空，第二次起可用）；未测 Rodel Reader 悬停（当前环境未找到 Rodel Reader 安装），也未用真人鼠标做悬停回归。
 
+## Drawboard PDF 6.94.5.0 · 自动取词不可用，手动表单回退（2026-12-16，负责人手动实测）
+
+在 Drawboard PDF 6.94.5.0（Appx）中打开文档、划词后按 `Ctrl+Alt+Q`：程序直接弹出「手动查询」表单，顶部提示「无法读取选区，请手动粘贴。暂不支持图片和扫描件。」，没有显示错误选区，也没有调用模型。结论：Drawboard 的 UIA 不提供可用的 TextPattern 选区，自动取词判为不可用，走现有 `Unsupported` → 手动粘贴降级路径；不属于选区错位，无需另加应用专属拦截规则，不计为自动取词通过。限制：未取到 Drawboard 的 UIA 诊断（`controls/ranges`）；手动表单粘贴查询未在本应用内单独记录耗时。
+
 ## 本轮未测试项（需负责人手动）
 
-- **Drawboard PDF 6.94.5.0**：Appx 已安装。启动时应用恢复了负责人已有文档标签页；为避免接触私人阅读内容，未在该应用内做构造文档测试。
 - **PDFgear**：本机未找到安装（卸载注册表项、Appx、Program Files、开始菜单均无），未测试。
 - **多显示器 / 混合 DPI**：本机当前仅一台 1920×1080、100% 缩放显示器；修改系统缩放属于改动系统设置，本轮未做。100%/125%/150% 与外接屏需负责人手动。
 - **Rodel Reader**：本轮未找到安装，EPUB 选区按上一节 2026-12-16 早期记录。
@@ -175,7 +178,7 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 | Firefox 162.0.1 | 网页 reading.html：duck×2、granted、for granted、跨行整句、引号短语、输入框、密码框、空选区 | UIA TextPattern | 已验证（探针，DOM 脚本选区） | 首次焦点后的选区 ranges=0（第二次起正常）；granted 处 rect=false；见「Firefox 162.0.1 网页」 |
 | Firefox 162.0.1 | 内置 PDF（pdf.js，reading-selectable.pdf） | UIA TextPattern | 保守拦截：`pdf=true` → 手动粘贴入口 | issue=11，不计为自动取词通过；见「Firefox 内置 PDF」 |
 | Microsoft Word 16.0.20326.20468 | DOCX（reading.docx：duck×2、granted、trying、跨行整句），100% 与 130% 缩放 | 文档 TextPattern | 已验证（探针 + 浮窗端到端 granted 0.93 s） | 修复 enclosing=Edit 误判后取得完整语境；上下文含 `\r`；见「Microsoft Word」 |
-| Drawboard PDF 6.94.5.0（Appx） | PDF | — | 未测试（需负责人手动） | 启动时恢复私人文档标签页，未在该应用内操作；见「本轮未测试项」 |
+| Drawboard PDF 6.94.5.0（Appx） | PDF | UIA TextPattern | 部分验证：自动取词不可用，手动查询表单正常弹出 | 负责人手动实测 2026-12-16：划词按热键直接弹「手动查询」，提示无法读取选区；见「Drawboard PDF」 |
 | PDFgear | PDF | — | 未测试（本机未安装） | 卸载注册表、Appx、Program Files、开始菜单均未找到 |
 | 其他文本编辑器 / 原生阅读器 | TXT / 其他 | — | 未测试 | 无 TextPattern 时走「无法读取选区」与手动入口 |
 | 悬停取词（Edge 159 / Chrome 159 网页） | 指针停在 trying 上 | UIA RangeFromPoint | 部分验证：需无障碍文本树；冷启动首次可能为空，第二次起成功 | 带 `--force-renderer-accessibility` 首次即成功（38–49 ms）；Rodel 未测；见「悬停取词」 |
