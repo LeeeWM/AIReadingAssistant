@@ -1,5 +1,5 @@
 {
-  "note": "人工按 cases_phase4.json 的 must/allow/reject 复核每条模型答案；fails 记未通过，flaws 记核心通过但有表述/格式瑕疵。原始报告 output/*.json 仅本机留存，不入库。",
+  "note": "人工按 cases_phase4.json 的 must/allow/reject 复核每条模型答案；fails 记未通过，flaws 记核心通过但有表述/格式瑕疵。原始报告 output/*.json 仅本机留存，不入库。2026-12-16 晚 4b-t02-all 用当前提示词 f8e8e678f2a5 整卷重跑后，由开发助手按同一 must/allow/reject 逐条重新核对并更新 fails/flaws；其余配置沿用原人工复核记录。",
   "prompt": "f8e8e678f2a5",
   "runs": [
     {
@@ -8,21 +8,36 @@
       "model": "Qwen3.5-4B-Q5_K_M.gguf",
       "temperature": 0.2,
       "reports": {
-        "all": "output/phase4-4b-t02.json"
+        "all": "output/phase4-4b-t02-rerun.json"
       },
       "fails": {
         "s03": "把 until 时间关系译反：说成“直到审计完成才拒绝拨款”",
-        "l02": "只讲撕信，未点出微笑与撕信的反差"
+        "l01": "把“How thoughtful”对着空信封的反讽读成意外/惊讶，未给出“可能为反讽/挖苦”的解读"
       },
       "flaws": {
-        "p24": "首词写成“看到”，解释为“关注”，未点出陪伴度过",
-        "l17": "误称原文有引号内感叹号",
-        "l04": "首行把 too quiet for a family of five 译成“连五口之家都嫌吵”",
+        "p12": "整句重复“缺乏经验的、没有多少经验的”",
+        "p16": "语境中为形容词“新颖的”，词性标成 n.",
+        "p19": "本句义给“召唤；号召”，未点出“点名请某人回答”",
+        "p20": "答案中保留了【结局】目标标记",
+        "i15": "中文释义与英文原句之间缺换行，两句连在一起",
+        "s01": "难点误称 that 从句为同位语从句（应为定语从句）",
+        "s04": "难点“定语 nobody 修饰不定代词 nobody”“主语从句作形式主语”表述错误",
+        "s07": "难点把 left 后的 that 从句称为宾语从句修饰 left，表述混乱",
+        "s17": "主干并列谓语缺连接词：the policy reduced costs improved the quality of the service",
+        "s18": "译文正确，但难点误称 since 为时间状语从句（此处为原因）",
+        "s20": "把 Whenever 引导的时间状语从句称为定语从句",
+        "s21": "把 that 引导的宾语从句称为定语从句修饰 data",
+        "s22": "难点把主语从句误称为形式主语，又说真正主语是表语从句",
+        "l04": "字面翻译“连五口之家都嫌静”生硬",
         "l11": "答案中保留了【一件小事】目标标记",
-        "a03": "把 epistemic 说成“需经证伪”",
-        "a08": "答案中保留了【reductionism】标记",
-        "a10": "答案中保留了【alienation】标记",
-        "a11": "答案中保留了【a priori】标记"
+        "l17": "未明确指出平淡语气可能是冷淡/反讽，只说意外或失望",
+        "l18": "答案中保留了【看起来像墓地】目标标记",
+        "a02": "答案中保留了【必要】目标标记",
+        "a03": "把 epistemic 说成“需经证伪的知识属性”",
+        "a08": "答案中保留了【reductionism】目标标记",
+        "a10": "答案中保留了【alienation】目标标记",
+        "a12": "答案中保留了【virtue ethics】目标标记",
+        "a15": "答案中保留了【idealism】目标标记"
       }
     },
     {

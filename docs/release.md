@@ -59,11 +59,11 @@
 | Release 构建 + CTest | 通过（13/13：selection / app / hover / settings / runtime / controller / project / learning / home / popup / eudic / phrase / ocr） | [开发进度](progress.md) 最新记录 |
 | Python unittest | 65 条通过（`python -m unittest discover -s tests`） | [开发进度](progress.md) 最新记录 |
 | 推理基准 | 4B Q5_K_M temp 0.2：dev 9/9、holdout 6/6；显存约 4.6 GiB、约 75–80 tok/s | [基准结果](benchmark-results.md)（15 条基础模式样本） |
-| Phase 4 质量与性能 | 140 条六类构造样本，4B temp 0.2 通过 137/140；三组温度与 9B 对照；150 次连续查询/取消/空闲/重载压测完成 | [质量报告](quality-report.md) |
+| Phase 4 质量与性能 | 140 条六类构造样本；4B temp 0.2 原复核 137/140；当前提示词 `f8e8e678f2a5` 整卷重跑 140/140 条 `ok`，助手逐条复核 138/140（失败 `s03`、`l01`，见质量报告新增小节）；三组温度与 9B 对照；150 次连续查询/取消/空闲/重载压测完成 | [质量报告](quality-report.md)、[基准结果](benchmark-results.md) |
 | 真实应用取词 | Edge/Chrome 网页、Chrome 内置 PDF 单词、Rodel Reader EPUB 通过；Edge 内置 PDF 自动路径拦截并回退手动 | [兼容性矩阵](compatibility.md) |
-| 打包与校验 | `scripts/package.ps1` 生成目录包（47 个文件、约 957 MB，含本机 CUDA12 运行时与文档），`-VerifyDir` 与包内 `verify.ps1` 全部文件 SHA-256/大小校验通过；在临时空 `APPDATA` 下包内 `ReaderAsk.exe` 自动发现包内 `runtime\` 并用 `trying` 样本完成查询（tpl=word，约 3 s 加载 + 0.63 s 生成）；`configure.ps1` 写入路径后 `granted` 样例（tpl=idiom）也通过 | 本次交付（dist 不入库，可复现命令见上） |
+| 打包与校验 | `scripts/package.ps1` 生成目录包（47 个文件、约 957 MB，含本机 CUDA12 运行时与文档），`-VerifyDir` 与包内 `verify.ps1` 全部文件 SHA-256/大小校验通过。2026-12-16 晚冷启动复测：干净提交树重新打包后，临时空 `APPDATA` 下运行包内 `configure.ps1 -ModelPath …` 写入包内路径，包内 `ReadingAssistant.exe` 从进程启动到日志 `runtime ready` 共 2738 ms（`load_ms=2516`），进程保持存活；退出后无包内 `llama-server` 残留；同一沙盒下 `ReaderAsk.exe --text "She found his attitude rather [trying]." --mode word` 冷查询墙钟 3630 ms（加载 2554 ms + 查询 544 ms，29 tokens，status=ok） | [离线验收](offline-acceptance.md) 第 4 节（dist 不入库，可复现命令见上） |
 | 离线断网验收 | 本机链路/回环/打包校验已验证；**物理断网后完整人工界面验收未完成** | [离线验收](offline-acceptance.md) 第 4 节 |
-| 质量与性能完整验收 | 部分完成：140 条六类样本已人工复核（4B·0.2 137/140，提示词修订后 `2b7e50516bcc` 重跑 138/140）；4B Q4_K_M / Q6_K / Q8_0 量化对比已决定不做；最新提示词 `f8e8e678f2a5` 未整卷重跑，真实界面端到端耗时未重跑 | [质量报告](quality-report.md) 第 5 节 |
+| 质量与性能完整验收 | 部分完成：140 条六类样本已复核（4B·0.2 原 137/140）；当前提示词 `f8e8e678f2a5` 整卷重跑 140/140 条 `ok`，助手逐条复核 138/140（失败 `s03`、`l01`，待负责人抽查）；4B 其他量化已决定不做；真实界面端到端耗时未重跑；缓存命中真实模型实测 0 ms（≤50 ms 目标）、空闲 GPU 采样见基准结果 | [质量报告](quality-report.md) 第 5 节 |
 
 复现步骤：
 
@@ -80,18 +80,20 @@ python benchmarks\runtime.py
 
 已知限制（与使用手册、进度记录一致）：
 
-1. 结果缓存已接入查询链路（默认关闭；开启后完整成功回答自动写入、相同查询自动命中并标注「缓存命中」，改模板/模型/温度自动失效）；真实 `llama-server` 下的命中耗时未实测。
-2. 生命周期（常驻/节能/手动）已实现并通过假服务/控制器单测，但尚未在退出 LM Studio、断开外网、独立目录真实 `llama-server` 条件下完成启动/查词/卸载/恢复及托盘/设置/浮窗人工操作复核。
-3. 质量测试集已扩到 140 条（六类达标）；4B Q4_K_M / Q6_K / Q8_0 量化对比已决定不测（默认 Q5_K_M 够用），9B Q4_K_M 仅作对照；最新提示词 `f8e8e678f2a5`（固定中文标签输出）未整卷重跑 140 条；样本仍是构造语料，长期稳定性与真实界面端到端耗时仍需复测；悬停取词已在 Edge/Chrome 独立配置用探针验证（需无障碍文本树，冷启动首次可能落空），Rodel 悬停待人工验证。
+1. 结果缓存已接入查询链路（默认关闭；开启后完整成功回答自动写入、相同查询自动命中并标注「缓存命中」，改模板/模型/温度自动失效）；真实 `llama-server` 下命中实测 0 ms（日志毫秒精度 <1 ms，≤50 ms 目标达成）。缓存默认上限 5000 条 / 50 MB，可在 `config.json` 用 `cacheMaxEntries` / `cacheMaxBytes` 调整（重启生效），写入超限淘汰最旧，主界面历史页显示当前占用。
+2. 生命周期（常驻/节能/手动）已实现并通过假服务/控制器单测；便携包在临时空 `APPDATA`、无 LM Studio 进程条件下的冷启动/查询已验证（2738 ms 到 runtime ready、ReaderAsk 冷查询 3630 ms）；完整离线验收中的卸载/恢复及托盘/设置/浮窗人工操作复核仍未完成。
+3. 质量测试集已扩到 140 条（六类达标）；4B Q4_K_M / Q6_K / Q8_0 量化对比已决定不测（默认 Q5_K_M 够用），9B Q4_K_M 仅作对照；当前提示词 `f8e8e678f2a5` 整卷重跑 140 条后由助手逐条复核为 138/140（失败 `s03`、`l01`，待负责人抽查）；样本仍是构造语料，长期稳定性与真实界面端到端耗时仍需复测；悬停取词已在 Edge/Chrome 独立配置验证（Chromium 冷启动首次自动重试一次 150 ms 后首次即成功），Word/Firefox 悬停边界已补测，Rodel 悬停待人工验证。
 4. 真实实体键盘热键、设置窗口鼠标操作、睡眠/S3/S4 恢复、生词本/历史窗口人工点击与导出、真实授权词典导入、重复卸载/加载压测仅单测/静态检查/假服务验证。
-5. 取词范围：已验证 Edge/Chrome/Firefox 网页、Microsoft Word（DOCX）、Chrome 内置 PDF（含跨行整句与跨栏）、Rodel Reader EPUB；Firefox 与 Edge 内置 PDF 保守拦截并转手动粘贴，Drawboard PDF 自动取词不可用并直接弹手动表单；PDFgear 本机未安装、多显示器与混合 DPI 未测；不支持扫描件/OCR（OCR 阶段 A 预检见 `ocr-benchmark.md`，缺 Tesseract 待负责人提供）。
-6. 生词本条目暂未保存选区范围；「阅读来源」只有数据库列与 CSV 列，还没有录入入口。
+5. 取词范围：已验证 Edge/Chrome/Firefox 网页、Microsoft Word（DOCX）、Chrome 内置 PDF（含跨行整句与跨栏）、Rodel Reader EPUB；Firefox 悬停可取词但 UIA 文本无段落换行，语境会含整页（已知限制，不计语境正确）；Firefox 与 Edge 内置 PDF 保守拦截并转手动粘贴，Drawboard PDF 自动取词不可用并直接弹手动表单；PDFgear 本机未安装、多显示器与混合 DPI 未测；扫描件/OCR 由另一条线推进，状态见 `ocr-benchmark.md`。
+6. 生词本条目暂未保存选区范围；「阅读来源」已在主界面生词本详情提供手工输入框（不自动记录窗口标题），保存/展示/搜索/CSV 导出均带上。
 7. 源码自动发现默认按目录字典序挑 CUDA vendor，可能选到非 CUDA12 目录；便携包内 `runtime\vendor` 或 `configure.ps1` 会显式指向正确目录，若脱离包使用请确认 `config.json` 的 `vendor`。
+8. 托盘/窗口图标已处理 `WM_DPICHANGED` / 显示设置变化并按 `app.ico` 九档重载（LoadImageW），但本机仅单屏 1920×1080 100%，真实多显示器/125%/150% 缩放未实测；隐藏宿主窗口若与托盘不在同一 DPI 屏幕，WM_DPICHANGED 可能不投递。
+9. `app.log` 超过 1 MB 自动轮转为 `app.log.1` 并保留 1 份（旧备份被覆盖），内容与隐私口径不变。
 
 维护清单：
 
 - 每次发布前重跑 `.\scripts\build.ps1`、`.\scripts\package.ps1`、`.\scripts\package.ps1 -VerifyDir ...`，确认 `git status` 不含模型/运行时/构建产物/用户数据（`.gitignore` 已覆盖 `/dist/`、`/build*/`、`*.gguf*`、`*.db*`、`/runtime/`、`/models/`、`/output/`）。
 - 更新版本时同步 `CMakeLists.txt` 的 `project(... VERSION)`、本页、`README.md` 与本说明的包路径；保留 `THIRD-PARTY-NOTICES.md`。
-- 日志 `%LOCALAPPDATA%\ReadingAssistant\app.log` 不自动轮转，按需在退出后清理；用户数据 `%APPDATA%\ReadingAssistant\`（`config.json`、`dictionary.json`、`learning.db`）升级前可退出后备份。
+- 日志 `%LOCALAPPDATA%\ReadingAssistant\app.log` 超过 1 MB 自动轮转为 `app.log.1`（保留 1 份，不累积）；用户数据 `%APPDATA%\ReadingAssistant\`（`config.json`、`dictionary.json`、`learning.db`）升级前可退出后备份。
 - 回滚：保留上一版便携包目录与 `config.json` 备份，退出程序后替换目录即可；数据库结构如未来变更需在发布说明中注明迁移/备份步骤。
 - 不把模型、第三方运行时、CUDA DLL、构建产物、用户数据库、私人语料或凭据提交到 Git。

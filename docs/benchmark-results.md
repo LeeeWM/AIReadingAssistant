@@ -60,7 +60,7 @@
 - 4B Q5_K_M temp 0.2 通过 137/140（六类全部达到目标）；temp 0.4 同为 137/140 但把 `saw her through` 误解；temp 0.7 为 135/140，出现编造义项与 `epistemic` 概念错误。9B Q4_K_M temp 0.2 为 140/140，但常驻显存多约 1.8 GiB、输出约 62–66 tok/s（4B 约 85–89 tok/s）。默认保持 **4B Q5_K_M + temp 0.2**。
 - 服务端 P50/P95：4B temp 0.2 全部 140 条 total 353/1000 ms、first_body 102/151 ms；Word 266/369 ms、Phrase 295/350 ms、Sentence 935/1401 ms、Nuance 619/774 ms、Concept 668/791 ms。
 - 150 次连续查询全部成功，中位 315 ms；8 次取消在首个正文后 0.09–0.19 ms 断开且不计成功；20 秒空闲进程 CPU 仅增 0.046 s；3 轮重载加载 2.17–2.26 s、退出后显存回到约 858 MiB 且无残留进程。
-- 未测 4B Q6_K / Q4_K_M（本机无文件，需确认下载数 GB）；缓存命中与真实界面端到端耗时未在本轮重测。
+- 未测 4B Q6_K / Q4_K_M（本机无文件，需确认下载数 GB）；真实界面端到端耗时未在本轮重测；缓存命中耗时见下节。
 
 ## 复现
 
@@ -76,3 +76,20 @@ python benchmarks\summarize.py output\4b-private.json --modes
 ```
 
 `run.py --capture <case-id>` 会调用 `build\Release\ReaderProbe.exe --fixture` 从真实前台窗口取词并要求选区与命名的测试样例完全一致，否则拒绝发送。
+
+## 真实 llama-server 下的结果缓存命中耗时（2026-12-16 晚）
+
+- **方式**：沙盒 `APPDATA`/`LOCALAPPDATA` 启动 `build\Release\ReadingAssistant.exe`（真实 `llama-server.exe` 2.87.0 CUDA12 + Qwen3.5-4B Q5_K_M，`READING_ASSISTANT_DICTIONARY=tests/fixtures/dictionary-phrases.json`），在沙盒 `learning.db` 的 `meta` 预置 `cacheEnabled=1`；Edge 独立测试配置打开 `tests/fixtures/reading.html`，真实指针停在第二段 `granted` 上，用测试钩子触发与主热键相同的 `triggerCapture` 两次（同一短语 `for granted`）。
+- **日志**：首次 `hotkey fired` → `capture issue=0 ms=46` → `query cache=put` → `query tpl=phrase status=ok total_ms=408 first_ms=234 tokens=16`；第二次 `hotkey fired` → `capture issue=0 ms=19` → `query cache=hit total_ms=0`（整数毫秒，不启动/不请求模型）。
+- **结论**：真实模型下缓存命中 **0 ms**（日志毫秒精度下 <1 ms），远低于 ≤ 50 ms 目标；缓存命中路径只做 SQLite 查找与浮窗回显，模型进程保持已加载但无新请求。
+
+## 空闲 GPU 计算占用采样（2026-12-16 晚）
+
+- **方式**：`nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits`，每 2 秒采样 1 次共 6 次（RTX 3070 Ti Laptop 8 GiB，单屏 1920×1080；采样期间无查询请求）。
+- **便携包内主程序加载模型后空闲**：`2, 4428` / `2, 4428` / `12, 4428` / `14, 4428` / `13, 4428` / `20, 4428`（util%, 显存 MiB）。
+- **无助手/无 llama-server 的桌面基线（同一会话随后采样）**：`12, 1083` / `19, 1082` / `19, 1083` / `13, 1083` / `14, 1083` / `16, 1082`。
+- **结论**：整卡 GPU 计算利用率在助手空闲时（2–20%）与桌面其他程序基线（12–19%）重叠，不能单独归因于助手；模型常驻显存约 4.4 GiB，无查询时助手不产生新的推理请求（压力测试中 `llama-server` 进程 CPU 20 秒仅增 0.046 s 可作进程侧证据）。混合其他桌面/浏览器负载的整卡口径不能替代干净机器的独占采样，作为本轮记录保留。
+
+## 当前提示词整卷重跑（2026-12-16 晚）
+
+`python benchmarks\run.py --managed 4b --cases benchmarks\cases_phase4.json --split all --temperatures 0.2 --output output\phase4-4b-t02-rerun.json`：提示词 `f8e8e678f2a5`，140/140 条 `status=ok`；运行期间本机另有 `llama-server` 共存（峰值显存 7801 MiB），本轮 total P50 575 ms / P95 1208 ms、first_body P50 99 ms / P95 197 ms 仅作该环境记录。助手逐条按 `must/allow/reject` 复核为 138/140（失败 `s03`、`l01`），详见 [质量报告](quality-report.md) 与 `benchmarks/phase4-review.json`。

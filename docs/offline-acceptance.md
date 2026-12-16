@@ -55,10 +55,11 @@
   - 自管 `llama-server` 以 `--offline --no-webui --no-mmproj --reasoning off --log-disable`、随机端口与随机 Bearer 启动，只绑定 `127.0.0.1`；单元测试覆盖健康检查、取消加载、进程死亡与有限恢复。
   - Edge/Chrome 网页与 Rodel Reader EPUB 的取词、浮窗端到端与 `trying/granted/duck` 样例在[开发进度](progress.md)中记录（这些实测当时未物理断开外网）。
   - `scripts/package.ps1` 生成便携包并用 `-VerifyDir` / 包内 `verify.ps1` 校验 SHA-256 与大小通过（打包验证本身不联网）。
+- **2026-12-16 晚便携包冷启动复测（未物理断网；退出 LM Studio、无 LM Studio 进程、临时空 `APPDATA`）**：用干净提交树 `scripts\package.ps1 -Zip` 新打 `dist\ReadingAssistant-0.1.0-win-x64`（47 文件、957.4 MB，含包内 CUDA12 运行时，模型不随包）；空 `APPDATA` 运行包内 `configure.ps1 -ModelPath <4B Q5_K_M>` 写入 `config.json`（engine/vendor/prompts 全指向包内），启动包内 `ReadingAssistant.exe`（`READING_ASSISTANT_TEST_HOOK=1`）到日志 `runtime ready` 共 **2738 ms**（`load_ms=2516`，版本 0.1、hotkey=ctrl+alt+q），进程保持存活；退出后无包内 `llama-server` 残留；同一沙盒下包内 `ReaderAsk.exe --text "She found his attitude rather [trying]." --mode word` 冷查询墙钟 **3630 ms**（加载 2554 ms + 查询 544 ms，29 tokens，status=ok，答案「令人烦恼的」）。加载模型后的空闲 `nvidia-smi` 采样与桌面基线见 `benchmark-results.md`。
 - **尚未完成（不计为已验证）**：
   - 在**物理断开外网**后由人工按上表第 1–9 项完成完整界面验收并留存日期、机器、版本与结果；上表“待人工记录”需逐项填写。
   - 真实实体键盘热键、设置窗口鼠标操作、睡眠恢复、生词本/历史窗口人工点击与导出。
-  - 无 LM Studio 安装的全新机器上仅靠便携包运行时+模型的冷启动复测。
+  - 无 LM Studio 安装的全新机器上仅靠便携包运行时+模型的冷启动复测：2026-12-16 晚已在本机退出 LM Studio、空 `APPDATA` 下完成便携包冷启动与 `ReaderAsk` 冷查询（见上），但本机仍装有 LM Studio、模型在包外，且未物理断网；全新机器与物理断网页仍需负责人确认。
 
 ## 5. 记录模板
 

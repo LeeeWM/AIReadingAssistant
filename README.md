@@ -45,7 +45,7 @@ python tools\import_eudic_dicts.py --verify     # 从 %APPDATA%\Francochinois\eu
 ## 构建与测试
 
 ```powershell
-.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / home / popup / eudic / phrase / project / learning）
+.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / home / popup / eudic / phrase / ocr / project / learning）
 python -m unittest discover -s tests -v # 仅仓库测试（含 tools/import_eudic_dicts.py 的合成 MDX 测试）
 .\scripts\popup_shots.ps1               # 浮窗五态 + 手动查询表单截图到 docs\design-brief\images\round2（仅测试钩子，不取词不加载模型）
 .\scripts\home_shots.ps1                # 主窗口概览/历史/设置截图到同目录（首次使用与已查词两态，沙盒 APPDATA）
