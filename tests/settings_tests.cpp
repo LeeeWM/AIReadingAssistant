@@ -1,5 +1,6 @@
 #include "check.h"
 #include "app/config.h"
+#include "app/log.h"
 #include "app/resources.h"
 #include "app/settings.h"
 #include <windows.h>
@@ -540,6 +541,71 @@ int main() {
         CHECK(summary.find(L"推理") != std::wstring::npos);
         CHECK(formatBytes(1024ull * 1024ull) == L"1 MB");
         CHECK(formatBytes(2ull * 1024ull * 1024ull * 1024ull) == L"2.0 GB");
+    }
+
+    // --- app.log size rotation (1 MB default; keep app.log.1, oldest dropped) ---
+    {
+        wchar_t tempRoot[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tempRoot);
+        const std::filesystem::path tempDir =
+            std::filesystem::path(tempRoot) / (L"ReadingAssistantLogTest-" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+        const std::wstring path = (tempDir / L"app.log").wstring();
+        auto writeFile = [](const std::filesystem::path& p, size_t bytes, char fill) {
+            std::ofstream out(p, std::ios::binary | std::ios::trunc);
+            out << std::string(bytes, fill);
+        };
+        CHECK(!rotateLogIfNeeded(path, 1000, 1));                 // missing file: nothing to do
+        writeFile(tempDir / L"app.log", 999, 'a');
+        CHECK(!rotateLogIfNeeded(path, 1000, 1));                 // still below the cap
+        CHECK(std::filesystem::exists(tempDir / L"app.log"));
+        CHECK(!std::filesystem::exists(tempDir / L"app.log.1"));
+        writeFile(tempDir / L"app.log", 1000, 'a');
+        CHECK(rotateLogIfNeeded(path, 1000, 1));                  // reached cap: rotate once
+        CHECK(!std::filesystem::exists(tempDir / L"app.log"));
+        CHECK(std::filesystem::exists(tempDir / L"app.log.1"));
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.1") == 1000);
+        // The next rotated file replaces the single backup; nothing accumulates.
+        writeFile(tempDir / L"app.log", 1200, 'b');
+        CHECK(rotateLogIfNeeded(path, 1000, 1));
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.1") == 1200);
+        CHECK(!std::filesystem::exists(tempDir / L"app.log.2"));
+        // With two backups the previous .1 shifts to .2 and the oldest is dropped.
+        writeFile(tempDir / L"app.log", 1100, 'c');
+        CHECK(rotateLogIfNeeded(path, 1000, 2));
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.1") == 1100);
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.2") == 1200);
+        writeFile(tempDir / L"app.log", 1300, 'd');
+        CHECK(rotateLogIfNeeded(path, 1000, 2));
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.1") == 1300);
+        CHECK(std::filesystem::file_size(tempDir / L"app.log.2") == 1100);
+        // Invalid arguments never touch the file.
+        CHECK(!rotateLogIfNeeded(L"", 1000, 1));
+        writeFile(tempDir / L"app.log", 2000, 'e');
+        CHECK(!rotateLogIfNeeded(path, 0, 1));
+        CHECK(!rotateLogIfNeeded(path, 1000, 0));
+        CHECK(std::filesystem::exists(tempDir / L"app.log"));
+
+        // logEvent applies the default rotation through logPath() (%LOCALAPPDATA%).
+        wchar_t oldLocal[2048]{};
+        const DWORD oldLen = GetEnvironmentVariableW(L"LOCALAPPDATA", oldLocal, 2048);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", tempDir.c_str());
+        std::filesystem::create_directories(tempDir / L"ReadingAssistant", ec);
+        writeFile(tempDir / L"ReadingAssistant" / L"app.log", size_t(kLogMaxBytes) + 10, 'x');
+        logEvent(L"rotation probe");
+        CHECK(std::filesystem::exists(tempDir / L"ReadingAssistant" / L"app.log.1"));
+        CHECK(std::filesystem::file_size(tempDir / L"ReadingAssistant" / L"app.log.1") ==
+              kLogMaxBytes + 10);
+        CHECK(std::filesystem::file_size(tempDir / L"ReadingAssistant" / L"app.log") < 100);
+        if (oldLen) {
+            const std::wstring old(oldLocal, oldLen);
+            SetEnvironmentVariableW(L"LOCALAPPDATA", old.c_str());
+        } else {
+            SetEnvironmentVariableW(L"LOCALAPPDATA", nullptr);
+        }
+        std::filesystem::remove_all(tempDir, ec);
     }
 
     std::cout << checks << " settings checks passed\n";

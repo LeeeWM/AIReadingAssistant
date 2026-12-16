@@ -6,6 +6,25 @@
 #include <fstream>
 
 namespace reader::app {
+bool rotateLogIfNeeded(const std::wstring& path, unsigned long long maxBytes, int keepBackups) {
+    if (path.empty() || maxBytes == 0 || keepBackups < 1) return false;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(std::filesystem::path(path), ec);
+    if (ec || size < maxBytes) return false;
+    const std::filesystem::path current(path);
+    auto backup = [&](int index) {
+        return std::filesystem::path(path + L"." + std::to_wstring(index));
+    };
+    std::filesystem::remove(backup(keepBackups), ec);
+    for (int i = keepBackups; i > 1; --i) {
+        ec.clear();
+        std::filesystem::rename(backup(i - 1), backup(i), ec);
+    }
+    ec.clear();
+    std::filesystem::rename(current, backup(1), ec);
+    return !ec;
+}
+
 std::wstring logPath() {
     wchar_t buffer[2048];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, 2048);
@@ -28,6 +47,7 @@ void logEvent(const std::wstring& message) {
     const std::wstring path = logPath();
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    rotateLogIfNeeded(path);
     std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::app);
     if (file) file << line;
 }

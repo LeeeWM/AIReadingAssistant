@@ -378,3 +378,9 @@
 - **主界面**：生词本详情底部新增「来源」单行输入框（占位提示「可选，例如书名、文章或课程名」），与备注共用「保存备注」按钮一起保存；详情正文显示 `来源：…`；刷新/切换条目时同步加载；搜索过滤 `filterVocabulary` 同时匹配 source。
 - **测试**：`learning_tests` 覆盖 updateSource 成功/缺失 id/重新打开后保留/CSV 含来源；`home_tests` 覆盖按来源搜索；`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
 - **未验证**：主界面来源输入框未截图核对（布局与备注框同高 30px，改动限于详情底部）；仅手工输入，不做自动来源识别。
+
+## 2026-12-16 晚 · app.log 按大小轮转（1 MB / 保留 1 份）
+
+- **实现**：`src/app/log.h|cpp` 新增 `rotateLogIfNeeded(path, maxBytes = 1 MB, keepBackups = 1)`：文件大小达到上限时，先删除最旧备份，再依次把 `.1` 往后挪（多份时），最后把当前文件改名为 `<path>.1`；`logEvent` 在追加前调用（默认 1 MB、保留 1 份 `app.log.1`）。日志格式与隐私内容不变。
+- **测试**：`settings_tests` 新增轮转用例（不存在/未达阈值不动、达到阈值轮转、单份覆盖不累积、两份时顺延丢弃最旧、0 参数不动文件、`logEvent` 通过 `LOCALAPPDATA` 实际触发 1 MB 轮转）；`settings_tests` 目标补链接 `src/app/log.cpp`。`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
+- **未验证/限制**：真实长期运行到 1 MB 的轮转由测试临时目录覆盖，未在负责人实际日志上等待触发；并发写入仅主程序/测试单线程使用，未加文件锁。
