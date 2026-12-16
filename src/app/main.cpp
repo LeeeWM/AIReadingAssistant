@@ -30,8 +30,12 @@ struct App {
     Controller* controller{};
     HomeWindow* home{};
     HWND host{};
+    HINSTANCE instance{};
     HICON icon{};      // window/taskbar icon, loaded at the system large-icon size
     HICON trayIcon{};  // tray icon, loaded at the system small-icon size
+    bool iconOwned{};      // loaded from app.ico (must be destroyed); false for stock fallback
+    bool trayIconOwned{};
+    UINT iconDpi{};
     NOTIFYICONDATAW nid{};
     bool hotkeyActive{};
     bool hotkeyPaused{};
@@ -61,6 +65,46 @@ HICON loadAppIcon(HINSTANCE instance, int size, bool& owned) {
     }
     owned = false;
     return LoadIconW(nullptr, IDI_APPLICATION);
+}
+
+// Reloads the tray (and optionally host-window) icon at the DPI's native pixel size and
+// updates the shell notification area in place. Never touches the shared stock fallback.
+void reloadIconsForDpi(App& app, UINT dpi, bool includeWindow = true) {
+    if (!dpi) dpi = 96;
+    if (app.iconDpi == dpi) return;
+    app.iconDpi = dpi;
+    bool trayOwned = false;
+    HICON tray = loadAppIcon(app.instance, appIconSizeForDpi(int(dpi), true), trayOwned);
+    if (tray && trayOwned) {
+        if (app.trayIconOwned && app.trayIcon) DestroyIcon(app.trayIcon);
+        app.trayIcon = tray;
+        app.trayIconOwned = true;
+        app.nid.hIcon = app.trayIcon;
+        if (app.nid.hWnd) {
+            NOTIFYICONDATAW info = app.nid;
+            info.uFlags = NIF_ICON;
+            info.hIcon = app.trayIcon;
+            Shell_NotifyIconW(NIM_MODIFY, &info);
+        }
+    }
+    if (!includeWindow) return;
+    bool windowOwned = false;
+    HICON window = loadAppIcon(app.instance, appIconSizeForDpi(int(dpi), false), windowOwned);
+    if (window && windowOwned) {
+        if (app.iconOwned && app.icon) DestroyIcon(app.icon);
+        app.icon = window;
+        app.iconOwned = true;
+        if (app.host) {
+            SendMessageW(app.host, WM_SETICON, ICON_BIG, LPARAM(app.icon));
+            SendMessageW(app.host, WM_SETICON, ICON_SMALL, LPARAM(app.trayIcon));
+            SetClassLongPtrW(app.host, GCLP_HICON, reinterpret_cast<LONG_PTR>(app.icon));
+            SetClassLongPtrW(app.host, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(app.trayIcon));
+        }
+        if (app.home && app.home->hwnd()) {
+            SendMessageW(app.home->hwnd(), WM_SETICON, ICON_BIG, LPARAM(app.icon));
+            SendMessageW(app.home->hwnd(), WM_SETICON, ICON_SMALL, LPARAM(app.trayIcon));
+        }
+    }
 }
 
 void notify(App& app, const std::wstring& title, const std::wstring& text) {
@@ -289,6 +333,26 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
         else if (LOWORD(l) == WM_LBUTTONUP || LOWORD(l) == WM_LBUTTONDBLCLK) showHome(app);
         return 0;
+    case WM_DPICHANGED: {
+        UINT dpi = HIWORD(w);
+        if (!dpi) dpi = 96;
+        reloadIconsForDpi(app, dpi);
+        return 0;
+    }
+    case WM_DISPLAYCHANGE: {
+        UINT dpi = GetDpiForWindow(hwnd);
+        if (!dpi) dpi = GetDpiForSystem();
+        reloadIconsForDpi(app, dpi);
+        return 0;
+    }
+    case WM_SETTINGCHANGE: {
+        // DPI changes also arrive as a setting change; reloadIconsForDpi is a no-op while the
+        // DPI is unchanged, so every setting broadcast is safe to check.
+        UINT dpi = GetDpiForWindow(hwnd);
+        if (!dpi) dpi = GetDpiForSystem();
+        reloadIconsForDpi(app, dpi);
+        break;
+    }
     case WM_POWERBROADCAST:
         if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
             const ULONGLONG now = GetTickCount64();
@@ -318,6 +382,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
 
     App app;
+    app.instance = instance;
     app.config = loadConfig();
     std::string promptError;
     if (!loadPrompts(app.config.promptsDir, &app.prompts, &promptError)) {
@@ -330,13 +395,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hInstance = instance;
     wc.lpszClassName = kHostClass;
     const UINT systemDpi = GetDpiForSystem();
-    bool windowIconOwned = false, trayIconOwned = false;
-    app.icon = loadAppIcon(instance, GetSystemMetricsForDpi(SM_CXICON, systemDpi), windowIconOwned);
-    app.trayIcon = loadAppIcon(instance, GetSystemMetricsForDpi(SM_CXSMICON, systemDpi), trayIconOwned);
+    app.iconDpi = systemDpi ? systemDpi : 96;
+    app.icon = loadAppIcon(instance, appIconSizeForDpi(int(app.iconDpi), false), app.iconOwned);
+    app.trayIcon = loadAppIcon(instance, appIconSizeForDpi(int(app.iconDpi), true), app.trayIconOwned);
     // The stock IDI_APPLICATION fallback is a shared icon and must not be freed.
     const auto releaseIcons = [&]() {
-        if (trayIconOwned && app.trayIcon) DestroyIcon(app.trayIcon);
-        if (windowIconOwned && app.icon) DestroyIcon(app.icon);
+        if (app.trayIconOwned && app.trayIcon) DestroyIcon(app.trayIcon);
+        if (app.iconOwned && app.icon) DestroyIcon(app.icon);
         app.trayIcon = nullptr;
         app.icon = nullptr;
     };

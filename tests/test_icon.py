@@ -80,8 +80,13 @@ class IconTests(unittest.TestCase):
         main = MAIN.read_text(encoding="utf-8")
         # Loaded through the resource at the size the shell asks for, per DPI.
         self.assertIn("LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP_ICON)", main)
-        self.assertIn("GetSystemMetricsForDpi(SM_CXSMICON, systemDpi)", main)
-        self.assertIn("GetSystemMetricsForDpi(SM_CXICON, systemDpi)", main)
+        self.assertIn("appIconSizeForDpi(int(app.iconDpi), true)", main)
+        self.assertIn("appIconSizeForDpi(int(app.iconDpi), false)", main)
+        # WM_DPICHANGED / display changes reload the icon at the new native size.
+        self.assertIn("reloadIconsForDpi(app, dpi)", main)
+        self.assertIn("case WM_DPICHANGED:", main)
+        self.assertIn("case WM_DISPLAYCHANGE:", main)
+        self.assertIn("appIconSizeForDpi(int(dpi), true)", main)
         # The tray gets the small icon, the window/taskbar the large one.
         self.assertIn("app.nid.hIcon = app.trayIcon", main)
         self.assertIn("hooks.icon = app.icon", main)
@@ -89,7 +94,7 @@ class IconTests(unittest.TestCase):
         self.assertIn("wc.hIconSm = app.trayIcon", main)
         # The stock icon stays as the fallback, and only loaded icons are freed.
         self.assertIn("LoadIconW(nullptr, IDI_APPLICATION)", main)
-        self.assertRegex(main, r"if \(trayIconOwned && app\.trayIcon\) DestroyIcon")
+        self.assertRegex(main, r"if \(app\.trayIconOwned && app\.trayIcon\) DestroyIcon")
         # The old GDI-drawn green square with a Segoe UI "A" is gone.
         self.assertNotIn('DrawTextW(dc, L"A"', main)
         self.assertNotIn("CreateFontW", main)

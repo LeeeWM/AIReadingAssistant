@@ -543,6 +543,31 @@ int main() {
         CHECK(formatBytes(2ull * 1024ull * 1024ull * 1024ull) == L"2.0 GB");
     }
 
+    // --- tray / window icon sizes follow the monitor DPI and embedded icon frames ---
+    {
+        CHECK(nearestIconFrame(16) == 16);
+        CHECK(nearestIconFrame(20) == 20);
+        CHECK(nearestIconFrame(24) == 24);
+        CHECK(nearestIconFrame(32) == 32);
+        CHECK(nearestIconFrame(40) == 40);
+        CHECK(nearestIconFrame(48) == 48);
+        CHECK(nearestIconFrame(64) == 64);
+        CHECK(nearestIconFrame(128) == 128);
+        CHECK(nearestIconFrame(256) == 256);
+        CHECK(nearestIconFrame(1) == 16);
+        CHECK(nearestIconFrame(500) == 256);
+        CHECK(nearestIconFrame(18) == 16);   // ties pick the smaller frame
+        CHECK(nearestIconFrame(22) == 20);
+        CHECK(nearestIconFrame(36) == 32);
+        CHECK(appIconSizeForDpi(96, true) == 16);
+        CHECK(appIconSizeForDpi(120, true) == 20);
+        CHECK(appIconSizeForDpi(144, true) == 24);
+        CHECK(appIconSizeForDpi(192, true) == 32);
+        CHECK(appIconSizeForDpi(96, false) == 32);
+        CHECK(appIconSizeForDpi(144, false) == 48);
+        CHECK(appIconSizeForDpi(0, true) == 16);   // invalid DPI falls back to 96 dpi
+    }
+
     // --- app.log size rotation (1 MB default; keep app.log.1, oldest dropped) ---
     {
         wchar_t tempRoot[MAX_PATH]{};

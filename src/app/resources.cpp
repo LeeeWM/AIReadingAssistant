@@ -99,4 +99,25 @@ std::wstring formatResourceSummary(const ResourceSnapshot& s) {
         out += L" · 显存 -";
     return out;
 }
+
+int appIconSizeForDpi(int dpi, bool smallIcon) {
+    const int safeDpi = dpi > 0 ? dpi : 96;
+    const int size = GetSystemMetricsForDpi(smallIcon ? SM_CXSMICON : SM_CXICON, UINT(safeDpi));
+    if (size > 0) return nearestIconFrame(size);
+    const int fallback = MulDiv(smallIcon ? 16 : 32, safeDpi, 96);
+    return nearestIconFrame(fallback > 0 ? fallback : (smallIcon ? 16 : 32));
+}
+
+int nearestIconFrame(int pixels) {
+    static constexpr int frames[] = {16, 20, 24, 32, 40, 48, 64, 128, 256};
+    if (pixels <= frames[0]) return frames[0];
+    int best = frames[0];
+    int bestDistance = pixels - frames[0];
+    for (int frame : frames) {
+        const int distance = frame > pixels ? frame - pixels : pixels - frame;
+        if (distance < bestDistance) { best = frame; bestDistance = distance; }
+        else if (distance == bestDistance && frame < best) best = frame;
+    }
+    return best;
+}
 } // namespace reader::app

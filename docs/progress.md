@@ -384,3 +384,9 @@
 - **实现**：`src/app/log.h|cpp` 新增 `rotateLogIfNeeded(path, maxBytes = 1 MB, keepBackups = 1)`：文件大小达到上限时，先删除最旧备份，再依次把 `.1` 往后挪（多份时），最后把当前文件改名为 `<path>.1`；`logEvent` 在追加前调用（默认 1 MB、保留 1 份 `app.log.1`）。日志格式与隐私内容不变。
 - **测试**：`settings_tests` 新增轮转用例（不存在/未达阈值不动、达到阈值轮转、单份覆盖不累积、两份时顺延丢弃最旧、0 参数不动文件、`logEvent` 通过 `LOCALAPPDATA` 实际触发 1 MB 轮转）；`settings_tests` 目标补链接 `src/app/log.cpp`。`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
 - **未验证/限制**：真实长期运行到 1 MB 的轮转由测试临时目录覆盖，未在负责人实际日志上等待触发；并发写入仅主程序/测试单线程使用，未加文件锁。
+
+## 2026-12-16 晚 · 托盘/窗口图标随 DPI 重载
+
+- **实现**：`resources.*` 新增 `appIconSizeForDpi(dpi, smallIcon)`（`GetSystemMetricsForDpi(SM_CXSMICON/SM_CXICON)`，0 时回落 96 dpi 缩放）与 `nearestIconFrame(pixels)`（贴到 app.ico 九档 16/20/24/32/40/48/64/128/256，平局取小）；`main.cpp` 记录图标所有权与当前 `iconDpi`，新增 `reloadIconsForDpi(app, dpi)`：用 `LoadImageW(app.ico)` 按新尺寸重载，销毁旧的自有图标（不销毁 `IDI_APPLICATION` 共享图标），更新 `NOTIFYICONDATA.hIcon` 并 `NIM_MODIFY`，同步宿主窗口/主窗口的 `WM_SETICON` 与 `GCLP_HICON/GCLP_HICONSM`。宿主窗口处理 `WM_DPICHANGED`（HIWORD DPI）以及 `WM_DISPLAYCHANGE`/`WM_SETTINGCHANGE` 时按 `GetDpiForWindow` 检查重载（DPI 未变则无操作）。
+- **测试**：`settings_tests` 覆盖九档最近帧、平局取小、96/120/144/192 dpi 的小图标/大图标尺寸与无效 DPI 回落；`tests/test_icon.py` 更新为断言 `appIconSizeForDpi`、`reloadIconsForDpi`、`WM_DPICHANGED/WM_DISPLAYCHANGE` 与新所有权字段；`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
+- **未验证**：本机仅单屏 1920×1080 100% 缩放，真实多显示器/125%/150% 缩放下托盘重载未实测（需负责人手动拖动托盘至另一屏或切换缩放后观察图标清晰度）；隐藏宿主窗口通常只停在主屏坐标 (0,0)，若托盘位于副屏且 DPI 不同，WM_DPICHANGED 可能不投递给宿主窗口，需后续按托盘所在屏幕/Shell 通知调整。
