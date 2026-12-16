@@ -26,11 +26,26 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 
 常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]." [--mode nuance|concept] [--dict tests\fixtures\dictionary-sample.json]`（命令行整条查询链路；`--payload-only` 只看载荷）。
 
+## 欧路词典（词源 + 综合）与语音朗读
+
+查词浮窗的 AI 中文解释下方（第二位）会显示「词典区」：本机欧路词典里已装的 **优词英语词源词典**（词根词缀/词源）与 **英汉大词典（第2版）**（综合释义），词头旁显示音标，并有一个小喇叭按钮可以朗读单词。
+
+```powershell
+python tools\import_eudic_dicts.py --verify     # 从 %APPDATA%\Francochinois\eudic\Dicts 导入两本书，生成 %APPDATA%\ReadingAssistant\eudic-dicts.db
+```
+
+- 只需要跑一次（词库更新后再跑）；索引不放进仓库，两本书本身留在欧路词典目录里。
+- 没有索引时词典区不显示，其余功能照常；设置页「离线词典」卡片会显示索引条数或导入提示。
+- 朗读用 Windows 本地语音（SAPI，离线），设置 → 朗读 里可选「点击朗读」（默认）或「一查词就朗读」，保存后立即生效。
+- 详情：[离线词典格式](docs/dictionary-format.md) · [使用手册第 10 节](docs/user-manual.md)。
+
+> 发音库实情：本机欧路安装目录与用户数据目录下没有本地音频文件（词库 HTML 里也没有音频引用），欧路自身用的是在线语音与 Windows 本地语音，所以朗读直接走 Windows 本地语音。
+
 ## 构建与测试
 
 ```powershell
-.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / home / popup / project / learning）
-python -m unittest discover -s tests -v # 仅仓库测试
+.\scripts\build.ps1                     # Release 编译 + CTest（selection / app / hover / settings / runtime / controller / home / popup / eudic / project / learning）
+python -m unittest discover -s tests -v # 仅仓库测试（含 tools/import_eudic_dicts.py 的合成 MDX 测试）
 .\scripts\popup_shots.ps1               # 浮窗五态 + 手动查询表单截图到 docs\design-brief\images\round2（仅测试钩子，不取词不加载模型）
 .\scripts\home_shots.ps1                # 主窗口概览/历史/设置截图到同目录（首次使用与已查词两态，沙盒 APPDATA）
 ```
