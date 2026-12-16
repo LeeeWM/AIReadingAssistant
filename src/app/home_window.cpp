@@ -53,6 +53,55 @@ HomeWindow::HomeWindow(HINSTANCE instance, Controller* controller, HomeHooks hoo
     if (overrideLength && overrideLength < 2048) dictionaryPath.assign(overridePath, overrideLength);
     else dictionaryPath = appDataDir() + L"\\dictionary.json";
     lexicon_.loadFile(dictionaryPath);
+    speech_ = speech::bestBackend();
+}
+
+void HomeWindow::setSpeechBackend(std::shared_ptr<speech::Backend> backend) {
+    if (speech_ && speech_->speaking()) speech_->stop();
+    speech_ = std::move(backend);
+}
+
+bool HomeWindow::vocabAccentReading(speech::Accent accent) const {
+    return speech_ && speech_->speaking() && vocabActiveAccent_ == accent;
+}
+
+void HomeWindow::speakSelectedVocab(speech::Accent accent) {
+    if (vocabSel_ < 0 || vocabSel_ >= int(vocab_.size()) || !speech_) return;
+    if (vocabAccentReading(accent)) {
+        speech_->stop();                 // clicking the reading accent again stops it
+        return;
+    }
+    const std::wstring word = wideText(vocab_[size_t(vocabSel_)].selected);
+    if (word.empty()) return;
+    vocabActiveAccent_ = accent;
+    speech_->speak(word, settingsCurrent_.voice, accent);
+}
+
+void HomeWindow::drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const {
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (reading) {
+        const RECT stop{cx - sc(4), cy - sc(4), cx + sc(4) + 1, cy + sc(4) + 1};
+        roundBox(dc, stop, sc(2), color, color);
+        return;
+    }
+    HBRUSH brush = CreateSolidBrush(color);
+    const RECT box{cx - sc(8), cy - sc(3), cx - sc(4), cy + sc(3)};
+    fillBox(dc, box, color);
+    POINT cone[3] = {{cx - sc(5), cy}, {cx + sc(1), cy - sc(7)}, {cx + sc(1), cy + sc(7)}};
+    const HGDIOBJ oldBrush = SelectObject(dc, brush);
+    Polygon(dc, cone, 3);
+    SelectObject(dc, oldBrush);
+    DeleteObject(brush);
+    HPEN arcPen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
+    const HGDIOBJ oldArc = SelectObject(dc, arcPen);
+    for (int i = 0; i < 2; ++i) {
+        const int span = sc(4 + i * 4);
+        const RECT box2{cx + sc(1), cy - span, cx + sc(1) + span * 2, cy + span};
+        Arc(dc, box2.left, box2.top, box2.right, box2.bottom, box2.left, cy - span / 2,
+            box2.left, cy + span / 2);
+    }
+    SelectObject(dc, oldArc);
+    DeleteObject(arcPen);
 }
 
 HomeWindow::~HomeWindow() {
@@ -236,6 +285,7 @@ void HomeWindow::show(HomeSection section) {
 
 void HomeWindow::hide() {
     if (!hwnd_) return;
+    if (speech_ && speech_->speaking()) speech_->stop();   // a hidden window must not keep talking
     KillTimer(hwnd_, kTickTimer);
     KillTimer(hwnd_, kFlashTimer);
     ShowWindow(hwnd_, SW_HIDE);
@@ -881,10 +931,49 @@ void HomeWindow::drawVocabulary(HDC dc, const RECT& area) {
             rel += drawWrapped(dc, fontHero_, word, dx, originY + rel, dw, theme_.ink) + sc(10);
         }
     }
-    if (!e.ipa.empty()) {
-        text(dc, fontBody_, wideText(e.ipa), RECT{dx, originY + rel, dr, originY + rel + sc(22)},
-             theme_.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        rel += sc(26);
+    // 英式 / 美式 音标 + 朗读 chips: 英 /…/ 🔈  美 /…/ 🔈. Clicking a chip reads the word in
+    // that accent (clicking the reading accent again stops); a row saved before the two-IPA
+    // columns existed splits its legacy `ipa` text the same way the popup does.
+    {
+        std::string uk = e.ipaUk, us = e.ipaUs;
+        if (uk.empty() && us.empty() && !e.ipa.empty()) {
+            const auto pair = dictionary::splitIpaPair(e.ipa);
+            if (pair.found) { uk = pair.uk; us = pair.us; }
+        }
+        const std::wstring ipas[2] = {wideText(uk), wideText(us)};
+        const wchar_t* labels[2] = {L"英", L"美"};
+        const int phonH = sc(30);
+        const int chipGap = sc(12);
+        const int half = std::max(sc(80), (dw - chipGap) / 2);
+        int px = dx;
+        for (int i = 0; i < 2; ++i) {
+            const speech::Accent accent = i == 0 ? speech::Accent::Uk : speech::Accent::Us;
+            const bool reading = vocabAccentReading(accent);
+            const bool hasIpa = !ipas[i].empty();
+            const int labelW = textWidth(dc, fontBold_, labels[i]);
+            const int speakerW = sc(22);
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(4));
+            const int ipaW = hasIpa ? std::min(textWidth(dc, fontBody_, ipas[i]), room) : 0;
+            const int chipW = sc(4) + labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(6);
+            const RECT chip{px, originY + rel, px + chipW, originY + rel + phonH};
+            const bool hover = mouseInside_ && PtInRect(&chip, mouse_);
+            if (hover || reading) roundBox(dc, chip, sc(8), theme_.hover, theme_.hover);
+            int cx = chip.left + sc(4);
+            text(dc, fontBold_, labels[i], RECT{cx, chip.top, cx + labelW, chip.bottom},
+                 reading ? theme_.accent : theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            cx += labelW + sc(6);
+            if (ipaW > 0) {
+                text(dc, fontBody_, ipas[i], RECT{cx, chip.top, cx + ipaW, chip.bottom},
+                     theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                cx += ipaW + sc(8);
+            }
+            const RECT sp{cx, chip.top + (phonH - sc(20)) / 2, cx + speakerW,
+                          chip.top + (phonH - sc(20)) / 2 + sc(20)};
+            drawSpeaker(dc, sp, reading ? theme_.accent : (hover ? theme_.ink : theme_.muted), reading);
+            addHit(chip, i == 0 ? CmdSpeakVocabUk : CmdSpeakVocabUs);
+            px += chipW + chipGap;
+        }
+        rel += phonH + sc(8);
     }
     if (!e.partOfSpeech.empty() || !e.definition.empty()) {
         std::wstring dict = wideText(e.partOfSpeech);
@@ -1396,6 +1485,7 @@ void HomeWindow::saveNote() {
 void HomeWindow::deleteSelectedVocab() {
     auto* store = controller_ ? controller_->store() : nullptr;
     if (!store || vocabSel_ < 0 || vocabSel_ >= int(vocab_.size())) return;
+    if (speech_ && speech_->speaking()) speech_->stop();
     store->removeVocabulary(vocab_[size_t(vocabSel_)].id);
     vocabSel_ = -1;
     refreshData();
@@ -1598,6 +1688,14 @@ void HomeWindow::execute(int cmd, int data) {
     case CmdClear: clearCurrent(); break;
     case CmdDelete: deleteSelectedVocab(); break;
     case CmdSaveNote: saveNote(); break;
+    case CmdSpeakVocabUk:
+        speakSelectedVocab(speech::Accent::Uk);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case CmdSpeakVocabUs:
+        speakSelectedVocab(speech::Accent::Us);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
     case CmdToggleHistory: setHistoryEnabled(!storeSettings_.historyEnabled); break;
     case CmdToggleSentence: {
         auto* store = controller_ ? controller_->store() : nullptr;
@@ -1631,6 +1729,7 @@ void HomeWindow::execute(int cmd, int data) {
                 section_ = HomeSection::Vocabulary;
             }
             if (vocabSel_ != data) {
+                if (speech_ && speech_->speaking()) speech_->stop();
                 vocabSel_ = data;
                 scroll_[ScrollVocabDetail] = 0;
                 loadNoteFromSelection();

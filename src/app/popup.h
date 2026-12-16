@@ -13,10 +13,11 @@
 
 namespace reader::app {
 // Floating answer window: non-activating near the selected text, custom drawn with GDI.
-// Result screen rows, top to bottom: title (selection + IPA + speaker + close), mode row
-// (word/phrase/sentence | nuance/concept), the body viewport, weakest-gray meta line
-// (timing / cache hint on the right) and a fixed single-row footer: pin + "…" on the left,
-// copy + the only primary button on the right. Every row has a constant height so the footer
+// Result screen rows, top to bottom: title (selection + close), pronunciation row (英 /.../
+// speaker · 美 /.../ speaker, word / phrase modes only), mode row (word/phrase/sentence |
+// nuance/concept), the body viewport, weakest-gray meta line (timing / cache hint on the
+// right) and a fixed single-row footer: pin + "…" on the left, copy + the only primary
+// button on the right. Every row has a constant height so the footer
 // never moves or wraps, whatever the mode, phase or label length; only the body viewport
 // grows and shrinks, which is what dragging the right / bottom edge of the window changes.
 // Like 欧路's floating lookup window the result window is resizable and closes itself when the
@@ -26,8 +27,9 @@ namespace reader::app {
 // Eudic index. The books are drawn as the books themselves structure them (词头 / 词性 / 编号
 // 义项 / 例句 / 词根词缀 blocks, see dictionary/richtext.h), not as plain text. No index file,
 // no dictionary area: nothing else in the window changes.
-// The speaker button next to the title reads the word with the Windows local voice; 一查词就
-// 朗读 additionally starts it on every new word / phrase answer.
+// The 英 / 美 chips on the pronunciation row read the word in British / American English
+// (Piper neural voices when runtime\piper is present, else Windows SAPI); 一查词就朗读
+// additionally starts the configured accent on every new word / phrase answer.
 // Also hosts the manual query form (two EDIT children) and one-line toasts.
 class Popup {
 public:
@@ -47,8 +49,10 @@ public:
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
     // 朗读: 点击朗读 / 一查词就朗读 (`voice` names an installed SAPI voice, empty = best
-    // English one). Applied immediately when the settings window saves.
-    void setReadAloud(ReadAloud mode, const std::wstring& voice = {});
+    // English one; `accent` is what 一查词就朗读 starts on its own). Applied immediately when
+    // the settings window saves.
+    void setReadAloud(ReadAloud mode, const std::wstring& voice = {},
+                      speech::Accent accent = speech::Accent::Us);
     // Swaps the text-to-speech backend (tests inject a recorder, the app uses systemBackend()).
     void setSpeechBackend(std::shared_ptr<speech::Backend> backend);
     // What the speaker button would read right now; empty in the modes that never speak.
@@ -113,7 +117,9 @@ public:
         int width{}, height{};                 // device px of the probed window
         RECT titleRow{}, chipRow{}, body{}, meta{}, footer{}, divider{};
         RECT editTarget{}, editContext{};      // manual form: where the two EDIT children sit
-        RECT title{}, ipa{};                   // word text and IPA inside the title row
+        RECT title{}, phonRow{};               // word text; the 英/美 pronunciation row
+        RECT accent[2]{};                      // the two accent chips (0 = 英, 1 = 美), whole hit rect
+        RECT ipa[2]{};                         // IPA text inside each chip (empty when unknown)
         std::vector<ProbeHit> hits;
         std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
         std::vector<ProbeDict> dict;           // 词典 area below the answer, top to bottom
@@ -148,7 +154,7 @@ private:
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
         CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19,
-        CmdSpeak = 20
+        CmdSpeakUk = 20, CmdSpeakUs = 21
     };
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
     // A block of text inside the body viewport, positioned in content coordinates.
@@ -185,7 +191,11 @@ private:
     struct Layout {
         int width{}, height{};
         RECT titleRow{}, title{}, close{};
-        RECT ipa{}, speak{};            // IPA text and speaker button in the title row
+        // Pronunciation row below the title (word / phrase modes only): two accent chips,
+        // each = 英/美 label + IPA text (may be empty) + speaker glyph; the whole chip clicks.
+        RECT phonRow{};
+        RECT accent[2]{};
+        RECT accentLabel[2]{}, accentIpa[2]{}, accentSpeak[2]{};
         RECT chips[5]{};
         RECT chipRow{}, divider{};
         RECT body{};
@@ -286,10 +296,11 @@ private:
     void saveVocabulary();
     void openLearning();
     void refreshDictionary();
-    // 朗读 (speaker button + 一查词就朗读): the two actions behind spokenText().
+    // 朗读 (英/美 chips + 一查词就朗读): the two actions behind spokenText().
     bool canSpeak() const;                    // the modes that own a word to read out
-    void speakWord();
+    void speakWord(speech::Accent accent);
     void stopSpeaking();
+    bool accentReading(speech::Accent accent) const;  // that chip is the one reading now
     void maybeAutoSpeak();                    // 一查词就朗读: speaks on a new word / phrase answer
     void runManual();
     void showToast(const std::wstring& message);
@@ -319,9 +330,11 @@ private:
     unsigned dictStamp_{1};                        // bumped on every new lookup
     std::vector<DictLine> dictLines_;              // the display lines of this layout
     std::wstring dictLine_{};
-    std::wstring ipaText_{};                       // IPA shown in the title row
+    std::wstring ipaUk_{}, ipaUs_{};               // 英 / 美 IPA shown on the pronunciation row
     ReadAloud readAloud_{ReadAloud::Click};
     std::wstring voice_;
+    speech::Accent accent_{speech::Accent::Us};    // 一查词就朗读 speaks this one
+    speech::Accent activeAccent_{speech::Accent::Us};   // accent of the reading in flight
     std::shared_ptr<speech::Backend> speech_;
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};

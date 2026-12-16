@@ -57,7 +57,7 @@ $config.lifecycle = 'manual'      # never start the inference runtime for screen
 # Start every run from the default floating window size: the size the user dragged the window
 # to last time must not change what these shots show.
 $config | Add-Member -Force -NotePropertyName popupWidth -NotePropertyValue 420
-$config | Add-Member -Force -NotePropertyName popupHeight -NotePropertyValue 304
+$config | Add-Member -Force -NotePropertyName popupHeight -NotePropertyValue 336
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText((Join-Path $sandboxAppData 'config.json'), ($config | ConvertTo-Json -Depth 6), $utf8)
 
@@ -181,7 +181,7 @@ try {
     Start-Sleep -Milliseconds 600
   }
   # WM_APP+32 resizes the result window to (wParam, lParam) logical px through the very clamp
-  # the mouse drag uses; 0, 0 puts the default 420x304 back.
+  # the mouse drag uses; 0, 0 puts the default 420x336 back.
   function Resize-Popup([int]$w, [int]$h) {
     [void][Shots]::PostMessage($popup, 0x8000 + 32, [UIntPtr]$w, [IntPtr]$h)
     Start-Sleep -Milliseconds 500
@@ -220,13 +220,13 @@ try {
   [void][Shots]::SetCursorPos(4, 4)
   Resize-Popup 0 0
   Inject-State 1
-  Resize-Popup 680 304                          # wide: the same 304px tall, 260px wider
+  Resize-Popup 680 336                          # wide: the same 336px tall, 260px wider
   Save-Shot 'popup-resized-wide'
   Resize-Popup 420 560                          # tall: the body viewport grows, footer stays
   Save-Shot 'popup-resized-tall'
-  Resize-Popup 200 120                          # below the minimum: clamped to 340x220
+  Resize-Popup 200 120                          # below the minimum: clamped to 340x252
   Save-Shot 'popup-resized-min'
-  Resize-Popup 0 0                              # back to the default 420x304
+  Resize-Popup 0 0                              # back to the default 420x336
 
   # ---- mouse-leave auto hide, measured on the real window ----
   # 0. a window the cursor never entered stays: this is the state a hotkey lookup starts in,

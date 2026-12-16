@@ -24,6 +24,7 @@ import sys
 
 SCHEMA = """
 DROP TABLE IF EXISTS entries;
+DROP TABLE IF EXISTS phonetics;
 DROP TABLE IF EXISTS meta;
 CREATE TABLE entries (
     source   TEXT NOT NULL,
@@ -34,6 +35,13 @@ CREATE TABLE entries (
     body     TEXT NOT NULL
 );
 CREATE INDEX entries_lookup ON entries(norm, source);
+CREATE TABLE phonetics (
+    norm     TEXT PRIMARY KEY,
+    headword TEXT NOT NULL,
+    uk       TEXT NOT NULL DEFAULT '',
+    us       TEXT NOT NULL DEFAULT '',
+    title    TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -140,6 +148,17 @@ ROWS = [
 ]
 
 
+# (norm, headword, uk, us, title) — 英/美 音标 pairs, same invented-fixture style.
+PHONETICS = [
+    ("trying", "trying", "/ˈtraɪɪŋ/", "/ˈtraɪɪŋ/", "牛津高阶英汉双解词典"),
+    ("duck", "duck", "/dʌk/", "/dʌk/", "牛津高阶英汉双解词典"),
+    ("grant", "grant", "/ɡrɑːnt/", "/ɡrænt/", "牛津高阶英汉双解词典"),
+    ("contribution", "contribution", "/ˌkɒntrɪˈbjuːʃən/", "/ˌkɑːntrɪˈbjuːʃən/",
+     "牛津高阶英汉双解词典"),
+    # "takeforgranted" is deliberately absent: lets a test see the fallback path.
+]
+
+
 def normalize_headword(text: str) -> str:
     """Same rule as tools/import_eudic_dicts.normalize_headword (kept in sync by the test)."""
     keep = []
@@ -173,6 +192,9 @@ def build(path: str, schema: str = SCHEMA_VERSION) -> None:
     con.executemany(
         "INSERT INTO entries (source, title, headword, norm, ipa, body) VALUES (?, ?, ?, ?, ?, ?)",
         rows)
+    con.executemany(
+        "INSERT INTO phonetics (norm, headword, uk, us, title) VALUES (?, ?, ?, ?, ?)",
+        PHONETICS)
     con.execute("INSERT INTO meta VALUES ('schema', ?)", (schema,))
     con.execute("INSERT INTO meta VALUES ('imported', '2026-01-01 00:00:00')")
     con.execute("INSERT INTO meta VALUES ('fixture', 'synthetic test entries, not real dictionary text')")

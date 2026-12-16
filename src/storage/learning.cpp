@@ -210,9 +210,10 @@ std::string toCsv(bool vocabulary, const std::vector<HistoryEntry>& history,
                   const std::vector<VocabEntry>& vocab) {
     std::string out = "\xEF\xBB\xBF";
     if (vocabulary) {
-        out += "word,ipa,part_of_speech,definition,sentence,contextual_meaning,note,source,saved_at,id\r\n";
+        out += "word,ipa,ipa_uk,ipa_us,part_of_speech,definition,sentence,contextual_meaning,note,source,saved_at,id\r\n";
         for (const auto& e : vocab)
-            out += csvCell(e.selected) + "," + csvCell(e.ipa) + "," + csvCell(e.partOfSpeech) + "," +
+            out += csvCell(e.selected) + "," + csvCell(e.ipa) + "," + csvCell(e.ipaUk) + "," +
+                   csvCell(e.ipaUs) + "," + csvCell(e.partOfSpeech) + "," +
                    csvCell(e.definition) + "," + csvCell(e.sentence) + "," + csvCell(e.answer) + "," +
                    csvCell(e.note) + "," + csvCell(e.source) + "," + csvCell(e.created) + "," +
                    csvCell(e.id) + "\r\n";
@@ -249,13 +250,26 @@ bool LearningStore::openDatabase() {
         "CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created TEXT, mode TEXT,"
         " selected TEXT, context TEXT, answer TEXT);"
         "CREATE TABLE IF NOT EXISTS vocabulary(id TEXT PRIMARY KEY, created TEXT, mode TEXT,"
-        " selected TEXT, ipa TEXT, partOfSpeech TEXT, definition TEXT, sentence TEXT,"
-        " answer TEXT, note TEXT, source TEXT);"
+        " selected TEXT, ipa TEXT, ipaUk TEXT, ipaUs TEXT, partOfSpeech TEXT, definition TEXT,"
+        " sentence TEXT, answer TEXT, note TEXT, source TEXT);"
         "CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, created TEXT, answer TEXT);";
     if (!execSql(static_cast<sqlite3*>(db_), schema)) {
         sqlite().close(static_cast<sqlite3*>(db_));
         db_ = nullptr;
         return false;
+    }
+    // Databases written by an older build lack the 英/美 音标 columns: add them in place
+    // (SQLite has no ADD COLUMN IF NOT EXISTS, so a failure simply means they are there).
+    auto* db = static_cast<sqlite3*>(db_);
+    std::vector<Row> columns;
+    if (querySql(db, "PRAGMA table_info(vocabulary)", &columns)) {
+        bool hasUk = false, hasUs = false;
+        for (const auto& column : columns) {
+            if (column.size() > 1 && column[1] == "ipaUk") hasUk = true;
+            if (column.size() > 1 && column[1] == "ipaUs") hasUs = true;
+        }
+        if (!hasUk) execSql(db, "ALTER TABLE vocabulary ADD COLUMN ipaUk TEXT");
+        if (!hasUs) execSql(db, "ALTER TABLE vocabulary ADD COLUMN ipaUs TEXT");
     }
     return true;
 }
@@ -289,11 +303,12 @@ bool LearningStore::load() {
         for (const auto& row : rows)
             history_.push_back({col(row, 0), col(row, 1), col(row, 2), col(row, 3), col(row, 4), col(row, 5)});
     vocab_.clear();
-    if (querySql(db, "SELECT id, created, mode, selected, ipa, partOfSpeech, definition, sentence,"
-                     " answer, note, source FROM vocabulary ORDER BY rowid DESC", &rows))
+    if (querySql(db, "SELECT id, created, mode, selected, ipa, ipaUk, ipaUs, partOfSpeech, definition,"
+                     " sentence, answer, note, source FROM vocabulary ORDER BY rowid DESC", &rows))
         for (const auto& row : rows)
-            vocab_.push_back({col(row, 0), col(row, 1), col(row, 2), col(row, 3), col(row, 4), col(row, 5),
-                              col(row, 6), col(row, 7), col(row, 8), col(row, 9), col(row, 10)});
+            vocab_.push_back({col(row, 0), col(row, 1), col(row, 2), col(row, 3), col(row, 4),
+                              col(row, 5), col(row, 6), col(row, 7), col(row, 8), col(row, 9),
+                              col(row, 10), col(row, 11), col(row, 12)});
     cache_.clear();
     if (querySql(db, "SELECT key, created, answer FROM cache ORDER BY rowid DESC", &rows))
         for (const auto& row : rows)
@@ -361,10 +376,11 @@ bool LearningStore::deleteHistory(const std::string& id) {
 }
 bool LearningStore::insertVocabulary(const VocabEntry& e) {
     return runSql(static_cast<sqlite3*>(db_),
-                  "INSERT OR REPLACE INTO vocabulary(id, created, mode, selected, ipa, partOfSpeech,"
-                  " definition, sentence, answer, note, source) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                  {e.id, e.created, e.mode, e.selected, e.ipa, e.partOfSpeech, e.definition,
-                   e.sentence, e.answer, e.note, e.source});
+                  "INSERT OR REPLACE INTO vocabulary(id, created, mode, selected, ipa, ipaUk, ipaUs,"
+                  " partOfSpeech, definition, sentence, answer, note, source)"
+                  " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  {e.id, e.created, e.mode, e.selected, e.ipa, e.ipaUk, e.ipaUs, e.partOfSpeech,
+                   e.definition, e.sentence, e.answer, e.note, e.source});
 }
 bool LearningStore::deleteVocabulary(const std::string& id) {
     return runSql(static_cast<sqlite3*>(db_), "DELETE FROM vocabulary WHERE id = ?", {id});

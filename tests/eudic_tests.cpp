@@ -311,9 +311,44 @@ int main() {
         CHECK(wrapRich(empty, 100, perChar(10)).empty());
     }
 
+    // ---- 英式 / 美式 音标: the phonetics table first, splitIpaPair as the fallback ----
+    {
+        const PhoneticPair trying = index.phonetics(L"trying");
+        CHECK(trying.found && trying.uk == "/ˈtraɪɪŋ/" && trying.us == "/ˈtraɪɪŋ/");
+        // Inflections reach the headword row (granted -> grant), as the entry lookup does.
+        const PhoneticPair granted = index.phonetics(L"granted");
+        CHECK(granted.found && granted.uk == "/ɡrɑːnt/" && granted.us == "/ɡrænt/");
+        const PhoneticPair upper = index.phonetics(L"GRANT");
+        CHECK(upper.found && upper.uk == "/ɡrɑːnt/");
+        const PhoneticPair contribution = index.phonetics(L"contribution");
+        CHECK(contribution.found && contribution.uk == "/ˌkɒntrɪˈbjuːʃən/" &&
+              contribution.us == "/ˌkɑːntrɪˈbjuːʃən/");
+        // A phrase without a phonetics row answers found=false: the caller falls back.
+        CHECK(!index.phonetics(L"take for granted").found);
+        CHECK(!index.phonetics(L"").found);
+
+        // 英汉大词典's single field: British first, American after ';'; one reading = both.
+        const PhoneticPair split = splitIpaPair("/ɡrɑːnt; ɡrænt/");
+        CHECK(split.found && split.uk == "/ɡrɑːnt/" && split.us == "/ɡrænt/");
+        const PhoneticPair variants =
+            splitIpaPair("/ˈʃedjuːəl, -dʒjuːəl; ˈskedʒuːəl, -dʒʊəl/");
+        CHECK(variants.found && variants.uk == "/ˈʃedjuːəl, -dʒjuːəl/" &&
+              variants.us == "/ˈskedʒuːəl, -dʒʊəl/");
+        const PhoneticPair same = splitIpaPair("/ˈtraɪɪŋ/");
+        CHECK(same.found && same.uk == "/ˈtraɪɪŋ/" && same.us == "/ˈtraɪɪŋ/");
+        const PhoneticPair bare = splitIpaPair("dʌk");
+        CHECK(bare.found && bare.uk == "/dʌk/" && bare.us == "/dʌk/");
+        // Old vocabulary rows joined two readings with spaces: only the first one is kept.
+        const PhoneticPair legacy = splitIpaPair("/ɪnˈdeləbl/ /ɪnˌdelɪˈbɪlətɪ/");
+        CHECK(legacy.found && legacy.uk == "/ɪnˈdeləbl/" && legacy.us == "/ɪnˈdeləbl/");
+        const PhoneticPair empty = splitIpaPair("");
+        CHECK(!empty.found && empty.uk.empty() && empty.us.empty());
+    }
+
     index.close();
     CHECK(!index.loaded());
     CHECK(!index.lookup(L"trying").found());
+    CHECK(!index.phonetics(L"trying").found);
 
     std::cout << checks << " eudic checks passed\n";
     return 0;

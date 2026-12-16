@@ -274,6 +274,43 @@ class ExtractIpaTest(unittest.TestCase):
         self.assertEqual(imp.extract_ipa(""), "")
 
 
+class PhoneticPairTest(unittest.TestCase):
+    """extract_phonetic_pair(): the 英/美 音标 of an OALD-style entry (OALDPE markup)."""
+
+    def test_british_and_american_blocks_are_read_apart(self):
+        html = ('<span class="phonetics"> '
+                '<div class="phons_br"><a class="sound audio_play_button pron-uk" '
+                'href="sound://grant__gb_1.mp3"></a><span class="phon">/ɡrɑːnt/</span></div> '
+                '<div class="phons_n_am"><a class="sound audio_play_button pron-us" '
+                'href="sound://grant__us_1.mp3"></a><span class="phon">/ɡrænt/</span></div>'
+                '</span>')
+        self.assertEqual(imp.extract_phonetic_pair(html), ("/ɡrɑːnt/", "/ɡrænt/"))
+
+    def test_two_readings_on_one_side_and_the_older_class_name(self):
+        html = ('<div class="phons_br"><span class="phon">/ˈaɪðə(r)/</span><span class="sep">,</span> '
+                '<span class="phon">/ˈiːðə(r)/</span></div>'
+                '<div class="phons_am"><span class="phon">/ˈiːðər/</span></div>')
+        self.assertEqual(imp.extract_phonetic_pair(html), ("/ˈaɪðə(r)/ /ˈiːðə(r)/", "/ˈiːðər/"))
+
+    def test_verb_form_pronunciations_after_the_headword_are_ignored(self):
+        html = ('<span class="phonetics"><div class="phons_br">'
+                '<span class="phon">/ˈʃedjuːl/</span></div>'
+                '<div class="phons_n_am"><span class="phon">/ˈskedʒuːl/</span></div></span>'
+                '<table class="verb_forms_table"><tr><td class="verb_phons">'
+                '<span class="phonetics"><div class="phons_br">'
+                '<span class="phon">/ˈʃedjuːlɪŋ/</span></div>'
+                '<div class="phons_n_am"><span class="phon">/ˈskedʒuːlɪŋ/</span></div></span>'
+                '</td></tr></table>')
+        self.assertEqual(imp.extract_phonetic_pair(html), ("/ˈʃedjuːl/", "/ˈskedʒuːl/"))
+
+    def test_missing_side_or_markup_is_empty(self):
+        self.assertEqual(imp.extract_phonetic_pair('<div class="phons_br">'
+                                                   '<span class="phon">/dʌk/</span></div>'),
+                         ("/dʌk/", ""))
+        self.assertEqual(imp.extract_phonetic_pair("<b>duck</b>"), ("", ""))
+        self.assertEqual(imp.extract_phonetic_pair(""), ("", ""))
+
+
 class LimitTextTest(unittest.TestCase):
     def test_short_text_is_untouched(self):
         self.assertEqual(imp.limit_text("abc", 10), "abc")
@@ -299,8 +336,9 @@ class FindBooksTest(unittest.TestCase):
             open(os.path.join(first, "OALDPE.mdx"), "wb").close()
             open(os.path.join(second, "英汉大词典（第2版）.mdx"), "wb").close()
             found = imp.find_books(tmp)
-            self.assertEqual(sorted(found), [imp.COMPREHENSIVE, imp.ETYMOLOGY])
+            self.assertEqual(sorted(found), sorted([imp.COMPREHENSIVE, imp.ETYMOLOGY, imp.PHONETIC]))
             self.assertTrue(found[imp.ETYMOLOGY].endswith("优词英语词源词典.mdx"))
+            self.assertTrue(found[imp.PHONETIC].endswith("OALDPE.mdx"))
             self.assertTrue(found[imp.COMPREHENSIVE].endswith("英汉大词典（第2版）.mdx"))
 
     def test_missing_folder_and_missing_book_are_not_fatal(self):
@@ -405,6 +443,43 @@ class BuildIndexTest(unittest.TestCase):
                     '<div class="sense"><span class="num">1</span>测试词源（自造）</div>',
                     '<div class="etym"><b>词根词缀：</b> tri-（自造）</div>',
                 ])
+            finally:
+                con.close()
+
+    def test_phonetics_book_feeds_the_phonetics_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            etym = os.path.join(tmp, "优词英语词源词典.mdx")
+            comp = os.path.join(tmp, "英汉大词典（第2版）.mdx")
+            oald = os.path.join(tmp, "OALDPE.mdx")
+            build_mdx(etym, [("trying", '<span class="explanation">词根（自造）</span>')])
+            build_mdx(comp, [("trying", '<span class="pr">ˈtraɪɪŋ</span>'
+                                        '<div class="se2"><span class="df">释义（自造）</span></div>')])
+            build_mdx(oald, [
+                ("trying", '<span class="phonetics"><div class="phons_br">'
+                           '<span class="phon">/ˈtraɪɪŋ/</span></div>'
+                           '<div class="phons_n_am"><span class="phon">/ˈtraɪɪŋ/</span></div></span>'
+                           '<div class="se">正文不入索引</div>'),
+                ("grant", '<span class="phonetics"><div class="phons_br">'
+                          '<span class="phon">/ɡrɑːnt/</span></div>'
+                          '<div class="phons_n_am"><span class="phon">/ɡrænt/</span></div></span>'),
+                ("Grant", '<span class="phonetics"><div class="phons_br">'
+                          '<span class="phon">/ɡrænt/</span></div></span>'),   # homograph: first wins
+                ("nophon", '<div class="se">没有音标</div>'),
+            ])
+            out = os.path.join(tmp, "eudic.db")
+            counts = imp.build_index(out, {imp.ETYMOLOGY: etym, imp.COMPREHENSIVE: comp,
+                                           imp.PHONETIC: oald}, quiet=True)
+            self.assertEqual(counts[imp.PHONETIC], 2)      # trying + grant; nophon skipped
+            con = sqlite3.connect(out)
+            try:
+                rows = dict((norm, (uk, us, title)) for norm, uk, us, title in con.execute(
+                    "SELECT norm, uk, us, title FROM phonetics"))
+                self.assertEqual(rows["trying"], ("/ˈtraɪɪŋ/", "/ˈtraɪɪŋ/", "牛津高阶英汉双解词典"))
+                self.assertEqual(rows["grant"], ("/ɡrɑːnt/", "/ɡrænt/", "牛津高阶英汉双解词典"))
+                self.assertNotIn("nophon", rows)
+                # The phonetic book's body never enters the entries table.
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM entries WHERE norm = 'grant'").fetchone()[0], 0)
             finally:
                 con.close()
 

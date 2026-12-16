@@ -68,7 +68,7 @@ add_library(learning src/dictionary/lexicon.cpp src/dictionary/eudic.cpp
                      src/dictionary/phrase.cpp src/dictionary/richtext.cpp src/storage/learning.cpp)
 target_include_directories(learning PUBLIC src)
 target_link_libraries(learning PUBLIC reading)
-target_link_libraries(ReadingAssistant PRIVATE learning comdlg32 sapi)
+target_link_libraries(ReadingAssistant PRIVATE learning comdlg32 sapi winmm)
 target_link_libraries(ReaderAsk PRIVATE learning)
 if(BUILD_TESTING)
   add_executable(learning_tests tests/learning_tests.cpp)
@@ -84,7 +84,7 @@ if(BUILD_TESTING)
   # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
   add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/speech.cpp src/app/controller.cpp
                  src/app/config.cpp src/app/log.cpp)
-  target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi)
+  target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi winmm)
   add_test(NAME popup COMMAND popup_tests)
   # The test reads tests/fixtures/eudic-sample.db by relative path.
   set_tests_properties(popup PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
@@ -93,6 +93,13 @@ if(BUILD_TESTING)
   target_link_libraries(eudic_tests PRIVATE learning)
   add_test(NAME eudic COMMAND eudic_tests)
   set_tests_properties(eudic PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  # 朗读 backend: accent parsing, Piper runtime discovery, and (when runtime/piper exists) a
+  # real offline synthesis into the WAV cache.
+  add_executable(speech_tests tests/speech_tests.cpp src/app/speech.cpp)
+  target_include_directories(speech_tests PRIVATE src)
+  target_link_libraries(speech_tests PRIVATE gdi32 winmm sapi)
+  add_test(NAME speech COMMAND speech_tests)
+  set_tests_properties(speech PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # 悬停取词 P2: a hovered word grows into the longest dictionary phrase, longest first.
   add_executable(phrase_tests tests/phrase_tests.cpp)
   target_link_libraries(phrase_tests PRIVATE learning query)

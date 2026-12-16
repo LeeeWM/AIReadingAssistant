@@ -2,6 +2,7 @@
 #include "app/controller.h"
 #include "app/home_model.h"
 #include "app/settings.h"
+#include "app/speech.h"
 #include "dictionary/eudic.h"
 #include "dictionary/lexicon.h"
 #include "storage/learning.h"
@@ -35,6 +36,8 @@ public:
     void refreshData();
     bool visible() const;
     HWND hwnd() const { return hwnd_; }
+    // Swaps the text-to-speech backend (tests inject a recorder, the app uses bestBackend()).
+    void setSpeechBackend(std::shared_ptr<speech::Backend> backend);
 
 private:
     struct Theme {
@@ -55,7 +58,8 @@ private:
         CmdTemp02, CmdTemp04, CmdTemp07, CmdToggleAdvanced,
         CmdReadAloudClick, CmdReadAloudAuto,
         CmdSaveSettings, CmdOpenFolder,
-        CmdVocabItem, CmdHistoryItem
+        CmdVocabItem, CmdHistoryItem,
+        CmdSpeakVocabUk, CmdSpeakVocabUs
     };
     enum ButtonKind { BtnPrimary, BtnSecondary, BtnGhost, BtnDanger };
     enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollSettings, ScrollAreaCount };
@@ -89,6 +93,8 @@ private:
     int chip(HDC dc, int x, int y, const std::wstring& label, COLORREF bg, COLORREF fg) const;
     void drawNavIcon(HDC dc, int kind, int cx, int cy, COLORREF color) const;
     void drawEmptyState(HDC dc, const RECT& view, const std::wstring& title, const std::wstring& hint) const;
+    // Speaker glyph of the 生词本 pronunciation chips (stop square while that accent reads).
+    void drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const;
 
     // custom controls
     void addHit(const RECT& r, int cmd, int data = -1);
@@ -119,6 +125,9 @@ private:
     void onCommand(WPARAM w);
     LRESULT ncHitTest(LPARAM l);
     void toggleMaximize();
+    // 生词本详情: read the selected word in 英式 / 美式 (click the reading accent to stop).
+    void speakSelectedVocab(speech::Accent accent);
+    bool vocabAccentReading(speech::Accent accent) const;
     void scrollTo(int area, int value);
     void loadSettingsFields();
     void saveSettings();
@@ -193,6 +202,9 @@ private:
     dictionary::EudicIndex eudic_;
     int eudicEtymology_{};
     int eudicComprehensive_{};
+    // 生词本详情 pronunciation: shared backend (Piper when bundled, else SAPI).
+    std::shared_ptr<speech::Backend> speech_;
+    speech::Accent vocabActiveAccent_{speech::Accent::Us};
     // 高级 group of the settings page (sampling temperature), collapsed until opened.
     home::SettingsView settingsView_{};
     // A lookup has finished successfully at least once: the 怎么用 card folds away.

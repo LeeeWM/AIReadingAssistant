@@ -177,6 +177,15 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         parseReadAloud(wideFromUtf8(v->string), &config.readAloud);
     if (const auto* v = parsed->find("voice"); v && v->isString())
         config.voice = wideFromUtf8(v->string);
+    // 自动朗读的口音: "us" (default) / "uk"; also accepts en-US / en-GB spellings.
+    if (const auto* v = parsed->find("accent"); v && v->isString()) {
+        std::wstring value = wideFromUtf8(v->string);
+        for (auto& c : value) c = static_cast<wchar_t>(towlower(c));
+        if (value == L"uk" || value == L"gb" || value == L"en-gb" || value == L"british")
+            config.accent = L"uk";
+        else if (value == L"us" || value == L"en-us" || value == L"american")
+            config.accent = L"us";
+    }
     return config;
 }
 
@@ -196,7 +205,8 @@ std::string serializeConfig(const Config& config) {
            "  \"cacheMaxEntries\": " + std::to_string(config.cacheMaxEntries) + ",\n" +
            "  \"cacheMaxBytes\": " + std::to_string(config.cacheMaxBytes) + ",\n" +
            "  \"readAloud\": " + json::quote(std::string(readAloudKeyUtf8(config.readAloud))) + ",\n"
-           "  \"voice\": " + json::quote(toUtf8(config.voice)) + "\n}\n";
+           "  \"voice\": " + json::quote(toUtf8(config.voice)) + ",\n"
+           "  \"accent\": " + json::quote(toUtf8(config.accent)) + "\n}\n";
 }
 
 bool saveConfig(const Config& config) {
@@ -256,11 +266,12 @@ bool savePopupSize(int width, int height) {
     return saveConfig(config);
 }
 
-void loadReadAloud(ReadAloud* mode, std::wstring* voice) {
+void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent) {
     Config config;
     mergeStoredConfig(&config);
     if (mode) *mode = config.readAloud;
     if (voice) *voice = config.voice;
+    if (accent) *accent = config.accent;
 }
 
 void adoptPopupSize(Config* config) {

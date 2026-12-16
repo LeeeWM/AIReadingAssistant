@@ -103,6 +103,48 @@ std::vector<std::string> EudicLookup::ipa() const {
     return out;
 }
 
+namespace {
+std::string trimmedAscii(const std::string& text) {
+    size_t a = 0, b = text.size();
+    while (a < b && (text[a] == ' ' || text[a] == '\t' || text[a] == '\r' || text[a] == '\n')) ++a;
+    while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t' || text[b - 1] == '\r' ||
+                     text[b - 1] == '\n'))
+        --b;
+    return text.substr(a, b - a);
+}
+std::string withSlashes(std::string value) {
+    value = trimmedAscii(value);
+    while (!value.empty() && (value.front() == '/' || value.front() == '[')) value.erase(0, 1);
+    while (!value.empty() && (value.back() == '/' || value.back() == ']')) value.pop_back();
+    value = trimmedAscii(value);
+    return value.empty() ? std::string() : "/" + value + "/";
+}
+} // namespace
+
+PhoneticPair splitIpaPair(const std::string& ipa) {
+    PhoneticPair out;
+    std::string text = trimmedAscii(ipa);
+    if (text.empty()) return out;
+    // A legacy vocabulary row joined two readings with spaces ("/ɪnˈdeləbl/ /ɪnˌdelɪˈbɪlətɪ/"):
+    // keep the first /…/ group only, never treat the rest as a British/American pair.
+    if (text.front() == '/') {
+        const size_t close = text.find('/', 1);
+        if (close != std::string::npos && !trimmedAscii(text.substr(close + 1)).empty())
+            text = text.substr(0, close + 1);
+    }
+    // One outer pair of slashes may wrap both readings ("/ɡrɑːnt; ɡrænt/").
+    const size_t same = text.find(';');
+    if (same != std::string::npos) {
+        out.uk = withSlashes(text.substr(0, same));
+        out.us = withSlashes(text.substr(same + 1));
+    } else {
+        out.uk = withSlashes(text);
+        out.us = out.uk;         // one reading: the accents share it
+    }
+    out.found = !out.uk.empty() || !out.us.empty();
+    return out;
+}
+
 std::string normalizeKey(View word) {
     std::string out;
     for (char c : toUtf8(word)) {
@@ -149,6 +191,9 @@ struct EudicIndex::Impl {
     std::unordered_map<std::string, EudicLookup> cache;
     // Existence answers for the phrase probe, kept apart from the full-entry cache.
     std::unordered_map<std::string, bool> known;
+    std::unordered_map<std::string, PhoneticPair> phonCache;
+    // -1 unknown, 0 no `phonetics` table (older index), 1 present.
+    int hasPhonetics{-1};
 
     ~Impl() { shutdown(); }
     void shutdown() {
@@ -156,6 +201,45 @@ struct EudicIndex::Impl {
         db = nullptr;
         cache.clear();
         known.clear();
+        phonCache.clear();
+        hasPhonetics = -1;
+    }
+    bool phoneticsTable() {
+        if (hasPhonetics >= 0) return hasPhonetics == 1;
+        sqlite3_stmt* stmt = nullptr;
+        hasPhonetics = 0;
+        if (sqlite().prepare(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
+                                 "'phonetics' LIMIT 1", -1, &stmt, nullptr) == kOk && stmt) {
+            int rc = sqlite().step(stmt);
+            while (rc == kBusy || rc == kLocked) rc = sqlite().step(stmt);
+            if (rc == kRow) hasPhonetics = 1;
+        }
+        if (stmt) sqlite().finalize(stmt);
+        return hasPhonetics == 1;
+    }
+    PhoneticPair phoneticRow(const std::string& key) {
+        PhoneticPair out;
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite().prepare(db, "SELECT uk, us FROM phonetics WHERE norm = ?1 LIMIT 1", -1, &stmt,
+                             nullptr) != kOk) {
+            if (stmt) sqlite().finalize(stmt);
+            return out;
+        }
+        if (sqlite().bindText(stmt, 1, key.data(), int(key.size()), transientDestructor()) == kOk) {
+            int rc = sqlite().step(stmt);
+            while (rc == kBusy || rc == kLocked) rc = sqlite().step(stmt);
+            if (rc == kRow) {
+                auto column = [&](int index) {
+                    const unsigned char* text = sqlite().columnText(stmt, index);
+                    return text ? std::string(reinterpret_cast<const char*>(text)) : std::string();
+                };
+                out.uk = column(0);
+                out.us = column(1);
+                out.found = !out.uk.empty() || !out.us.empty();
+            }
+        }
+        sqlite().finalize(stmt);
+        return out;
     }
     bool exists(const std::string& key) {
         if (!db || key.empty()) return false;
@@ -332,5 +416,20 @@ bool EudicIndex::knows(View word) {
     // The spread of the phrase probe is unknown words, so the key is normalised once and the
     // answer cached; no body, no ordering, no per-book work.
     return impl_->exists(normalizeKey(word));
+}
+
+PhoneticPair EudicIndex::phonetics(View word) {
+    PhoneticPair result;
+    if (!loaded() || word.empty() || !impl_->phoneticsTable()) return result;
+    const std::string cacheKey = toUtf8(word);
+    if (const auto it = impl_->phonCache.find(cacheKey); it != impl_->phonCache.end())
+        return it->second;
+    for (const std::string& candidate : lookupCandidates(word)) {
+        result = impl_->phoneticRow(candidate);
+        if (result.found) break;
+    }
+    if (impl_->phonCache.size() >= 64) impl_->phonCache.clear();
+    impl_->phonCache.emplace(cacheKey, result);
+    return result;
 }
 } // namespace reader::dictionary

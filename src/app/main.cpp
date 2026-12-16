@@ -480,7 +480,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
         // 朗读 takes effect at once: the popup switches between 点击朗读 and 一查词就朗读 without
         // a restart.
-        if (app.popup) app.popup->setReadAloud(values.readAloud, values.voice);
+        {
+            speech::Accent accent = speech::Accent::Us;
+            speech::parseAccent(app.config.accent, &accent);
+            if (app.popup) app.popup->setReadAloud(values.readAloud, values.voice, accent);
+        }
         logEvent(L"settings saved");
         return true;
     };

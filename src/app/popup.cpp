@@ -195,8 +195,10 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
             logEvent(message);
         }
     }
-    loadReadAloud(&readAloud_, &voice_);
-    speech_ = speech::systemBackend();
+    std::wstring accentKeyValue;
+    loadReadAloud(&readAloud_, &voice_, &accentKeyValue);
+    if (!accentKeyValue.empty()) speech::parseAccent(accentKeyValue, &accent_);
+    speech_ = speech::bestBackend();
     if (controller_) {
         const auto& meta = lexicon_->metadata();
         std::string version;
@@ -260,7 +262,7 @@ bool Popup::create() {
     if (!dpi_) dpi_ = 96;
     createFonts();
     // Remember the size the user dragged the window to last time (popupWidth / popupHeight
-    // in config.json). A config without those keys keeps the 420x304 default.
+    // in config.json). A config without those keys keeps the 420x336 default.
     {
         int width = 0, height = 0;
         loadPopupSize(&width, &height);
@@ -469,7 +471,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         return L;
     }
 
-    // Result: the window is as wide and as tall as the user dragged it (420x304 logical px
+    // Result: the window is as wide and as tall as the user dragged it (420x336 logical px
     // by default). Every row except the body viewport has a constant height, so the viewport
     // takes whatever is left over: the title row and the mode row stay at the top and the
     // footer stays on the bottom edge at any size.
@@ -479,10 +481,9 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int btnH = sc(32);
     int y = PAD;
 
-    // 1. Title row: the selection on the left, then the IPA, the speaker and the close button
-    //    on the right. The old context tag (完整语境 / 仅原句 / 无语境) is gone: it sat between
-    //    the word and the close button and squeezed long headwords to "posthu…". The word now
-    //    runs all the way to the IPA.
+    // 1. Title row: the selection on the left and the close button on the right. The IPA and
+    //    the two speakers moved to the pronunciation row below (1b), so a long headword gets
+    //    the full width and the 英/美 readings always keep room at any window width.
     const int titleRowH = sc(34);
     L.titleRow = {0, y, L.width, y + titleRowH};
     titleRow_ = L.titleRow;
@@ -490,28 +491,44 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int closeTop = y + (titleRowH - closeSize) / 2;
     L.close = {L.width - PAD - closeSize, closeTop, L.width - PAD, closeTop + closeSize};
     L.hits.push_back({L.close, CmdClose, L"", true});
-    // 朗读: the speaker button sits just left of ×, the IPA left of the speaker. Both own a
-    // fixed slice of the row, so a long word is what gets ellipsized - never the
-    // transcription, and the mode row / footer below never move.
-    if (canSpeak()) {
-        const int speakSize = sc(28);
-        const int speakTop = y + (titleRowH - speakSize) / 2;
-        L.speak = {L.close.left - sc(4) - speakSize, speakTop, L.close.left - sc(4), speakTop + speakSize};
-        L.hits.push_back({L.speak, CmdSpeak, L"朗读", true});
-    } else {
-        L.speak = {L.close.left, y, L.close.left, y};
-    }
-    int titleRight = int(std::max<LONG>(PAD, (canSpeak() ? L.speak.left : L.close.left) - sc(8)));
-    if (!ipaText_.empty()) {
-        const int room = titleRight - PAD;
-        const int ipaW = std::min(textWidth(dc, fontSmall_, ipaText_), std::max(0, room / 2));
-        if (ipaW > 0) {
-            L.ipa = {titleRight - ipaW, y, titleRight, y + titleRowH};
-            titleRight = int(std::max<LONG>(PAD, L.ipa.left - sc(6)));
-        }
-    }
-    L.title = {PAD, y, titleRight, y + titleRowH};
+    L.title = {PAD, y, int(std::max<LONG>(PAD, L.close.left - sc(8))), y + titleRowH};
     y += titleRowH + sc(6);
+
+    // 1b. Pronunciation row (单词 / 短语 modes only): two accent chips 英 /…/ 🔈  美 /…/ 🔈.
+    //     Each chip is one hit rect: clicking anywhere on it reads the word in that accent.
+    //     The IPA is ellipsized to its share of the row; 英/美 and the speakers never are.
+    if (canSpeak()) {
+        const int phonH = sc(30);
+        L.phonRow = {PAD, y, L.width - PAD, y + phonH};
+        const int gap = sc(14);
+        const int half = std::max(sc(60), (L.width - 2 * PAD - gap) / 2);
+        const std::wstring* ipas[2] = {&ipaUk_, &ipaUs_};
+        const wchar_t* labels[2] = {L"英", L"美"};
+        int px = PAD;
+        for (int i = 0; i < 2; ++i) {
+            const bool hasIpa = !ipas[i]->empty();
+            const int labelW = textWidth(dc, fontChip_, labels[i]);
+            const int speakerW = sc(22);
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0));
+            const int ipaW = hasIpa ? std::min(textWidth(dc, fontSmall_, *ipas[i]), room) : 0;
+            const int chipW = labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(8);
+            L.accent[i] = {px, y, px + chipW, y + phonH};
+            int cx = px + sc(4);
+            L.accentLabel[i] = {cx, y, cx + labelW, y + phonH};
+            cx += labelW + sc(6);
+            if (ipaW > 0) {
+                L.accentIpa[i] = {cx, y, cx + ipaW, y + phonH};
+                cx += ipaW + sc(8);
+            } else {
+                L.accentIpa[i] = {cx, y, cx, y};
+            }
+            L.accentSpeak[i] = {cx, y + (phonH - sc(20)) / 2, cx + speakerW,
+                                y + (phonH - sc(20)) / 2 + sc(20)};
+            L.hits.push_back({L.accent[i], CmdSpeakUk + i, i == 0 ? L"英式发音" : L"美式发音", true});
+            px += chipW + gap;
+        }
+        y += phonH + sc(2);
+    }
 
     // 2. Mode row: 单词 短语 句子 │ 细读 概念, the two groups split by a 1px rule.
     const int chipRowH = sc(32);
@@ -1272,7 +1289,7 @@ void Popup::paint(HDC target) {
 }
 
 void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
-    // ---- title row: the selection runs from the left edge to the IPA ----
+    // ---- title row: the selection runs up to the close button ----
     // In sentence mode the title is body-size and gray so the selected passage keeps focus.
     if (snapshot_.mode == Mode::Sentence)
         drawText(dc, fontBody_, snapshot_.selected, L.title, theme_.muted,
@@ -1280,10 +1297,7 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
     else
         drawText(dc, fontHeading_, snapshot_.selected, L.title, theme_.ink,
                  DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
-    // ---- IPA of the headword: gray small text in the title row, right of the word ----
-    if (!ipaText_.empty() && L.ipa.right > L.ipa.left)
-        drawText(dc, fontSmall_, ipaText_, L.ipa, theme_.muted,
-                 DT_RIGHT | DT_END_ELLIPSIS | DT_VCENTER | DT_SINGLELINE);
+    // The 英/美 accent chips are painted by the hit loop below (hover / reading states).
 
     // ---- mode row ----
     for (int i = 0; i < 5; ++i)
@@ -1425,12 +1439,24 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
             drawEllipsis(dc, hit.r, menuOpen_ || hoverCmd_ == CmdMore ? theme_.ink : theme_.muted);
             break;
         case CmdCopy: case CmdPin: drawPill(dc, hit, false); break;
-        case CmdSpeak: {
-            const bool reading = speaking();
+        case CmdSpeakUk: case CmdSpeakUs: {
+            const int idx = hit.cmd == CmdSpeakUk ? 0 : 1;
+            const speech::Accent accent = idx == 0 ? speech::Accent::Uk : speech::Accent::Us;
+            const bool reading = accentReading(accent);
+            const bool hover = hit.cmd == hoverCmd_;
             if (hit.cmd == pressedCmd_) fillRound(dc, hit.r, sc(8), theme_.pressed);
-            else if (hit.cmd == hoverCmd_ || reading) fillRound(dc, hit.r, sc(8), theme_.hover);
-            drawSpeaker(dc, hit.r, reading || hit.cmd == hoverCmd_ ? theme_.ink : theme_.muted,
-                        reading);
+            else if (hover || reading) fillRound(dc, hit.r, sc(8), theme_.hover);
+            // 英 / 美 label (bold small text) + the IPA (muted) + the speaker glyph. The whole
+            // chip is the button: the label turns accent-coloured while that accent reads.
+            drawText(dc, fontChip_, idx == 0 ? L"英" : L"美", L.accentLabel[idx],
+                     reading ? theme_.accent : (hover ? theme_.ink : theme_.muted),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            const std::wstring& ipa = idx == 0 ? ipaUk_ : ipaUs_;
+            if (!ipa.empty() && L.accentIpa[idx].right > L.accentIpa[idx].left)
+                drawText(dc, fontSmall_, ipa, L.accentIpa[idx], theme_.muted,
+                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            drawSpeaker(dc, L.accentSpeak[idx],
+                        reading ? theme_.accent : (hover ? theme_.ink : theme_.muted), reading);
             break;
         }
         case CmdSave: case CmdStop: case CmdRetry: case CmdLoad: drawPill(dc, hit, true); break;
@@ -1520,12 +1546,16 @@ void Popup::execute(int cmd) {
             refresh();
         }
         break;
-    case CmdSpeak:
-        // Click to read, click again to stop: the button is the only control in 点击朗读 mode.
-        if (speaking()) stopSpeaking();
-        else speakWord();
+    case CmdSpeakUk:
+    case CmdSpeakUs: {
+        // Click 英 / 美 to read the word in that accent; clicking the reading accent again
+        // stops it, clicking the other accent switches straight to it.
+        const speech::Accent accent = cmd == CmdSpeakUk ? speech::Accent::Uk : speech::Accent::Us;
+        if (speaking() && activeAccent_ == accent) stopSpeaking();
+        else speakWord(accent);
         refresh();
         break;
+    }
     case CmdPin: pinned_ = !pinned_; refresh(); break;
     case CmdResetSize:
         menuOpen_ = false;
@@ -1550,7 +1580,8 @@ void Popup::refreshDictionary() {
     lookup_ = {};
     eudicLookup_ = {};
     dictLine_.clear();
-    ipaText_.clear();
+    ipaUk_.clear();
+    ipaUs_.clear();
     for (auto& blocks : dictBlocks_) blocks.clear();
     ++dictStamp_;                      // the wrapped lines of the last word are stale now
     if (!haveSnapshot_) return;
@@ -1566,13 +1597,20 @@ void Popup::refreshDictionary() {
             if (!eudicLookup_.entry[i].found) continue;
             dictBlocks_[i] = dictionary::parseRichBody(eudicLookup_.entry[i].body);
         }
-        std::vector<std::string> ipa = eudicLookup_.ipa();
-        if (ipa.empty()) ipa = lookup_.ipa;
-        for (const auto& item : ipa) {
-            if (item.empty()) continue;
-            if (!ipaText_.empty()) ipaText_ += L" ";
-            try { ipaText_ += fromUtf8(item); } catch (...) {}
+        // 英式 / 美式 音标: the phonetics table (OALD-style book) first; otherwise split the
+        // single IPA the comprehensive book / dictionary.json prints ("/ɡrɑːnt; ɡrænt/").
+        dictionary::PhoneticPair pair = eudic_.phonetics(snapshot_.selected);
+        if (!pair.found) {
+            std::string single;
+            const std::vector<std::string> ipa = eudicLookup_.ipa();
+            if (!ipa.empty()) single = ipa.front();
+            else if (!lookup_.ipa.empty()) single = lookup_.ipa.front();
+            pair = dictionary::splitIpaPair(single);
         }
+        try {
+            if (!pair.uk.empty()) ipaUk_ = fromUtf8(pair.uk);
+            if (!pair.us.empty()) ipaUs_ = fromUtf8(pair.us);
+        } catch (...) {}
     }
 }
 
@@ -1589,19 +1627,25 @@ std::wstring Popup::spokenText() const {
 
 bool Popup::speaking() const { return speech_ && speech_->speaking(); }
 
-void Popup::speakWord() {
+bool Popup::accentReading(speech::Accent accent) const {
+    return speaking() && activeAccent_ == accent;
+}
+
+void Popup::speakWord(speech::Accent accent) {
     const std::wstring text = spokenText();
     if (text.empty() || !speech_) return;
-    speech_->speak(text, voice_);
+    activeAccent_ = accent;
+    speech_->speak(text, voice_, accent);
 }
 
 void Popup::stopSpeaking() {
     if (speech_) speech_->stop();
 }
 
-void Popup::setReadAloud(ReadAloud mode, const std::wstring& voice) {
+void Popup::setReadAloud(ReadAloud mode, const std::wstring& voice, speech::Accent accent) {
     readAloud_ = mode;
     voice_ = voice;
+    accent_ = accent;
 }
 
 void Popup::setSpeechBackend(std::shared_ptr<speech::Backend> backend) {
@@ -1610,7 +1654,7 @@ void Popup::setSpeechBackend(std::shared_ptr<speech::Backend> backend) {
 }
 
 void Popup::maybeAutoSpeak() {
-    if (readAloud_ == ReadAloud::Auto) speakWord();   // only word / phrase answers speak
+    if (readAloud_ == ReadAloud::Auto) speakWord(accent_);   // only word / phrase answers speak
 }
 
 void Popup::saveVocabulary() {
@@ -1621,6 +1665,9 @@ void Popup::saveVocabulary() {
     try { entry.answer = utf8(body_); } catch (...) { return; }
     entry.ipa = joinList(lookup_.ipa, " / ");
     if (entry.ipa.empty()) entry.ipa = joinList(eudicLookup_.ipa(), " / ");
+    // 英式 / 美式 音标 kept apart so the vocabulary book can show and read both accents.
+    if (!ipaUk_.empty()) { try { entry.ipaUk = utf8(ipaUk_); } catch (...) {} }
+    if (!ipaUs_.empty()) { try { entry.ipaUs = utf8(ipaUs_); } catch (...) {} }
     entry.partOfSpeech = joinList([&] {
         std::vector<std::string> parts;
         for (const auto& sense : lookup_.senses)
@@ -2087,7 +2134,11 @@ Popup::ProbeLayout Popup::testLayout(int logicalWidth, int logicalHeight) {
     out.editTarget = L.editTarget;
     out.editContext = L.editContext;
     out.title = L.title;
-    out.ipa = L.ipa;
+    out.phonRow = L.phonRow;
+    for (int i = 0; i < 2; ++i) {
+        out.accent[i] = L.accent[i];
+        out.ipa[i] = L.accentIpa[i];
+    }
     out.hint = L.manualHint;
     for (const auto& hit : L.hits)
         out.hits.push_back({hit.cmd, hit.r, hit.label, hit.enabled, hit.primary});

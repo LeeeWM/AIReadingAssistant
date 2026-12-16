@@ -6,7 +6,8 @@
 
 1. 已获得 `dist\ReadingAssistant-<版本>-win-x64` 便携包（或从源码 `.\scripts\build.ps1` 构建），且本机已有：
    - 模型 `Qwen3.5-4B-Q5_K_M.gguf`（3,143,656,608 字节，SHA-256 `8814232b85594dcd46c50e5b8b29324a7efe9e746edbe8a3d1df3d3fce7aad39`）；或包内 `models\` 已包含该文件；
-   - 包内 `runtime\llama-server.exe` + `runtime\vendor\*.dll`，或本机 LM Studio 的 CUDA 12 后端。
+   - 包内 `runtime\llama-server.exe` + `runtime\vendor\*.dll`，或本机 LM Studio 的 CUDA 12 后端；
+   - 朗读（可选）：包内 `runtime\piper\`（`piper.exe` + `voices\en_GB-*.onnx` / `en_US-*.onnx`，纯本地，不联网）；没有该目录时自动回落 Windows 本地 SAPI 语音。
 2. 运行包内 `verify.ps1`，确认 `manifest.json` / `SHA256SUMS.txt` 校验通过。
 3. 关闭或退出 LM Studio（验证独立运行，不借用其已加载模型和端口）；确认没有遗留 `llama-server.exe`。
 4. 包内已带 `runtime\llama-server.exe`、`runtime\vendor`、`models\*.gguf` 时程序会自动优先发现，通常无需手改配置；如使用包外路径，按[使用手册](user-manual.md)运行 `configure.ps1 -ModelPath <GGUF路径>` 或手工确认 `%APPDATA%\ReadingAssistant\config.json` 的 `engine` / `vendor` / `model` / `prompts` 可用（`vendor` 必须是 CUDA 12 目录）。

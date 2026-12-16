@@ -15,7 +15,7 @@ constexpr int kWord = 1, kPhrase = 2, kSentence = 3, kNuance = 4, kConcept = 5;
 constexpr int kContext = 6, kCopy = 7, kStop = 8, kRetry = 9, kSave = 10, kLearning = 11;
 constexpr int kPin = 12, kClose = 13, kManual = 14, kRun = 15, kManualClose = 16;
 constexpr int kLoad = 17, kMore = 18;
-constexpr int kSpeak = 20;
+constexpr int kSpeakUk = 20, kSpeakUs = 21;
 } // namespace cmd
 
 namespace {
@@ -23,9 +23,10 @@ namespace {
 // on the calls, never on audio.
 class FakeSpeech : public speech::Backend {
 public:
-    bool speak(const std::wstring& text, const std::wstring& voice) override {
+    bool speak(const std::wstring& text, const std::wstring& voice, speech::Accent accent) override {
         spoken.push_back(text);
         voiceAsked = voice;
+        accents.push_back(accent);
         reading = true;
         return true;
     }
@@ -36,6 +37,7 @@ public:
     bool speaking() const override { return reading; }
 
     std::vector<std::wstring> spoken;
+    std::vector<speech::Accent> accents;
     std::wstring voiceAsked;
     int stops{};
     bool reading{};
@@ -415,16 +417,16 @@ int main() {
 
     // ---- resizing: only the body viewport follows the window, the chrome stays put ----
     {
-        popup.testResize(0, 0);                    // start from the default 420x304 (96 dpi)
+        popup.testResize(0, 0);                    // start from the default 420x336 (96 dpi)
         popup.testInject(1);                       // word result
         auto def = popup.testLayout();
-        CHECK(def.width == 420 && def.height == 304);
+        CHECK(def.width == 420 && def.height == 336);
         CHECK(def.body.bottom - def.body.top == 124);
 
-        // Dragged wider (720x304): the rows keep their heights, the body gets wider, the
+        // Dragged wider (720x336): the rows keep their heights, the body gets wider, the
         // footer stays on the bottom edge with the right-hand pair against the right padding.
-        auto wide = popup.testLayout(720, 304);
-        CHECK(wide.width == 720 && wide.height == 304);
+        auto wide = popup.testLayout(720, 336);
+        CHECK(wide.width == 720 && wide.height == 336);
         CHECK(wide.titleRow.left == def.titleRow.left && wide.titleRow.top == def.titleRow.top);
         CHECK(wide.titleRow.bottom == def.titleRow.bottom);
         CHECK(wide.titleRow.right == 720);              // the title row spans the wider window
@@ -433,7 +435,7 @@ int main() {
         CHECK(wide.body.left == 14 && wide.body.right == 720 - 14);
         CHECK(wide.body.bottom - wide.body.top == def.body.bottom - def.body.top);
         CHECK(wide.body.bottom <= wide.meta.top && wide.meta.bottom <= wide.divider.top);
-        CHECK(wide.footer.bottom == 304 - 14);
+        CHECK(wide.footer.bottom == 336 - 14);
         auto wideFooter = footerOf(wide);
         CHECK(wideFooter.size() == 4);
         CHECK(wideFooter[0].rect.left == 14);
@@ -452,7 +454,7 @@ int main() {
         CHECK(same(tall.titleRow, def.titleRow));
         CHECK(same(tall.chipRow, def.chipRow));        // same size: the top rows are identical
         CHECK(tall.body.top == def.body.top);
-        CHECK(tall.body.bottom - tall.body.top == 124 + (520 - 304));
+        CHECK(tall.body.bottom - tall.body.top == 124 + (520 - 336));
         CHECK(tall.meta.top == tall.body.bottom + 6);
         CHECK(tall.footer.bottom == 520 - 14);
         CHECK(tall.footer.bottom <= 520);
@@ -466,20 +468,20 @@ int main() {
         }
 
         // One size never leaks into another: the probe does not keep what it was asked for.
-        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 304);
+        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 336);
     }
 
     // ---- minimum size: still a usable title row, mode row, viewport and footer ----
     {
         popup.testResize(100, 50);                 // far below the minimum
         auto tiny = popup.testLayout();
-        CHECK(tiny.width == 340 && tiny.height == 220);
+        CHECK(tiny.width == 340 && tiny.height == 252);
         CHECK(tiny.titleRow.top == 14);
         CHECK(tiny.titleRow.bottom <= tiny.chipRow.top);
         CHECK(tiny.chipRow.bottom <= tiny.body.top);
         CHECK(tiny.body.bottom <= tiny.meta.top);
         CHECK(tiny.meta.bottom <= tiny.divider.top);
-        CHECK(tiny.footer.bottom == 220 - 14);
+        CHECK(tiny.footer.bottom == 252 - 14);
         CHECK(tiny.body.bottom - tiny.body.top >= 40);
         auto tinyFooter = footerOf(tiny);
         CHECK(tinyFooter.size() == 4);
@@ -508,14 +510,14 @@ int main() {
         auto huge = popup.testLayout();
         CHECK(huge.width <= GetSystemMetrics(SM_CXSCREEN));
         CHECK(huge.height <= GetSystemMetrics(SM_CYSCREEN));
-        CHECK(huge.width >= 340 && huge.height >= 220);
+        CHECK(huge.width >= 340 && huge.height >= 252);
         // Whatever the clamp produced is a size config.json accepts: savePopupSize() only
         // stores values inside these limits, so a drag always survives a restart.
         CHECK(huge.width >= kPopupWidthMin && huge.width <= kPopupWidthMax);
         CHECK(huge.height >= kPopupHeightMin && huge.height <= kPopupHeightMax);
         CHECK(popup.testLayout().width == huge.width);      // kept, not probed
         popup.testResize(0, 0);
-        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 304);
+        CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 336);
     }
 
     // ---- the "…" menu in a resized window, plus the entry that puts the size back ----
@@ -798,32 +800,34 @@ int main() {
         CHECK(same(l.chipRow, base.chipRow));
         CHECK(l.titleRow.bottom - l.titleRow.top == base.titleRow.bottom - base.titleRow.top);
 
-        // IPA: gray small text in the title row, between the word and the speaker button.
-        const Popup::ProbeHit* speak = find(l, cmd::kSpeak);
-        CHECK(speak != nullptr);
-        CHECK(speak->rect.top >= l.titleRow.top && speak->rect.bottom <= l.titleRow.bottom);
-        CHECK(speak->rect.top == l.titleRow.top + (l.titleRow.bottom - l.titleRow.top - (speak->rect.bottom - speak->rect.top)) / 2);
-        CHECK(l.ipa.right > l.ipa.left);
-        CHECK(l.ipa.top >= l.titleRow.top && l.ipa.bottom <= l.titleRow.bottom);
-        CHECK(l.title.right <= l.ipa.left);
-        CHECK(l.ipa.right <= speak->rect.left);
-        CHECK(speak->rect.right <= find(l, cmd::kClose)->rect.left);
-        // The context tag is gone: the word now runs up to the IPA, and the only things left
-        // in the title row are the speaker button and the close button.
-        CHECK(l.ipa.left - l.title.right == 6);
+        // 英 / 美 pronunciation row below the title: two accent chips, each with its IPA and
+        // a speaker glyph inside one click rect. The old single speaker in the title row is
+        // gone: the title keeps only the word and the close button.
+        const Popup::ProbeHit* uk = find(l, cmd::kSpeakUk);
+        const Popup::ProbeHit* us = find(l, cmd::kSpeakUs);
+        CHECK(uk != nullptr && us != nullptr);
+        CHECK(l.phonRow.bottom > l.titleRow.bottom);
+        CHECK(uk->rect.top >= l.phonRow.top && uk->rect.bottom <= l.phonRow.bottom);
+        CHECK(us->rect.top >= l.phonRow.top && us->rect.bottom <= l.phonRow.bottom);
+        CHECK(uk->rect.right <= us->rect.left);
+        CHECK(uk->rect.bottom <= l.chipRow.top);          // never overlaps the mode row
+        CHECK(l.ipa[0].right > l.ipa[0].left);            // 英 /ˈtraɪɪŋ/
+        CHECK(l.ipa[1].right > l.ipa[1].left);            // 美 /ˈtraɪɪŋ/
+        CHECK(l.ipa[0].left >= uk->rect.left && l.ipa[0].right <= uk->rect.right);
+        CHECK(l.ipa[1].left >= us->rect.left && l.ipa[1].right <= us->rect.right);
+        CHECK(l.ipa[0].top >= l.phonRow.top && l.ipa[0].bottom <= l.phonRow.bottom);
+        CHECK(uk->label == L"英式发音" && us->label == L"美式发音");
         int titleHits = 0;
         for (const auto& hit : l.hits)
             if (hit.rect.top >= l.titleRow.top && hit.rect.bottom <= l.titleRow.bottom &&
-                hit.cmd != cmd::kClose && hit.cmd != cmd::kSpeak &&
-                !(hit.rect.top >= l.chipRow.top)) ++titleHits;
+                hit.cmd != cmd::kClose) ++titleHits;
         CHECK(titleHits == 0);
-        // A long word ellipsizes: the IPA and the speaker keep their own space.
+        // A long word ellipsizes in the title; the accent chips keep their own space at 340.
         auto narrow = popup.testLayout(340);
-        CHECK(narrow.ipa.right > narrow.ipa.left && narrow.ipa.left >= narrow.titleRow.left);
-        CHECK(find(narrow, cmd::kSpeak) != nullptr);
-        // …and the room it lost to the old tag is now its own: 340 px still leaves the word
-        // most of the row.
-        CHECK(narrow.title.right - narrow.title.left > (narrow.ipa.left - narrow.titleRow.left) / 2);
+        CHECK(narrow.ipa[0].right > narrow.ipa[0].left && narrow.ipa[0].left >= narrow.phonRow.left);
+        CHECK(find(narrow, cmd::kSpeakUk) != nullptr && find(narrow, cmd::kSpeakUs) != nullptr);
+        CHECK(narrow.title.right - narrow.title.left >
+              (narrow.titleRow.right - narrow.titleRow.left) / 2);
     }
 
     // ---- no dictionary for a word no book knows, and none for a whole sentence ----
@@ -831,59 +835,76 @@ int main() {
         popup.testInject(4);                       // "bank", not in the eudic fixture
         auto miss = popup.testLayout();
         CHECK(miss.dict.empty());
-        CHECK(find(miss, cmd::kSpeak) != nullptr);  // 单词 mode always offers the speaker
-        CHECK(miss.ipa.right == miss.ipa.left);     // no IPA to show
+        CHECK(find(miss, cmd::kSpeakUk) != nullptr);   // 单词 mode always offers both accents
+        CHECK(find(miss, cmd::kSpeakUs) != nullptr);
+        CHECK(miss.ipa[0].right == miss.ipa[0].left);  // no IPA to show on either chip
+        CHECK(miss.ipa[1].right == miss.ipa[1].left);
         CHECK(same(miss.footer, base.footer));
 
         popup.testInject(2);                       // sentence mode
         auto sentence = popup.testLayout();
         CHECK(sentence.dict.empty());
-        CHECK(find(sentence, cmd::kSpeak) == nullptr);  // a passage is never read out
-        CHECK(sentence.ipa.right == sentence.ipa.left);
+        CHECK(find(sentence, cmd::kSpeakUk) == nullptr);   // a passage is never read out
+        CHECK(find(sentence, cmd::kSpeakUs) == nullptr);
+        CHECK(sentence.ipa[0].right == sentence.ipa[0].left);
+        CHECK(sentence.phonRow.bottom == sentence.phonRow.top);
 
         popup.testInject(9);                       // phrase "for granted"
         auto phrase = popup.testLayout();
-        CHECK(find(phrase, cmd::kSpeak) != nullptr);
+        CHECK(find(phrase, cmd::kSpeakUk) != nullptr && find(phrase, cmd::kSpeakUs) != nullptr);
         CHECK(popup.spokenText() == L"for granted");
+        // A phrase no book transcribes still gets both accent chips (just without IPA text).
+        CHECK(phrase.ipa[0].right == phrase.ipa[0].left);
+        CHECK(phrase.ipa[1].right == phrase.ipa[1].left);
     }
 
-    // ---- 朗读: click mode only answers the button, auto mode speaks on its own ----
+    // ---- 朗读: 英/美 chips, click mode only answers them, auto mode speaks the accent ----
     {
         popup.testInject(1);                       // "trying"
         CHECK(popup.spokenText() == L"trying");
         speechFake->spoken.clear();
+        speechFake->accents.clear();
         speechFake->stops = 0;
 
         popup.setReadAloud(ReadAloud::Click, L"Zira");
         popup.testAutoSpeak();
         CHECK(speechFake->spoken.empty());         // 点击朗读 never speaks by itself
 
-        popup.testCommand(cmd::kSpeak);            // the speaker button
+        popup.testCommand(cmd::kSpeakUs);          // 美 chip
         CHECK(speechFake->spoken.size() == 1 && speechFake->spoken[0] == L"trying");
-        CHECK(speechFake->voiceAsked == L"Zira");  // the chosen voice is passed through
+        CHECK(speechFake->voiceAsked == L"Zira");  // the chosen SAPI voice is passed through
+        CHECK(speechFake->accents[0] == speech::Accent::Us);
         CHECK(popup.speaking());
 
-        popup.testCommand(cmd::kSpeak);            // clicking again stops the reading
+        popup.testCommand(cmd::kSpeakUs);          // clicking the reading accent stops it
         CHECK(speechFake->spoken.size() == 1);
         CHECK(speechFake->stops == 1);
         CHECK(!popup.speaking());
-        popup.testCommand(cmd::kSpeak);            // and a third click reads it once more
-        CHECK(speechFake->spoken.size() == 2);
 
-        popup.setReadAloud(ReadAloud::Auto, L"");
+        popup.testCommand(cmd::kSpeakUk);          // 英 chip reads British English
+        CHECK(speechFake->spoken.size() == 2 && speechFake->accents[1] == speech::Accent::Uk);
+        CHECK(popup.speaking());
+        popup.testCommand(cmd::kSpeakUk);          // its own click stops it again
+        CHECK(speechFake->stops == 2 && !popup.speaking());
+        popup.testCommand(cmd::kSpeakUk);          // and a third click reads it once more
+        CHECK(speechFake->spoken.size() == 3 && speechFake->accents[2] == speech::Accent::Uk);
+
+        // 一查词就朗读 speaks the accent configured for it (uk here), not the last chip.
+        popup.setReadAloud(ReadAloud::Auto, L"", speech::Accent::Uk);
+        speechFake->reading = false;
         popup.testAutoSpeak();
-        CHECK(speechFake->spoken.size() == 3 && speechFake->spoken[2] == L"trying");
+        CHECK(speechFake->spoken.size() == 4 && speechFake->accents[3] == speech::Accent::Uk);
 
         // A sentence, 细读 or 概念 answer is never read out automatically.
         popup.testInject(2);
         popup.testAutoSpeak();
-        CHECK(speechFake->spoken.size() == 3);
+        CHECK(speechFake->spoken.size() == 4);
         popup.testSetMode(Mode::Nuance);
         popup.testAutoSpeak();
-        CHECK(speechFake->spoken.size() == 3);
+        CHECK(speechFake->spoken.size() == 4);
         popup.testInject(1);                       // back to a single word
         popup.testAutoSpeak();
-        CHECK(speechFake->spoken.size() == 4 && speechFake->spoken[3] == L"trying");
+        CHECK(speechFake->spoken.size() == 5 && speechFake->spoken[4] == L"trying");
 
         // Closing the window stops the reading instead of talking on.
         CHECK(popup.speaking());                    // the automatic read is still running

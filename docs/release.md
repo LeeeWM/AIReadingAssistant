@@ -28,6 +28,7 @@
 | `ReadingAssistant.exe` / `ReaderAsk.exe` / `ReaderProbe.exe` | MSVC Release x64 静态运行库构建 |
 | `prompts\*.txt`（10 个） | Word/Phrase/Sentence/Nuance/Concept 等提示词模板，版本 `f8e8e678f2a5`，不要删除 |
 | `runtime\llama-server.exe`、`runtime\vendor\` | 可选：llama.cpp CUDA12 `llama-server.exe` 及配套 DLL、NVIDIA CUDA12 运行库（仅在打包时从本机复制，不入库）；程序启动时优先自动发现包内该布局 |
+| `runtime\piper\` | 可选（默认随包）：Piper 离线神经网络语音 `piper.exe` + 依赖 DLL + `espeak-ng-data\` + `voices\en_GB-cori-high.onnx`（英式）/ `voices\en_US-lessac-high.onnx`（美式）及各自 `.onnx.json`（本机 `runtime\piper\` 存在时复制，不入库）；缺失时朗读回落到 Windows SAPI |
 | `models\` | 可选：仅在指定 `-ModelPath` 时复制 GGUF，不入库 |
 | `docs\` | `user-manual.md`、`release.md`、`offline-acceptance.md`、`compatibility.md`、`dictionary-format.md`、`benchmark-results.md` |
 | `README.md`、`README.txt`、`THIRD-PARTY-NOTICES.md`（及存在的 `LICENSE`） | 使用入口与许可说明 |
@@ -45,6 +46,7 @@
 | llama.cpp CUDA12 后端 | 上游 llama.cpp（MIT），本机 LM Studio 2.86.1 / 2.87.0 构建 | MIT + LM Studio 提供方条款 | exe 2.86.1 SHA-256 `a004d0e8adab4f610cdabb39c3efd19f9c46579a6d47d12bbcc4c34e79de5a15`；包内 `manifest.json` 记录实际复制文件哈希 |
 | NVIDIA CUDA 12 运行库 | 本机 LM Studio `vendor\win-llama-cuda12-vendor-v2` | NVIDIA EULA | 包内 `manifest.json` 记录哈希；对外分发前核对再分发条款 |
 | 离线词典 | 用户自备 | 由用户确认并保留 `meta` | 仓库仅含构造样本 `tests/fixtures/dictionary-sample.json`（CC0-1.0） |
+| Piper 语音运行时 + 英/美音色 | [rhasspy/piper](https://github.com/rhasspy/piper) `2023.11.14-2`；[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) `en_GB/cori/high`、`en_US/lessac/high` | Piper/ONNX Runtime MIT，espeak-ng GPL-3.0，音色按各自模型卡 | 见 `THIRD-PARTY-NOTICES.md` 的哈希；包内 `manifest.json` 记录实际复制文件 |
 
 校验方法：
 
@@ -56,12 +58,12 @@
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| Release 构建 + CTest | 通过（13/13：selection / app / hover / settings / runtime / controller / project / learning / home / popup / eudic / phrase / ocr） | [开发进度](progress.md) 最新记录 |
-| Python unittest | 65 条通过（`python -m unittest discover -s tests`） | [开发进度](progress.md) 最新记录 |
+| Release 构建 + CTest | 通过（14/14：selection / app / hover / settings / runtime / controller / project / learning / home / popup / eudic / speech / phrase / ocr） | [开发进度](progress.md) 最新记录 |
+| Python unittest | 70 条通过（`python -m unittest discover -s tests`） | [开发进度](progress.md) 最新记录 |
 | 推理基准 | 4B Q5_K_M temp 0.2：dev 9/9、holdout 6/6；显存约 4.6 GiB、约 75–80 tok/s | [基准结果](benchmark-results.md)（15 条基础模式样本） |
 | Phase 4 质量与性能 | 140 条六类构造样本；4B temp 0.2 原复核 137/140；当前提示词 `f8e8e678f2a5` 整卷重跑 140/140 条 `ok`，助手逐条复核 138/140（失败 `s03`、`l01`，见质量报告新增小节）；三组温度与 9B 对照；150 次连续查询/取消/空闲/重载压测完成 | [质量报告](quality-report.md)、[基准结果](benchmark-results.md) |
 | 真实应用取词 | Edge/Chrome 网页、Chrome 内置 PDF 单词、Rodel Reader EPUB 通过；Edge 内置 PDF 自动路径拦截并回退手动 | [兼容性矩阵](compatibility.md) |
-| 打包与校验 | `scripts/package.ps1` 生成目录包（47 个文件、约 957 MB，含本机 CUDA12 运行时与文档），`-VerifyDir` 与包内 `verify.ps1` 全部文件 SHA-256/大小校验通过。2026-12-16 晚冷启动复测：干净提交树重新打包后，临时空 `APPDATA` 下运行包内 `configure.ps1 -ModelPath …` 写入包内路径，包内 `ReadingAssistant.exe` 从进程启动到日志 `runtime ready` 共 2738 ms（`load_ms=2516`），进程保持存活；退出后无包内 `llama-server` 残留；同一沙盒下 `ReaderAsk.exe --text "She found his attitude rather [trying]." --mode word` 冷查询墙钟 3630 ms（加载 2554 ms + 查询 544 ms，29 tokens，status=ok） | [离线验收](offline-acceptance.md) 第 4 节（dist 不入库，可复现命令见上） |
+| 打包与校验 | `scripts/package.ps1` 生成目录包（2026-12-16 深夜含 Piper 语音：412 个文件、约 1212.2 MB；zip 982,902,317 B，SHA-256 `b179a67f361df8e3dac67484d1ee4e69fc8606870b03e3f89c1dfd0bc396024d`），`-VerifyDir` 与包内 `verify.ps1` 全部文件 SHA-256/大小校验通过。2026-12-16 晚冷启动复测：干净提交树重新打包后，临时空 `APPDATA` 下运行包内 `configure.ps1 -ModelPath …` 写入包内路径，包内 `ReadingAssistant.exe` 从进程启动到日志 `runtime ready` 共 2738 ms（`load_ms=2516`），进程保持存活；退出后无包内 `llama-server` 残留；同一沙盒下 `ReaderAsk.exe --text "She found his attitude rather [trying]." --mode word` 冷查询墙钟 3630 ms（加载 2554 ms + 查询 544 ms，29 tokens，status=ok） | [离线验收](offline-acceptance.md) 第 4 节（dist 不入库，可复现命令见上） |
 | 离线断网验收 | 本机链路/回环/打包校验已验证；**物理断网后完整人工界面验收未完成** | [离线验收](offline-acceptance.md) 第 4 节 |
 | 质量与性能完整验收 | 部分完成：140 条六类样本已复核（4B·0.2 原 137/140）；当前提示词 `f8e8e678f2a5` 整卷重跑 140/140 条 `ok`，助手逐条复核 138/140（失败 `s03`、`l01`，待负责人抽查）；4B 其他量化已决定不做；真实界面端到端耗时未重跑；缓存命中真实模型实测 0 ms（≤50 ms 目标）、空闲 GPU 采样见基准结果 | [质量报告](quality-report.md) 第 5 节 |
 

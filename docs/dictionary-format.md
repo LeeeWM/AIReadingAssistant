@@ -101,11 +101,20 @@ CREATE TABLE entries (
     body     TEXT NOT NULL           -- 纯文本正文（已剥离 HTML/导航/重复词头）
 );
 CREATE INDEX entries_lookup ON entries(norm, source);
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- schema=1 等
+-- 可选：牛津高阶（OALD）风格的英/美音标表（旧索引可以没有这张表）
+CREATE TABLE phonetics (
+    norm     TEXT PRIMARY KEY,       -- normalize_headword(headword)
+    headword TEXT NOT NULL,          -- 书里的原始写法
+    uk       TEXT NOT NULL DEFAULT '',  -- 英式，如 /ˈʃedjuːl/
+    us       TEXT NOT NULL DEFAULT '',  -- 美式，如 /ˈskedʒuːl/
+    title    TEXT NOT NULL DEFAULT ''   -- 来源书名
+);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- schema=2、entries.*、source.<book> 等
 ```
 
 - `body` 由 `html_to_text()` 生成：去 `<link>/<script>/<style>/<img>`、去欧路自带的 `回到顶部`/`n.|` 跳转链接、去 `<div class="hg">` 词头块与重复的 `syllabified` 连字符词头、块级标签换行、解实体、压空白；单条上限 1200/2600 字符（超长按行截断并加 `…`）。
 - `ipa` 取 `<span class="pr">`，**按嵌套 span 深度取完整文本**（`<span class="pr">ˌkɒntrɪˈbjuːʃ<span class="i">ə</span>n</span>` → `/ˌkɒntrɪˈbjuːʃən/`），最多保留英/美两条。
+- `phonetics` 表来自可选的牛津高阶（文件名含 `oaldpe` 或 `牛津高阶`）：每侧只读**第一个** `<div class="phons_br">` / `<div class="phons_n_am">`（老版本叫 `phons_am`）里的 `<span class="phon">` 朗读，词条后半段动词变位表（`schedules`/`scheduled`/`scheduling`）的读音块不会混进来；同 `norm` 取第一条有音标的词条，后续同形词只补空缺的一侧。
 
 ## 查询规则（C++ `src/dictionary/eudic.*`）
 
@@ -115,14 +124,16 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- schema=1 等
 - 只读打开，`winsqlite3.dll` 动态加载（与 `src/storage/learning.cpp` 同一套做法）；查询结果按词缓存 64 条。
 - 降级：索引文件不存在、版本不对、打开失败都只是"查不到"，词典区不显示，查询与浮窗其余部分不受影响。
 
-## 音标来源顺序
+## 音标来源顺序（英式 / 美式）
 
-1. 欧路索引里两本书的 IPA（优先英汉大词典）；
-2. 都没有时回落到 `dictionary.json` 的 `ipa` 字段。
+1. `phonetics` 表（牛津高阶）的 `uk` / `us`，按 `lookupCandidates()` 的屈折候选查；
+2. 没有该词时，取欧路两本书的 IPA（优先英汉大词典），用 `splitIpaPair()` 按 `;` 拆成英/美（`/ɡrɑːnt; ɡrænt/` → 英 `/ɡrɑːnt/`、美 `/ɡrænt/`），只有一条时两侧相同；
+3. 再回落到 `dictionary.json` 的 `ipa` 字段（同样按第 2 步拆分）；
+4. 都没有时两侧音标文字为空，浮窗/生词本仍显示 `英 🔊` / `美 🔊` 按钮可朗读。
 
 ## 测试与样本数据
 
 - `tools/make_eudic_fixture.py` 生成 `tests/fixtures/eudic-sample.db`（自造词条，schema 与工具输出一致）；
-- `tests/eudic_tests.cpp` 用该 fixture 验证规范化、候选、查询、缓存、缺失降级；
-- `tests/test_eudic_import.py` 在临时目录里**现场合成**一个 MDX 2.0 文件，验证 HTML 清理、音标提取、长度截断、书名识别、索引写入与重复导入。
+- `tests/eudic_tests.cpp` 用该 fixture 验证规范化、候选、查询、缓存、缺失降级，以及 `phonetics()` 英/美音标表与 `splitIpaPair()` 回落；
+- `tests/test_eudic_import.py` 在临时目录里**现场合成**一个 MDX 2.0 文件，验证 HTML 清理、音标提取、英/美音标对抽取（忽略动词变位表）、长度截断、书名识别、索引写入与重复导入。
 - 真实词库内容、`%APPDATA%` 下的索引文件都不进仓库（`.gitignore` 只放行 `tests/fixtures/eudic-sample.db`）。

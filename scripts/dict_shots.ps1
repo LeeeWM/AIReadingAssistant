@@ -48,7 +48,7 @@ if (-not (Test-Path (Join-Path $sandboxAppData 'config.json'))) {
   # runtime is started for a screenshot.
   $utf8 = New-Object System.Text.UTF8Encoding($false)
   [IO.File]::WriteAllText((Join-Path $sandboxAppData 'config.json'),
-    '{"hotkey":"ctrl+alt+q","temperature":0.2,"lifecycle":"manual","idle_unload_minutes":10,"popupWidth":420,"popupHeight":304,"readAloud":"click","voice":""}', $utf8)
+    '{"hotkey":"ctrl+alt+q","temperature":0.2,"lifecycle":"manual","idle_unload_minutes":10,"popupWidth":420,"popupHeight":336,"readAloud":"click","voice":""}', $utf8)
 }
 $app = Start-Process -FilePath $Exe -PassThru -Environment @{
   APPDATA = $Sandbox
@@ -90,7 +90,7 @@ try {
   # word answer with the 词典 area visible: 词源 + 综合 under the AI explanation
   Shot 1 420 580 'popup-dict-rich-word'
   # sentence: the dictionary area and the speaker button are gone (nothing to look up / read)
-  Shot 2 420 304 'popup-dict-sentence'
+  Shot 2 420 336 'popup-dict-sentence'
   # word with the context preview open and a cache hit
   Shot 8 420 440 'popup-dict-word-context'
   # the entry the user reported: 优词 posthumous with its numbered senses and 词根词缀 blocks,

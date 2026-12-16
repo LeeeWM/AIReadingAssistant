@@ -213,6 +213,21 @@ if ($ModelPath) {
     $modelRel = "models/$leaf"
 }
 
+# 5b. 离线语音合成运行时（Piper 神经网络音色：英式 en_GB + 美式 en_US）
+#     目录布局与程序自动发现一致：<包目录>\runtime\piper\piper.exe + voices\*.onnx。
+$piperBundled = $false
+$piperNote = "未随包复制；朗读回落到 Windows 本地语音（SAPI）。"
+$piperSrc = Join-Path $root "runtime\piper"
+if (Test-Path -LiteralPath (Join-Path $piperSrc "piper.exe") -PathType Leaf) {
+    $rtDir = Join-Path $stage "runtime"
+    New-Item -ItemType Directory -Path $rtDir -Force | Out-Null
+    $piperDst = Join-Path $rtDir "piper"
+    if (Test-Path -LiteralPath $piperDst) { Remove-Item -LiteralPath $piperDst -Recurse -Force }
+    Copy-Item -LiteralPath $piperSrc -Destination $piperDst -Recurse
+    $piperBundled = $true
+    $piperNote = "runtime/piper（piper.exe + 英式 en_GB / 美式 en_US 音色）"
+}
+
 # 6. 包内配置助手：把包内运行时/模型/prompts 的绝对路径写入用户配置。
 $configureScript = @'
 param(
@@ -275,6 +290,7 @@ $readme = @"
 - 解压/复制整个目录到本地磁盘后运行 `ReadingAssistant.exe`。
 - 首次使用请阅读 `docs\user-manual.md`，离线验收步骤见 `docs\offline-acceptance.md`，发布说明与已知限制见 `docs\release.md`。
 - 随包运行时：$runtimeNote
+- 随包语音：$piperNote
 - 随包模型：$modelNote
 - 若使用包内运行时/模型，运行 `powershell -ExecutionPolicy Bypass -File .\configure.ps1 -ModelPath <GGUF路径>` 写入 `%APPDATA%\ReadingAssistant\config.json`（未随包模型时保留现有模型路径）。
 - 校验文件完整性：`powershell -ExecutionPolicy Bypass -File .\verify.ps1` 或对照 `SHA256SUMS.txt`。
@@ -317,6 +333,7 @@ $manifest = [ordered]@{
     platform = "win-x64"
     builtAt = $buildDate
     runtimeBundled = $runtimeBundled
+    piperBundled = $piperBundled
     modelBundled = $modelBundled
     model = $modelNote
     files = $manifestFiles
@@ -327,7 +344,7 @@ $sumLines = foreach ($key in $manifestFiles.Keys) { "$($manifestFiles[$key].sha2
 # manifest.json 与 SHA256SUMS.txt 生成后重新计算它们自身的校验和（附在 .sha256 旁文件或 zip 时使用）。
 $totalBytes = (Get-ChildItem -LiteralPath $stage -Recurse -File | Measure-Object Length -Sum).Sum
 Write-Output "打包完成：$stage"
-Write-Output "  文件数 $($manifestFiles.Count)，总大小 $([math]::Round($totalBytes / 1MB, 1)) MB；运行时随包=$runtimeBundled，模型随包=$modelBundled"
+Write-Output "  文件数 $($manifestFiles.Count)，总大小 $([math]::Round($totalBytes / 1MB, 1)) MB；运行时随包=$runtimeBundled，语音随包=$piperBundled，模型随包=$modelBundled"
 Verify-Package $stage
 
 if ($Zip) {

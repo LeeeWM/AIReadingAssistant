@@ -22,7 +22,8 @@ struct HistoryEntry {
     std::string id, created, mode, selected, context, answer;
 };
 struct VocabEntry {
-    std::string id, created, mode, selected, ipa, partOfSpeech, definition,
+    // ipa = legacy combined field; ipaUk / ipaUs = 英式 / 美式 音标 (empty on older rows).
+    std::string id, created, mode, selected, ipa, ipaUk, ipaUs, partOfSpeech, definition,
                 sentence, answer, note, source;
 };
 struct CacheFields {

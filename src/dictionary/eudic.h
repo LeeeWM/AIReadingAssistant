@@ -37,6 +37,17 @@ struct EudicLookup {
     std::vector<std::string> ipa() const;
 };
 
+// 英式 / 美式 音标 of a headword. Both strings keep the slashes the book prints
+// ("/ɡrɑːnt/"); a side the book does not distinguish stays empty.
+struct PhoneticPair {
+    bool found{};
+    std::string uk, us;
+};
+// Fallback when the phonetics book has no row: 英汉大词典 prints one transcription per
+// headword and writes the American reading after ';' ("/ɡrɑːnt; ɡrænt/"); a single reading
+// applies to both accents. Slashes are normalised back around each side.
+PhoneticPair splitIpaPair(const std::string& ipa);
+
 // Lookup key: lowercase ASCII, blanks and punctuation removed. tools/import_eudic_dicts.py's
 // normalize_headword() is the same rule on the writing side, so both can never disagree.
 std::string normalizeKey(View word);
@@ -67,6 +78,10 @@ public:
     // Whether the index holds any entry for this key (phrase probing only asks for existence,
     // so it never reads a body). Own small cache; false while the index is closed.
     bool knows(View word);
+    // 英式 / 美式 音标 pairs from the optional `phonetics` table (OALD-style book); tries the
+    // same inflection candidates as lookup(). An index built before that table existed or a
+    // headword the book lacks answers found=false and the caller falls back to splitIpaPair.
+    PhoneticPair phonetics(View word);
 
 private:
     struct Impl;

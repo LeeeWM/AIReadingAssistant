@@ -47,11 +47,14 @@ from typing import Iterable, Iterator, NamedTuple
 ETYMOLOGY = "etymology"            # 优词英语词源词典 — 词源 / 词根词缀
 COMPREHENSIVE = "comprehensive"    # 英汉大词典（第2版）— 综合释义
 SOURCES = (ETYMOLOGY, COMPREHENSIVE)
+# Optional third book: only its 英/美 音标 are imported (table `phonetics`), never its body.
+PHONETIC = "phonetic"
 
 # File name fragments that identify each book (case-insensitive substring match).
 BOOK_MATCHERS = {
     ETYMOLOGY: ("优词英语词源词典",),
     COMPREHENSIVE: ("英汉大词典",),
+    PHONETIC: ("oaldpe", "牛津高阶"),
 }
 
 # --------------------------------------------------------------------------------------
@@ -217,6 +220,42 @@ def extract_ipa(html: str) -> str:
         if len(found) == 2:
             break
     return " ".join(found)
+
+
+_PHON_BLOCK = {
+    "uk": re.compile(r'<div[^>]*\bclass\s*=\s*["\']?phons_(?:n_)?br\b[^>]*>(.*?)</div>',
+                     re.IGNORECASE | re.DOTALL),
+    "us": re.compile(r'<div[^>]*\bclass\s*=\s*["\']?phons_(?:n_)?am\b[^>]*>(.*?)</div>',
+                     re.IGNORECASE | re.DOTALL),
+}
+_PHON_SPAN = re.compile(r'<span[^>]*\bclass\s*=\s*["\']?phon\b[^>]*>(.*?)</span>',
+                        re.IGNORECASE | re.DOTALL)
+
+
+def extract_phonetic_pair(html: str) -> tuple[str, str]:
+    """Return (英式音标, 美式音标) from an OALD-style entry.
+
+    OALDPE writes each accent as ``<div class="phons_br">`` / ``<div class="phons_n_am">``
+    holding one or more ``<span class="phon">/…/</span>`` readings (``either`` has two).
+    Older OALD builds call the American block ``phons_am``; both spellings are accepted.
+    Only the first block of each side is read: the entry body later repeats pronunciation
+    blocks for every inflected verb form (schedules, scheduled, scheduling), which are not
+    the headword's own reading. Missing sides stay empty: the caller falls back to the other
+    book's single IPA.
+    """
+    if not html:
+        return "", ""
+    out: list[str] = []
+    for side in ("uk", "us"):
+        readings: list[str] = []
+        block = _PHON_BLOCK[side].search(html)
+        if block:
+            for match in _PHON_SPAN.finditer(block.group(1)):
+                value = unescape(_TAG.sub("", match.group(1))).strip()
+                if value and value not in readings:
+                    readings.append(value)
+        out.append(" ".join(readings))
+    return out[0], out[1]
 
 
 def limit_text(text: str, max_chars: int) -> str:
@@ -1005,7 +1044,7 @@ def default_out_path() -> str:
 
 
 def find_books(dict_dir: str | None = None) -> dict[str, str]:
-    """Locate the two books by file name under the Eudic ``Dicts`` folder."""
+    """Locate the two body books (and the optional phonetics book) by file name."""
     root = dict_dir or default_eudic_dict_dir()
     found: dict[str, str] = {}
     if not os.path.isdir(root):
@@ -1014,12 +1053,13 @@ def find_books(dict_dir: str | None = None) -> dict[str, str]:
         for name in sorted(filenames):
             if not name.lower().endswith(".mdx"):
                 continue
+            lowered = name.lower()
             for source, needles in BOOK_MATCHERS.items():
                 if source in found:
                     continue
-                if any(needle in name for needle in needles):
+                if any(needle.lower() in lowered for needle in needles):
                     found[source] = os.path.join(dirpath, name)
-        if len(found) == len(SOURCES):
+        if len(found) == len(BOOK_MATCHERS):
             break
     return found
 
@@ -1043,6 +1083,7 @@ def book_body(html: str, headword: str, max_chars: int) -> str:
 
 SCHEMA = """
 DROP TABLE IF EXISTS entries;
+DROP TABLE IF EXISTS phonetics;
 DROP TABLE IF EXISTS meta;
 PRAGMA journal_mode = OFF;
 PRAGMA synchronous = OFF;
@@ -1055,6 +1096,15 @@ CREATE TABLE entries (
     body     TEXT NOT NULL
 );
 CREATE INDEX entries_lookup ON entries(norm, source);
+-- Optional 英式/美式 音标 pairs (from the OALD-style book); absent rows mean
+-- "fall back to the single ipa in entries".
+CREATE TABLE phonetics (
+    norm     TEXT PRIMARY KEY,       -- normalize_headword(headword)
+    headword TEXT NOT NULL,          -- as printed in the book
+    uk       TEXT NOT NULL DEFAULT '',
+    us       TEXT NOT NULL DEFAULT '',
+    title    TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -1070,6 +1120,31 @@ def import_book(reader: MdxReader, source: str, title: str, max_chars: int) -> l
         rows.append((source, title, headword, normalize_headword(headword),
                      extract_ipa(html), body))
     return rows
+
+
+def import_phonetics(reader: MdxReader, title: str) -> list[tuple]:
+    """One row per normalized headword: the first entry that carries a UK or US reading.
+
+    Homographs share a key (grant verb / noun): the first one in book order has the
+    pronunciation, later ones only fill in a side that is still missing.
+    """
+    best: dict[str, list] = {}
+    for headword, html in reader.entries():
+        uk, us = extract_phonetic_pair(html)
+        if not uk and not us:
+            continue
+        norm = normalize_headword(headword)
+        if not norm:
+            continue
+        row = best.get(norm)
+        if row is None:
+            best[norm] = [headword, uk, us]
+        else:
+            if not row[1]:
+                row[1] = uk
+            if not row[2]:
+                row[2] = us
+    return [(norm, values[0], values[1], values[2], title) for norm, values in best.items()]
 
 
 def build_index(out_path: str, books: dict[str, str], quiet: bool = False) -> dict[str, int]:
@@ -1106,6 +1181,29 @@ def build_index(out_path: str, books: dict[str, str], quiet: bool = False) -> di
         if not quiet:
             print(f"  {source}: {len(rows)} entries from {os.path.basename(path)} "
                   f"({os.path.getsize(path) / 1e6:.1f} MB) in {time.time() - started:.1f}s")
+    phonetic_path = books.get(PHONETIC)
+    if phonetic_path:
+        started = time.time()
+        with MdxReader(phonetic_path) as reader:
+            title = title_of(PHONETIC, phonetic_path)
+            header_title = reader.header.title
+            phonetic_rows = import_phonetics(reader, title)
+        con.executemany(
+            "INSERT OR REPLACE INTO phonetics (norm, headword, uk, us, title) "
+            "VALUES (?, ?, ?, ?, ?)", phonetic_rows)
+        counts[PHONETIC] = len(phonetic_rows)
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                    (f"source.{PHONETIC}", os.path.basename(phonetic_path)))
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"title.{PHONETIC}", title))
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                    (f"header_title.{PHONETIC}", header_title))
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                    (f"entries.{PHONETIC}", str(len(phonetic_rows))))
+        if not quiet:
+            print(f"  phonetic: {len(phonetic_rows)} readings from {os.path.basename(phonetic_path)} "
+                  f"({os.path.getsize(phonetic_path) / 1e6:.1f} MB) in {time.time() - started:.1f}s")
+    elif not quiet:
+        print("  phonetic: OALD-style book not found, skipped (single IPA fallback stays)")
     con.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
     con.execute("INSERT OR REPLACE INTO meta VALUES ('imported', ?)",
                 (time.strftime("%Y-%m-%d %H:%M:%S"),))
@@ -1117,8 +1215,8 @@ def build_index(out_path: str, books: dict[str, str], quiet: bool = False) -> di
 
 
 def title_of(source: str, path: str) -> str:
-    return {"etymology": "优词英语词源词典", "comprehensive": "英汉大词典（第2版）"}.get(
-        source, os.path.basename(path))
+    return {"etymology": "优词英语词源词典", "comprehensive": "英汉大词典（第2版）",
+            PHONETIC: "牛津高阶英汉双解词典"}.get(source, os.path.basename(path))
 
 
 SAMPLE_WORDS = ("contribution", "granted", "trying", "duck", "Grundrisse")
@@ -1138,6 +1236,11 @@ def verify(out_path: str, words: Iterable[str] = SAMPLE_WORDS) -> int:
     for source, title, count in con.execute(
             "SELECT source, title, COUNT(*) FROM entries GROUP BY source, title ORDER BY source"):
         print(f"  {source:14s} {title}  {count} entries")
+    try:
+        phon_count = con.execute("SELECT COUNT(*) FROM phonetics").fetchone()[0]
+        print(f"  {'phonetic':14s} 英/美 音标  {phon_count} entries")
+    except sqlite3.Error:
+        phon_count = 0
     for word in words:
         candidates = lookup_candidates(word)
         found: dict[str, tuple] = {}
@@ -1149,6 +1252,13 @@ def verify(out_path: str, words: Iterable[str] = SAMPLE_WORDS) -> int:
                 found.setdefault(source, (source, title, headword, ipa, body))
             if len(found) == len(SOURCES):
                 break
+        if phon_count:
+            for candidate in candidates:
+                phon = con.execute("SELECT uk, us, title FROM phonetics WHERE norm = ?",
+                                   (candidate,)).fetchone()
+                if phon:
+                    print(f"\n=== {word} -> 英 {phon[0] or '-'} / 美 {phon[1] or '-'} ({phon[2]})")
+                    break
         print(f"\n=== {word} (keys tried: {', '.join(candidates)}) -> {len(found)} book(s)")
         for source in sorted(found):
             _source, title, headword, ipa, body = found[source]
@@ -1177,8 +1287,8 @@ def main(argv: list[str] | None = None) -> int:
         if "=" not in item:
             parser.error(f"--mdx expects SOURCE=PATH, got {item!r}")
         source, path = item.split("=", 1)
-        if source not in SOURCES:
-            parser.error(f"unknown source {source!r}; known: {', '.join(SOURCES)}")
+        if source not in SOURCES + (PHONETIC,):
+            parser.error(f"unknown source {source!r}; known: {', '.join(SOURCES + (PHONETIC,))}")
         books[source] = path
     if not books:
         print("no MDX book found. Point --dict-dir at the Eudic Dicts folder or pass --mdx.",

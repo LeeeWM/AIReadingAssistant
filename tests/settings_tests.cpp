@@ -195,13 +195,13 @@ int main() {
         // the title row, the mode row and the footer.
         int defaultW = kPopupWidthDefault, defaultH = kPopupHeightDefault;
         int minW = kPopupWidthMin, minH = kPopupHeightMin;
-        CHECK(defaults.popupWidth == 420 && defaults.popupHeight == 304);
-        CHECK(defaultW == 420 && defaultH == 304);
-        CHECK(minW == 340 && minH == 220);
+        CHECK(defaults.popupWidth == 420 && defaults.popupHeight == 336);
+        CHECK(defaultW == 420 && defaultH == 336);
+        CHECK(minW == 340 && minH == 252);
 
         // A config from an older build has neither key: the defaults apply.
         const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
-        CHECK(legacy.popupWidth == 420 && legacy.popupHeight == 304);
+        CHECK(legacy.popupWidth == 420 && legacy.popupHeight == 336);
 
         // A stored size is read back and written out again.
         const Config sized = parseConfigJson("{\"popupWidth\":620,\"popupHeight\":480}", defaults);
@@ -220,11 +220,11 @@ int main() {
         CHECK(parseConfigJson("{\"popupWidth\":99999}", defaults).popupWidth == 420);
         CHECK(parseConfigJson("{\"popupWidth\":620.5}", defaults).popupWidth == 420);
         CHECK(parseConfigJson("{\"popupWidth\":\"620\"}", defaults).popupWidth == 420);
-        CHECK(parseConfigJson("{\"popupHeight\":50}", defaults).popupHeight == 304);
-        CHECK(parseConfigJson("{\"popupHeight\":99999}", defaults).popupHeight == 304);
+        CHECK(parseConfigJson("{\"popupHeight\":50}", defaults).popupHeight == 336);
+        CHECK(parseConfigJson("{\"popupHeight\":99999}", defaults).popupHeight == 336);
         // Exactly the bounds is accepted.
-        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":220}", defaults).popupWidth == 340);
-        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":220}", defaults).popupHeight == 220);
+        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":252}", defaults).popupWidth == 340);
+        CHECK(parseConfigJson("{\"popupWidth\":340,\"popupHeight\":252}", defaults).popupHeight == 252);
 
         // The popup writes only its own two numbers: everything else in the file survives.
         wchar_t oldAppData[2048]{};
@@ -241,7 +241,7 @@ int main() {
         // No file yet: the defaults come back and nothing is created by reading.
         int width = 0, height = 0;
         loadPopupSize(&width, &height);
-        CHECK(width == 420 && height == 304);
+        CHECK(width == 420 && height == 336);
         CHECK(!std::filesystem::exists(configPath()));
         // Writing creates the file with the whole config, the two numbers included.
         CHECK(savePopupSize(640, 460));
@@ -278,7 +278,7 @@ int main() {
             Config stale;                       // what the app loaded before the drag
             stale.hotkey = L"ctrl+q";
             stale.temperature = 0.3;
-            CHECK(stale.popupWidth == 420 && stale.popupHeight == 304);
+            CHECK(stale.popupWidth == 420 && stale.popupHeight == 336);
             Config next = stale;
             adoptPopupSize(&next);              // the file owns the two popup keys
             CHECK(next.popupWidth == 520 && next.popupHeight == 380);
@@ -295,14 +295,14 @@ int main() {
             out << "{\"hotkey\":\"ctrl+q\",\"temperature\":0.3}";
         }
         loadPopupSize(&width, &height);
-        CHECK(width == 420 && height == 304);
+        CHECK(width == 420 && height == 336);
         // A settings save on top of that old file keeps the defaults too, not stale numbers.
         {
             Config stale;
             stale.popupWidth = 900;
             stale.popupHeight = 700;
             adoptPopupSize(&stale);
-            CHECK(stale.popupWidth == 420 && stale.popupHeight == 304);
+            CHECK(stale.popupWidth == 420 && stale.popupHeight == 336);
         }
 
         if (oldLen) {
@@ -350,6 +350,18 @@ int main() {
         CHECK(parseConfigJson("{\"readAloud\":5}", defaults).readAloud == ReadAloud::Click);
         CHECK(parseConfigJson("{\"voice\":7}", defaults).voice.empty());
         CHECK(serializeConfig(defaults).find("\"readAloud\": \"click\"") != std::string::npos);
+
+        // 自动朗读口音: "us" by default; "uk"/"en-GB" select British; junk keeps the default.
+        CHECK(defaults.accent == L"us");
+        CHECK(legacy.accent == L"us");
+        CHECK(parseConfigJson("{\"accent\":\"uk\"}", defaults).accent == L"uk");
+        CHECK(parseConfigJson("{\"accent\":\"en-GB\"}", defaults).accent == L"uk");
+        CHECK(parseConfigJson("{\"accent\":\"en-US\"}", defaults).accent == L"us");
+        CHECK(parseConfigJson("{\"accent\":\"klingon\"}", defaults).accent == L"us");
+        CHECK(parseConfigJson("{\"accent\":7}", defaults).accent == L"us");
+        CHECK(serializeConfig(parseConfigJson("{\"accent\":\"uk\"}", defaults))
+                  .find("\"accent\": \"uk\"") != std::string::npos);
+        CHECK(parseConfigJson(serializeConfig(autoRead), defaults).accent == L"us");
     }
 
     // --- 悬停取词: hoverHotkey in config.json ---

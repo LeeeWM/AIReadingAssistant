@@ -19,9 +19,9 @@ bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out);
 // is remembered in config.json under popupWidth / popupHeight. A config written by an older
 // build has neither key and keeps the defaults below.
 constexpr int kPopupWidthDefault = 420;
-constexpr int kPopupHeightDefault = 304;
+constexpr int kPopupHeightDefault = 336;   // +32 for the 英/美 pronunciation row
 constexpr int kPopupWidthMin = 340;    // title row, mode row and footer still fit
-constexpr int kPopupHeightMin = 220;
+constexpr int kPopupHeightMin = 252;   // 220 + 32: still fits the 英/美 pronunciation row
 constexpr int kPopupWidthMax = 4000;
 constexpr int kPopupHeightMax = 3000;
 
@@ -51,10 +51,13 @@ struct Config {
     // exceeded. Defaults: at most 5000 entries and 50 MB of answer text.
     size_t cacheMaxEntries{5000};
     size_t cacheMaxBytes{50u * 1024u * 1024u};
-    // Pronunciation: Windows local speech (SAPI) by default. `voice` is a name fragment of
-    // an installed voice ("Zira", "David"); empty picks the best English one.
+    // Pronunciation: offline neural speech (Piper, 英/美 each) when runtime\piper is present,
+    // otherwise Windows local speech (SAPI). `voice` is a name fragment of an installed SAPI
+    // voice ("Zira", "David"); empty picks the best one for the accent. `accent` ("us"/"uk")
+    // is what 一查词就朗读 speaks on its own; both accents stay one click away in the popup.
     ReadAloud readAloud{ReadAloud::Click};
     std::wstring voice;
+    std::wstring accent{L"us"};
 };
 
 // %APPDATA%\ReadingAssistant\config.json
@@ -76,7 +79,7 @@ bool saveConfig(const Config& config);
 void loadPopupSize(int* width, int* height);
 bool savePopupSize(int width, int height);
 // 朗读 fallback for a config.json written by an older build (no readAloud / voice key).
-void loadReadAloud(ReadAloud* mode, std::wstring* voice);
+void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent = nullptr);
 // The popup owns those two keys: it writes them on every resize. A save that starts from a
 // Config read at startup would put the size the user had then back on disk, so every writer
 // that is not the popup calls this first and lets the file supply the two numbers.

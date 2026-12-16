@@ -29,6 +29,18 @@
 
 OCR 仅在 UI Automation 取不到文字时由用户按键触发，用时启动子进程、识别完即退出；临时截图在识别完成后立即删除，日志不记录识别文字。
 
+## 语音合成引擎（可选组件，默认随便携包）
+
+| 组件 | 版本与来源 | 许可 | 说明 |
+|---|---|---|---|
+| Piper（Windows x64） | [rhasspy/piper](https://github.com/rhasspy/piper) 发布 `2023.11.14-2` 的 `piper_windows_amd64.zip` | MIT | 仅在本地 `runtime\piper\` 放置（`piper.exe`、`onnxruntime.dll`、`espeak-ng.dll`、`piper_phonemize.dll`、`espeak-ng-data\` 等），不进入 Git 仓库；`piper.exe` 509,952 B，SHA-256 `96f3da3811151580073e40bb4dd20eb0fb8115f5f5f76e2fb54282b3edfa5c1f`。 |
+| espeak-ng（随 Piper 捆绑） | `espeak-ng.dll` + `espeak-ng-data\`（Piper 发布包自带）；上游 [espeak-ng](https://github.com/espeak-ng/espeak-ng) | GPL-3.0 | 只作为 Piper 的音素化库被调用，本项目未修改它；随包分发时请连同本说明保留，并遵守 GPL-3.0 的源码获取要求（上游仓库）。 |
+| ONNX Runtime（随 Piper 捆绑） | `onnxruntime.dll` 等（Piper 发布包自带）；上游 [onnxruntime](https://github.com/microsoft/onnxruntime) | MIT | 同上。 |
+| 英式音色 `en_GB-cori-high` | [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) `en/en_GB/cori/high/`（22,050 Hz，high） | 模型卡：数据集 LibriVox，public domain | `en_GB-cori-high.onnx` 114,219,352 B，SHA-256 `470b4dd634c98f8a4850d7626ffc3dfc90774628eeef6605a6dd8f88f30a5903`；同目录 `.onnx.json` 为推理配置。 |
+| 美式音色 `en_US-lessac-high` | [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) `en/en_US/lessac/high/`（22,050 Hz，high） | 模型卡：数据集 [Blizzard 2013 Lessac](https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html)，以该数据集许可为准 | `en_US-lessac-high.onnx` 113,895,201 B，SHA-256 `4cabf7c3a638017137f34a1516522032d4fe3f38228a843cc9b764ddcbcd9e09`。 |
+
+朗读为纯本地推理：`runtime\piper\` 存在时程序启动 `piper.exe` 把词合成 WAV 并缓存在 `%LOCALAPPDATA%\ReadingAssistant\tts\`；目录缺失时回落到 Windows 自带的 SAPI 语音，不联网。第三方组件的许可不因本项目未声明许可而改变。
+
 ## 系统组件与数据库
 
 | 组件 | 说明 |

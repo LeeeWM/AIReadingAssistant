@@ -218,8 +218,8 @@ int main() {
                                        .partOfSpeech = "n.", .definition = "鸭子",
                                        .sentence = "She saw a duck.", .answer = "鸭子"}));
             // Same word with a different sense may coexist.
-            CHECK(store.addVocabulary({.mode = "word", .selected = "duck", .sentence = "Duck!",
-                                       .answer = "低头躲避"}));
+            CHECK(store.addVocabulary({.mode = "word", .selected = "duck", .ipaUk = "/dʌk/",
+                                       .ipaUs = "/dʌk/", .sentence = "Duck!", .answer = "低头躲避"}));
             CHECK(store.vocabulary().size() == 2);
             const auto firstId = store.vocabulary()[0].id;
             const auto secondId = store.vocabulary()[1].id;
@@ -326,6 +326,10 @@ int main() {
             CHECK(reopened.vocabulary()[0].sentence.empty());
             CHECK(reopened.vocabulary()[1].note == "注意语气");
             CHECK(reopened.vocabulary()[1].source == "《构造测试读本》第三章");
+            // 英式 / 美式 音标 survive the round trip; older rows simply leave them empty.
+            CHECK(reopened.vocabulary()[1].ipaUk == "/dʌk/");
+            CHECK(reopened.vocabulary()[1].ipaUs == "/dʌk/");
+            CHECK(reopened.vocabulary()[0].ipaUk.empty() && reopened.vocabulary()[0].ipaUs.empty());
 
             // Export vocabulary and history as UTF-8 BOM CSV with quoting.
             reopened.addVocabulary({.mode = "word", .selected = "say \"hi\"",
@@ -341,7 +345,8 @@ int main() {
             };
             const std::string vocabCsv = readAll(vocabCsvPath);
             CHECK(vocabCsv.rfind("\xEF\xBB\xBF", 0) == 0);
-            CHECK(vocabCsv.find("word,ipa,part_of_speech,definition,sentence,contextual_meaning,note,source,saved_at,id") != std::string::npos);
+            CHECK(vocabCsv.find("word,ipa,ipa_uk,ipa_us,part_of_speech,definition,sentence,contextual_meaning,note,source,saved_at,id") != std::string::npos);
+            CHECK(vocabCsv.find("\"/dʌk/\",\"/dʌk/\"") != std::string::npos);
             CHECK(vocabCsv.find("\"say \"\"hi\"\"\"") != std::string::npos);
             CHECK(vocabCsv.find("\"a,b\"") != std::string::npos);
             CHECK(vocabCsv.find("《构造测试读本》第三章") != std::string::npos);
