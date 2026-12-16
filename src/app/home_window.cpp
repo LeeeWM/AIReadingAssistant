@@ -27,6 +27,7 @@ constexpr UINT kEditHotkey = 303;
 constexpr UINT kEditTemp = 304;
 constexpr UINT kEditIdle = 305;
 constexpr UINT kEditHover = 306;
+constexpr UINT kEditSource = 307;
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 #endif
@@ -77,7 +78,7 @@ void HomeWindow::createFonts() {
     fontBody_ = makeFont(14, 400);
     fontSmall_ = makeFont(12, 400);
     fontTiny_ = makeFont(11, 400);
-    for (HWND edit : {editSearch_, editNote_, editHotkey_, editHover_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editTemp_, editIdle_})
         if (edit) SendMessageW(edit, WM_SETFONT, WPARAM(fontBody_), TRUE);
 }
 void HomeWindow::destroyFonts() {
@@ -170,14 +171,15 @@ bool HomeWindow::create() {
     };
     editSearch_ = makeEdit(kEditSearch, ES_LEFT);
     editNote_ = makeEdit(kEditNote, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL);
+    editSource_ = makeEdit(kEditSource, ES_LEFT);
     editHotkey_ = makeEdit(kEditHotkey, ES_LEFT);
     editHover_ = makeEdit(kEditHover, ES_LEFT);
     editTemp_ = makeEdit(kEditTemp, ES_LEFT);
     editIdle_ = makeEdit(kEditIdle, ES_LEFT | ES_NUMBER);
     // Own placeholder painting (no comctl32 v6 manifest needed).
-    for (HWND edit : {editSearch_, editNote_, editHotkey_, editHover_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editTemp_, editIdle_})
         if (edit) SetWindowSubclass(edit, &HomeWindow::editSubclass, 1, DWORD_PTR(this));
-    return editSearch_ && editNote_ && editHotkey_ && editHover_ && editTemp_ && editIdle_;
+    return editSearch_ && editNote_ && editSource_ && editHotkey_ && editHover_ && editTemp_ && editIdle_;
 }
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
@@ -187,9 +189,11 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
         if (self && GetWindowTextLengthW(h) == 0) {
             const bool search = h == self->editSearch_;
             const bool note = h == self->editNote_;
+            const bool source = h == self->editSource_;
             const bool hover = h == self->editHover_;
             const wchar_t* hint = search ? L"搜索单词或释义"
                                : note   ? L"写点笔记，例如记忆方法或例句"
+                               : source ? L"可选，例如书名、文章或课程名"
                                : hover  ? L"留空即共用主快捷键"
                                         : nullptr;
             if (hint) {
@@ -259,7 +263,7 @@ void HomeWindow::refreshData() {
     if (vocabSel_ < 0 && !vocab_.empty()) vocabSel_ = int(filtered_.empty() ? 0 : filtered_.front());
     if (historySel_ >= int(history_.size())) historySel_ = history_.empty() ? -1 : int(history_.size()) - 1;
     if (historySel_ < 0 && !history_.empty()) historySel_ = 0;
-    if (section_ == HomeSection::Vocabulary) loadNoteFromSelection();
+    if (section_ == HomeSection::Vocabulary) { loadNoteFromSelection(); loadSourceFromSelection(); }
     if (hwnd_ && IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -493,9 +497,9 @@ void HomeWindow::paint(HDC target) {
     if (fieldBrush_ && fieldBrushColor_ != theme_.field) { DeleteObject(fieldBrush_); fieldBrush_ = nullptr; }
     if (!fieldBrush_) { fieldBrush_ = CreateSolidBrush(theme_.field); fieldBrushColor_ = theme_.field; }
     hits_.clear();
-    showSearch_ = showNote_ = showHotkey_ = showHover_ = showTemp_ = showIdle_ = false;
+    showSearch_ = showNote_ = showSource_ = showHotkey_ = showHover_ = showTemp_ = showIdle_ = false;
     idleEnabled_ = true;
-    rSearch_ = rNote_ = rHotkey_ = rHover_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
+    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
     listView_ = detailView_ = RECT{0, 0, 0, 0};
     for (int i = 0; i < ScrollAreaCount; ++i) { thumb_[i] = track_[i] = RECT{0, 0, 0, 0}; }
 
@@ -540,6 +544,7 @@ void HomeWindow::syncEdits() {
     };
     sync(editSearch_, rSearch_, showSearch_, true);
     sync(editNote_, rNote_, showNote_, true);
+    sync(editSource_, rSource_, showSource_, true);
     sync(editHotkey_, rHotkey_, showHotkey_, true);
     sync(editHover_, rHover_, showHover_, true);
     sync(editTemp_, rTemp_, showTemp_, true);
@@ -854,8 +859,11 @@ void HomeWindow::drawVocabulary(HDC dc, const RECT& area) {
     const int actionY = detailCard.bottom - sc(18) - actionH;
     const int noteTop = actionY - sc(10) - noteH;
     const int noteLabelY = noteTop - sc(22);
+    // 阅读来源: optional manual field; no window title or clipboard is ever captured into it.
+    const int sourceH = sc(30);
+    const int sourceTop = noteLabelY - sc(12) - sourceH;
     const int viewTop = detailCard.top + sc(8);
-    const int viewBottom = noteLabelY - sc(14);
+    const int viewBottom = sourceTop - sc(12);
     detailView_ = RECT{detailCard.left, viewTop, detailCard.right - sc(8), viewBottom};
     const int scroll = clampedScroll(ScrollVocabDetail);
 
@@ -896,6 +904,12 @@ void HomeWindow::drawVocabulary(HDC dc, const RECT& area) {
         rel += sc(22);
         rel += drawWrapped(dc, fontBody_, wideText(e.sentence), dx, originY + rel, dw, theme_.muted) + sc(14);
     }
+    if (!e.source.empty()) {
+        text(dc, fontTiny_, L"来源：" + wideText(e.source),
+             RECT{dx, originY + rel, dr, originY + rel + sc(18)}, theme_.faint,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        rel += sc(18);
+    }
     text(dc, fontTiny_, home::vocabMeta(e), RECT{dx, originY + rel, dr, originY + rel + sc(18)}, theme_.faint,
          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     rel += sc(18);
@@ -903,6 +917,15 @@ void HomeWindow::drawVocabulary(HDC dc, const RECT& area) {
     drawScrollbar(dc, ScrollVocabDetail,
                   RECT{detailCard.right - sc(12), viewTop, detailCard.right - sc(6), viewBottom},
                   viewBottom - viewTop, sc(18) + rel + sc(16));
+
+    // reading source row (manual, optional)
+    line(dc, dx, sourceTop - sc(7), dr, sourceTop - sc(7), theme_.border, 1);
+    text(dc, fontSmall_, L"来源", RECT{dx, sourceTop, dx + sc(36), sourceTop + sourceH},
+         theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const RECT sourceBox{dx + sc(38), sourceTop, dr, sourceTop + sourceH};
+    fieldBox(dc, sourceBox, focusedEdit_ == kEditSource);
+    rSource_ = RECT{sourceBox.left + sc(8), sourceBox.top + sc(5), sourceBox.right - sc(6), sourceBox.bottom - sc(5)};
+    showSource_ = true;
 
     // note area
     line(dc, dx, noteLabelY - sc(8), dr, noteLabelY - sc(8), theme_.border, 1);
@@ -1301,6 +1324,13 @@ void HomeWindow::loadNoteFromSelection() {
     SetWindowTextW(editNote_, note.c_str());
 }
 
+void HomeWindow::loadSourceFromSelection() {
+    if (!editSource_) return;
+    std::wstring source;
+    if (vocabSel_ >= 0 && vocabSel_ < int(vocab_.size())) source = wideText(vocab_[size_t(vocabSel_)].source);
+    SetWindowTextW(editSource_, source.c_str());
+}
+
 void HomeWindow::loadSettingsFields() {
     if (!editHotkey_) return;
     SettingsValues current = hooks_.loadSettings ? hooks_.loadSettings() : settingsCurrent_;
@@ -1354,11 +1384,12 @@ void HomeWindow::saveNote() {
     auto* store = controller_ ? controller_->store() : nullptr;
     if (!store || vocabSel_ < 0 || vocabSel_ >= int(vocab_.size())) return;
     const std::string id = vocab_[size_t(vocabSel_)].id;
-    if (!store->updateNote(id, narrowText(editText(editNote_)))) {
-        flash(L"备注保存失败", true);
+    if (!store->updateNote(id, narrowText(editText(editNote_))) ||
+        !store->updateSource(id, narrowText(editText(editSource_)))) {
+        flash(L"保存失败", true);
         return;
     }
-    flash(L"备注已保存");
+    flash(L"已保存");
     refreshData();
 }
 
@@ -1444,8 +1475,8 @@ void HomeWindow::onCommand(WPARAM w) {
         // The hint next to the 悬停取词 field follows what is typed there.
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-        if (id == kEditSearch || id == kEditNote || id == kEditHotkey || id == kEditHover ||
-            id == kEditTemp || id == kEditIdle) {
+        if (id == kEditSearch || id == kEditNote || id == kEditSource || id == kEditHotkey ||
+            id == kEditHover || id == kEditTemp || id == kEditIdle) {
             focusedEdit_ = code == EN_SETFOCUS ? id : 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
@@ -1603,6 +1634,7 @@ void HomeWindow::execute(int cmd, int data) {
                 vocabSel_ = data;
                 scroll_[ScrollVocabDetail] = 0;
                 loadNoteFromSelection();
+                loadSourceFromSelection();
             }
             InvalidateRect(hwnd_, nullptr, FALSE);
         }

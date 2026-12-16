@@ -373,6 +373,10 @@ bool LearningStore::updateVocabularyNote(const std::string& id, const std::strin
     return runSql(static_cast<sqlite3*>(db_), "UPDATE vocabulary SET note = ? WHERE id = ?", {note, id}) &&
            sqlite().changes(static_cast<sqlite3*>(db_)) > 0;
 }
+bool LearningStore::updateVocabularySource(const std::string& id, const std::string& source) {
+    return runSql(static_cast<sqlite3*>(db_), "UPDATE vocabulary SET source = ? WHERE id = ?", {source, id}) &&
+           sqlite().changes(static_cast<sqlite3*>(db_)) > 0;
+}
 bool LearningStore::insertCache(const CacheEntry& e) {
     return runSql(static_cast<sqlite3*>(db_),
                   "INSERT OR REPLACE INTO cache(key, created, answer) VALUES(?, ?, ?)",
@@ -413,6 +417,17 @@ bool LearningStore::updateNote(std::string_view id, std::string_view note) {
         if (e.id != key) continue;
         if (!updateVocabularyNote(key, text)) return false;
         e.note = text;
+        return true;
+    }
+    return false;
+}
+bool LearningStore::updateSource(std::string_view id, std::string_view source) {
+    std::lock_guard lock(mutex_);
+    const std::string key(id), text(source);
+    for (auto& e : vocab_) {
+        if (e.id != key) continue;
+        if (!updateVocabularySource(key, text)) return false;
+        e.source = text;
         return true;
     }
     return false;

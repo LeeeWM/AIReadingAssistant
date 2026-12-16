@@ -83,6 +83,7 @@ int main() {
         items[1].answer = "理所当然";
         items[1].definition = "承认；同意";
         items[1].note = "take for granted";
+        items[1].source = "自测阅读来源";
         items[2].selected = "Try";
         items[2].partOfSpeech = "v.";
 
@@ -95,6 +96,8 @@ int main() {
         CHECK(byDef.size() == 1 && byDef[0] == 1);
         const auto bySentence = filterVocabulary(items, L" FLEW ");
         CHECK(bySentence.size() == 1 && bySentence[0] == 0);
+        const auto bySource = filterVocabulary(items, L"自测阅读来源");
+        CHECK(bySource.size() == 1 && bySource[0] == 1);
         const auto none = filterVocabulary(items, L"zzz-not-there");
         CHECK(none.empty());
     }

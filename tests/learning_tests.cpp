@@ -226,6 +226,9 @@ int main() {
             CHECK(store.updateNote(firstId, "注意语气"));
             CHECK(store.vocabulary()[0].note == "注意语气");
             CHECK(!store.updateNote("missing-id", "x"));
+            CHECK(store.updateSource(firstId, "《构造测试读本》第三章"));
+            CHECK(store.vocabulary()[0].source == "《构造测试读本》第三章");
+            CHECK(!store.updateSource("missing-id", "x"));
             CHECK(store.removeVocabulary(secondId));
             CHECK(store.vocabulary().size() == 1);
             CHECK(!store.removeVocabulary(secondId));
@@ -322,6 +325,7 @@ int main() {
             CHECK(reopened.vocabulary()[0].selected == "bank");
             CHECK(reopened.vocabulary()[0].sentence.empty());
             CHECK(reopened.vocabulary()[1].note == "注意语气");
+            CHECK(reopened.vocabulary()[1].source == "《构造测试读本》第三章");
 
             // Export vocabulary and history as UTF-8 BOM CSV with quoting.
             reopened.addVocabulary({.mode = "word", .selected = "say \"hi\"",
@@ -340,6 +344,7 @@ int main() {
             CHECK(vocabCsv.find("word,ipa,part_of_speech,definition,sentence,contextual_meaning,note,source,saved_at,id") != std::string::npos);
             CHECK(vocabCsv.find("\"say \"\"hi\"\"\"") != std::string::npos);
             CHECK(vocabCsv.find("\"a,b\"") != std::string::npos);
+            CHECK(vocabCsv.find("《构造测试读本》第三章") != std::string::npos);
             const std::string histCsv = readAll(histCsvPath);
             CHECK(histCsv.rfind("\xEF\xBB\xBF", 0) == 0);
             CHECK(histCsv.find("selected,context,answer,mode,queried_at,id") != std::string::npos);

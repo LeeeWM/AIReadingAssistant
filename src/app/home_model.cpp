@@ -137,7 +137,8 @@ std::vector<size_t> filterVocabulary(const std::vector<storage::VocabEntry>& ite
         if (!needle.empty()) {
             const auto& e = items[i];
             const std::wstring hay = lower(wide(e.selected + " " + e.answer + " " + e.note + " " +
-                                                e.definition + " " + e.sentence + " " + e.partOfSpeech));
+                                                e.definition + " " + e.sentence + " " + e.partOfSpeech +
+                                                " " + e.source));
             if (hay.find(needle) == std::wstring::npos) continue;
         }
         result.push_back(i);

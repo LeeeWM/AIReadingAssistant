@@ -371,3 +371,10 @@
 - **界面**：历史页顶部开关卡下方显示 `结果缓存：已存 N 条 · X KB（上限 M 条 · Y MB）`（`home::cacheUsageText`），刷新数据时更新。
 - **测试**：`learning_tests` 新增容量/字节淘汰/单条超限/缩容/0 值钳制断言；`controller_tests` 验证 config 上限传入 store 且写入淘汰最旧；`settings_tests` 验证默认值/序列化/反序列化/非法值回落；`home_tests` 验证占用文案。`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
 - **未验证/限制**：主界面占用行未截图核对（布局无新增交互）；修改上限需重启程序生效（设置页不提供编辑，改 config.json）；按答案文本字节计占用，不含 SQLite 页开销。
+
+## 2026-12-16 晚 · 生词本「阅读来源」手工输入
+
+- **存储**：`LearningStore::updateSource(id, source)` 更新 `vocabulary.source` 并同步内存条目；`addVocabulary` 原有 source 字段与 CSV `source` 列不变；不自动读取窗口标题/剪贴板。
+- **主界面**：生词本详情底部新增「来源」单行输入框（占位提示「可选，例如书名、文章或课程名」），与备注共用「保存备注」按钮一起保存；详情正文显示 `来源：…`；刷新/切换条目时同步加载；搜索过滤 `filterVocabulary` 同时匹配 source。
+- **测试**：`learning_tests` 覆盖 updateSource 成功/缺失 id/重新打开后保留/CSV 含来源；`home_tests` 覆盖按来源搜索；`.\scripts\build.ps1` CTest **12/12** 通过，Python unittest 65 条通过。
+- **未验证**：主界面来源输入框未截图核对（布局与备注框同高 30px，改动限于详情底部）；仅手工输入，不做自动来源识别。

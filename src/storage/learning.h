@@ -77,6 +77,8 @@ public:
     bool recordHistory(HistoryEntry entry);
     bool addVocabulary(VocabEntry entry);
     bool updateNote(std::string_view id, std::string_view note);
+    // User-entered reading source (optional); never filled automatically.
+    bool updateSource(std::string_view id, std::string_view source);
     bool removeVocabulary(std::string_view id);
     bool clearHistory();
     bool clearVocabulary();
@@ -102,6 +104,7 @@ private:
     bool insertVocabulary(const VocabEntry& entry);
     bool deleteVocabulary(const std::string& id);
     bool updateVocabularyNote(const std::string& id, const std::string& note);
+    bool updateVocabularySource(const std::string& id, const std::string& source);
     size_t cacheBytesLocked() const;
     bool insertCache(const CacheEntry& entry);
     bool deleteCache(const std::string& key);
