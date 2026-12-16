@@ -1182,7 +1182,7 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     card(dc, c1);
     text(dc, fontCard_, L"全局快捷键", RECT{x + sc(22), c1.top + sc(14), x + sc(300), c1.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
-    text(dc, fontSmall_, L"示例：ctrl+alt+q、ctrl+shift+f5、win+space（至少一个修饰键）",
+    text(dc, fontSmall_, L"示例：ctrl+alt+q、ctrl+shift+f5、win+space、ctrl+mbutton（至少一个修饰键）",
          RECT{x + sc(22), c1.top + sc(40), right - sc(290), c1.top + sc(72)}, theme_.muted,
          DT_LEFT | DT_WORDBREAK);
 

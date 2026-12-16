@@ -53,7 +53,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     const std::wstring hotkey = withoutSpaces(hotkeyText);
     UINT mods = 0, vk = 0;
     if (!parseHotkey(hotkey, &mods, &vk)) {
-        if (error) *error = L"快捷键格式无效：请使用至少一个修饰键加一个按键，例如 ctrl+alt+q。";
+        if (error) *error = L"快捷键格式无效：请使用至少一个修饰键加一个按键，例如 ctrl+alt+q 或 ctrl+mbutton。";
         return false;
     }
     // 悬停取词: blank turns the feature off; anything else has to be a shortcut of its own,
@@ -63,7 +63,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     if (!hoverText.empty()) {
         UINT hoverMods = 0, hoverVk = 0;
         if (!parseHotkey(hoverText, &hoverMods, &hoverVk)) {
-            if (error) *error = L"悬停取词快捷键格式无效：留空与主取词快捷键共用，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h。";
+            if (error) *error = L"悬停取词快捷键格式无效：留空与主取词快捷键共用，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h 或 ctrl+mbutton。";
             return false;
         }
         hoverHotkey = formatHotkey(hoverMods, hoverVk);

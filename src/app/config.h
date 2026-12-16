@@ -84,7 +84,8 @@ void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent = 
 // Config read at startup would put the size the user had then back on disk, so every writer
 // that is not the popup calls this first and lets the file supply the two numbers.
 void adoptPopupSize(Config* config);
-// Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" style text (at least one modifier).
+// Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" / "ctrl+mbutton" (middle mouse button,
+// alias "middle") style text (at least one modifier).
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk);
 // Formats modifiers + key back to the stored lowercase form.
 std::wstring formatHotkey(UINT modifiers, UINT vk);

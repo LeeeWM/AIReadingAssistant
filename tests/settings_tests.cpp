@@ -33,6 +33,20 @@ int main() {
         CHECK(!parseHotkey(L"meta+a", &mods, &vk));
         CHECK(!parseHotkey(L"ctrl+alt+?", &mods, &vk));
         CHECK(!parseHotkey(L"ctrl+shift+f0", &mods, &vk));
+        // Mouse buttons: ctrl+mbutton (alias middle) needs a modifier like any other key.
+        CHECK(parseHotkey(L"ctrl+mbutton", &mods, &vk));
+        CHECK(mods == MOD_CONTROL && vk == VK_MBUTTON);
+        CHECK(parseHotkey(L"Ctrl + Middle", &mods, &vk));
+        CHECK(mods == MOD_CONTROL && vk == VK_MBUTTON);
+        CHECK(parseHotkey(L"ctrl+alt+mbutton", &mods, &vk));
+        CHECK(mods == (MOD_CONTROL | MOD_ALT) && vk == VK_MBUTTON);
+        CHECK(!parseHotkey(L"mbutton", &mods, &vk));
+        CHECK(!parseHotkey(L"ctrl+mbuttonx", &mods, &vk));
+        CHECK(!parseHotkey(L"ctrl+lbutton", &mods, &vk));
+        CHECK(formatHotkey(MOD_CONTROL, VK_MBUTTON) == L"ctrl+mbutton");
+        CHECK(formatHotkey(MOD_SHIFT | MOD_CONTROL, VK_MBUTTON) == L"ctrl+shift+mbutton");
+        CHECK(parseHotkey(formatHotkey(MOD_CONTROL, VK_MBUTTON), &mods, &vk));
+        CHECK(mods == MOD_CONTROL && vk == VK_MBUTTON);
 
         // formatHotkey round-trips through parseHotkey.
         const std::wstring formatted = formatHotkey(MOD_CONTROL | MOD_ALT, 'Q');
@@ -127,6 +141,19 @@ int main() {
                                 &values, &error));
         // A blank hover field never conflicts with the main shortcut.
         CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", &values, &error));
+
+        // 鼠标中键: accepted in either field and stored in its canonical form.
+        CHECK(validateSettings(L"ctrl+mbutton", L"", L"0.2", &values, &error));
+        CHECK(values.hotkey == L"ctrl+mbutton");
+        CHECK(validateSettings(L"ctrl+q", L"Ctrl + MButton", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+mbutton");
+        CHECK(validateSettings(L"ctrl+q", L"alt+middle", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"alt+mbutton");
+        // Same combination in either spelling still conflicts.
+        CHECK(!validateSettings(L"ctrl+mbutton", L"ctrl+mbutton", L"0.2", &values, &error));
+        CHECK(error.find(L"相同") != std::wstring::npos);
+        CHECK(!validateSettings(L"ctrl+mbutton", L"Ctrl + Middle", L"0.2", &values, &error));
+        CHECK(error.find(L"相同") != std::wstring::npos);
     }
 
     // --- config parsing / serialisation ---
@@ -409,6 +436,20 @@ int main() {
         CHECK(bothText.find("\"hotkey\": \"ctrl+q\"") != std::string::npos);
         const Config backBoth = parseConfigJson(bothText, defaults);
         CHECK(backBoth.hotkey == L"ctrl+q" && backBoth.hoverHotkey.empty());
+
+        // 鼠标中键快捷键 round-trips through config.json (main and hover).
+        const Config mouse = parseConfigJson(
+            "{\"hotkey\":\"ctrl+mbutton\",\"hoverHotkey\":\"ctrl+alt+middle\"}", defaults);
+        CHECK(mouse.hotkey == L"ctrl+mbutton");
+        CHECK(mouse.hoverHotkey == L"ctrl+alt+mbutton");
+        UINT mouseMods = 0, mouseVk = 0;
+        CHECK(parseHotkey(mouse.hotkey, &mouseMods, &mouseVk));
+        CHECK(mouseMods == MOD_CONTROL && mouseVk == VK_MBUTTON);
+        const std::string mouseText = serializeConfig(mouse);
+        CHECK(mouseText.find("\"hotkey\": \"ctrl+mbutton\"") != std::string::npos);
+        CHECK(mouseText.find("\"hoverHotkey\": \"ctrl+alt+mbutton\"") != std::string::npos);
+        const Config mouseBack = parseConfigJson(mouseText, defaults);
+        CHECK(mouseBack.hotkey == L"ctrl+mbutton" && mouseBack.hoverHotkey == L"ctrl+alt+mbutton");
     }
 
     // --- result-cache capacity in config.json (defaults 5000 entries / 50 MB) ---

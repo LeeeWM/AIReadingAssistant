@@ -19,6 +19,9 @@ constexpr UINT kHotkeyId = 1;
 // 悬停取词: a second global hotkey that confirms the word the pointer rests on.
 constexpr UINT kHoverHotkeyId = 2;
 constexpr UINT kTrayMessage = WM_APP + 7;
+// Ctrl+鼠标中键 hotkeys are not RegisterHotKey combinations: a WH_MOUSE_LL hook posts this
+// to the host window, which then runs the same trigger path as WM_HOTKEY.
+constexpr UINT kMouseHotkeyMessage = WM_APP + 12;
 constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004, kMenuSettings = 1005;
 constexpr UINT kMenuLoad = 1006, kMenuHome = 1007, kMenuModeResident = 1010, kMenuModeEco = 1011, kMenuModeManual = 1012;
 constexpr wchar_t kHostClass[] = L"ReadingAssistantHost";
@@ -44,6 +47,9 @@ struct App {
     bool hasResumeTick{};
     ULONGLONG lastResumeTick{};
     UINT hotkeyMods{}, hotkeyVk{};
+    UINT hoverHotkeyMods{}, hoverHotkeyVk{};
+    // Installed only while a mouse-button shortcut (e.g. ctrl+mbutton) is active.
+    HHOOK mouseHook{};
 };
 App* g_app{};
 bool g_testHook{};
@@ -147,31 +153,105 @@ std::wstring modelLabel(const App& app) {
     }
 }
 
+bool isMouseHotkeyVk(UINT vk) { return vk == VK_MBUTTON; }
+LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l);
+
+// Modifier state for the low-level mouse hook: GetAsyncKeyState is the API documented for
+// WH_MOUSE_LL callbacks (GetKeyState belongs to the calling thread's queue and can lag).
+UINT mousePressedModifiers() {
+    UINT mods = 0;
+    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+    if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+    if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) mods |= MOD_WIN;
+    return mods;
+}
+
+bool ensureMouseHook(App& app) {
+    if (app.mouseHook) return true;
+    app.mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseHookProc, app.instance, 0);
+    if (!app.mouseHook) {
+        logEvent(L"mouse hook=install_failed");
+        return false;
+    }
+    logEvent(L"mouse hook=installed");
+    return true;
+}
+
+// Unhooks as soon as neither global shortcut uses a mouse button, so the hook never sits in
+// the mouse path of the whole desktop unless the user asked for a mouse shortcut.
+void maybeReleaseMouseHook(App& app) {
+    const bool needed = (app.hotkeyActive && isMouseHotkeyVk(app.hotkeyVk)) ||
+                        (app.hoverHotkeyActive && isMouseHotkeyVk(app.hoverHotkeyVk));
+    if (!needed && app.mouseHook) {
+        UnhookWindowsHookEx(app.mouseHook);
+        app.mouseHook = nullptr;
+        logEvent(L"mouse hook=released");
+    }
+}
+
+// A matching ctrl+mbutton (exact modifier set) is swallowed so the app under the pointer does
+// not also handle the middle click (link-in-new-tab, autoscroll, …).
+LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && g_app && w == WM_MBUTTONDOWN) {
+        App& app = *g_app;
+        const UINT mods = mousePressedModifiers();
+        if (app.hotkeyActive && app.hotkeyVk == VK_MBUTTON && mods == app.hotkeyMods) {
+            PostMessageW(app.host, kMouseHotkeyMessage, kHotkeyId, 0);
+            return 1;
+        }
+        if (!app.hotkeyPaused && app.hoverHotkeyActive && app.hoverHotkeyVk == VK_MBUTTON &&
+            mods == app.hoverHotkeyMods) {
+            PostMessageW(app.host, kMouseHotkeyMessage, kHoverHotkeyId, 0);
+            return 1;
+        }
+    }
+    return CallNextHookEx(g_app ? g_app->mouseHook : nullptr, code, w, l);
+}
+
 bool registerStoredHotkey(App& app) {
+    if (isMouseHotkeyVk(app.hotkeyVk)) {
+        if (!ensureMouseHook(app)) return false;
+        app.hotkeyActive = true;
+        return true;
+    }
     if (!RegisterHotKey(app.host, kHotkeyId, app.hotkeyMods | MOD_NOREPEAT, app.hotkeyVk)) return false;
     app.hotkeyActive = true;
     return true;
 }
 
 void unregisterHotkey(App& app) {
-    if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
+    if (app.hotkeyActive && !isMouseHotkeyVk(app.hotkeyVk)) UnregisterHotKey(app.host, kHotkeyId);
     app.hotkeyActive = false;
+    maybeReleaseMouseHook(app);
 }
 
 // 悬停取词 hotkey. An empty config value (the user turned the feature off) or one parseHotkey
 // rejects simply means "no hover hotkey"; a registration failure is never fatal either.
 bool registerHoverHotkey(App& app) {
-    if (app.hoverHotkeyActive) { UnregisterHotKey(app.host, kHoverHotkeyId); app.hoverHotkeyActive = false; }
+    if (app.hoverHotkeyActive) {
+        if (!isMouseHotkeyVk(app.hoverHotkeyVk)) UnregisterHotKey(app.host, kHoverHotkeyId);
+        app.hoverHotkeyActive = false;
+        maybeReleaseMouseHook(app);
+    }
     UINT mods = 0, vk = 0;
     if (!parseHotkey(app.config.hoverHotkey, &mods, &vk)) return false;
+    app.hoverHotkeyMods = mods;
+    app.hoverHotkeyVk = vk;
+    if (isMouseHotkeyVk(vk)) {
+        if (!ensureMouseHook(app)) return false;
+        app.hoverHotkeyActive = true;
+        return true;
+    }
     if (!RegisterHotKey(app.host, kHoverHotkeyId, mods | MOD_NOREPEAT, vk)) return false;
     app.hoverHotkeyActive = true;
     return true;
 }
 
 void unregisterHoverHotkey(App& app) {
-    if (app.hoverHotkeyActive) UnregisterHotKey(app.host, kHoverHotkeyId);
+    if (app.hoverHotkeyActive && !isMouseHotkeyVk(app.hoverHotkeyVk)) UnregisterHotKey(app.host, kHoverHotkeyId);
     app.hoverHotkeyActive = false;
+    maybeReleaseMouseHook(app);
 }
 
 // (Re)registers 悬停取词 and reports the outcome: a shortcut another program already owns is
@@ -326,6 +406,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (g_testHook && g_homeMessage && msg == g_homeMessage) { showHome(app, HomeSection(w & 3)); return 0; }
     switch (msg) {
     case WM_HOTKEY:
+    case kMouseHotkeyMessage:
         if (w == kHotkeyId && app.hotkeyActive) { triggerCapture(app); return 0; }
         if (w == kHoverHotkeyId && app.hoverHotkeyActive && !app.hotkeyPaused) { triggerHoverCapture(app); return 0; }
         return 0;
@@ -375,7 +456,11 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\ReadingAssistant.SingleInstance");
+    // A test-hook instance (READING_ASSISTANT_TEST_HOOK=1) uses its own mutex so automated
+    // checks can run alongside the user's real tray instance.
+    const bool testHook = GetEnvironmentVariableW(L"READING_ASSISTANT_TEST_HOOK", nullptr, 0) > 0;
+    HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, testHook ? L"Local\\ReadingAssistant.SingleInstance.Test"
+                                                                : L"Local\\ReadingAssistant.SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"阅读助手已经在运行，请查看系统托盘里的图标。", L"阅读助手", MB_OK | MB_ICONINFORMATION);
         return 0;
@@ -523,7 +608,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     logEvent(std::wstring(L"start version=0.1 hotkey=") +
              (app.hotkeyActive ? std::wstring(app.config.hotkey) : std::wstring(L"inactive")) +
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
-    g_testHook = GetEnvironmentVariableW(L"READING_ASSISTANT_TEST_HOOK", nullptr, 0) > 0;
+    g_testHook = testHook;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
     g_homeMessage = RegisterWindowMessageW(L"ReadingAssistant.Home");
     if (g_testHook) { app.popup->enableTestHook(); logEvent(L"test hook enabled"); }
@@ -539,8 +624,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     if (fgHook) UnhookWinEvent(fgHook);
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
-    if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
-    if (app.hoverHotkeyActive) UnregisterHotKey(app.host, kHoverHotkeyId);
+    if (app.hotkeyActive && !isMouseHotkeyVk(app.hotkeyVk)) UnregisterHotKey(app.host, kHotkeyId);
+    if (app.hoverHotkeyActive && !isMouseHotkeyVk(app.hoverHotkeyVk)) UnregisterHotKey(app.host, kHoverHotkeyId);
+    if (app.mouseHook) { UnhookWindowsHookEx(app.mouseHook); app.mouseHook = nullptr; }
     delete app.home;
     app.home = nullptr;
     delete app.popup;

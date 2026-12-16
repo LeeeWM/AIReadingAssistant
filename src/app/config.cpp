@@ -300,6 +300,7 @@ bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
                 const int n = _wtoi(part.c_str() + 1);
                 if (n >= 1 && n <= 12 && part.size() == 2 + (n >= 10 ? 1 : 0)) key = VK_F1 + n - 1;
             } else if (part == L"space") key = VK_SPACE;
+            else if (part == L"mbutton" || part == L"middle") key = VK_MBUTTON;
             break;
         }
         if (part == L"ctrl" || part == L"control") mods |= MOD_CONTROL;
@@ -331,6 +332,7 @@ std::wstring formatHotkey(UINT modifiers, UINT vk) {
     else if (vk >= L'0' && vk <= L'9') key = static_cast<wchar_t>(vk);
     else if (vk >= VK_F1 && vk <= VK_F12) key = L"f" + std::to_wstring(vk - VK_F1 + 1);
     else if (vk == VK_SPACE) key = L"space";
+    else if (vk == VK_MBUTTON) key = L"mbutton";
     if (key.empty()) return {};
     if (!out.empty()) out += L"+";
     return out + key;
