@@ -1,6 +1,10 @@
 #pragma once
 #include "app/controller.h"
+#include "app/learning_ui.h"
+#include "dictionary/lexicon.h"
+#include "storage/learning.h"
 #include <windows.h>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,13 +29,16 @@ public:
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
     enum Cmd {
-        CmdNone = 0, CmdWord, CmdPhrase, CmdSentence, CmdContext, CmdCopy, CmdStop,
-        CmdRetry, CmdPin, CmdClose, CmdManual, CmdRun, CmdManualClose
+        CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
+        CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
+        CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
+        CmdRun = 15, CmdManualClose = 16
     };
     struct Hit { RECT r; int cmd; };
     struct Layout {
         int width{}, height{};
-        RECT chips[3]{};
+        RECT chips[5]{};
+        RECT dict{};
         int chipsTop{};
         RECT body{}, status{}, ctx{};
         int bodyVisibleH{}, bodyContentH{};
@@ -76,6 +83,9 @@ private:
     void execute(int cmd);
     void onClick(POINT pt);
     void switchMode(Mode mode);
+    void saveVocabulary();
+    void openLearning();
+    void refreshDictionary();
     void runManual();
     void showToast(const std::wstring& message);
     void syncEditVisibility(const Layout& layout);
@@ -83,6 +93,12 @@ private:
 
     HINSTANCE instance_;
     Controller* controller_;
+    std::unique_ptr<storage::LearningStore> store_;
+    std::unique_ptr<dictionary::Lexicon> lexicon_;
+    LearningWindow* learning_{};
+    dictionary::Lookup lookup_{};
+    std::wstring dictLine_{};
+    std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
     HFONT fontHeading_{}, fontBody_{}, fontSmall_{}, fontChip_{};
     UINT dpi_{96};

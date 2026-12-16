@@ -7,7 +7,7 @@
 namespace reader {
 using Text = std::wstring;
 using View = std::wstring_view;
-enum class Mode { Word, Phrase, Sentence };
+enum class Mode { Word, Phrase, Sentence, Nuance, Concept };
 enum class Level { None, Sentence, Full };
 enum class Issue { Ok, Empty, Unsupported, Protected, Multiple, Switched, Timeout,
                    TooLong, Ambiguous, Mismatch, InvalidText, UntrustedDocument };

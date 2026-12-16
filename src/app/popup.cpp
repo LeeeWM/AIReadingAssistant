@@ -1,9 +1,11 @@
 #include "app/popup.h"
+#include "app/config.h"
 #include "core/selection.h"
 #include <commctrl.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <string_view>
 
 namespace reader::app {
@@ -17,6 +19,25 @@ constexpr wchar_t kManualHintDefault[] =
     L"粘贴原句后点击「查询」。在「原句」里用鼠标选中目标词，可指明同句重复词的位置。";
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+std::string modeKey(Mode mode) {
+    switch (mode) {
+    case Mode::Word: return "word";
+    case Mode::Phrase: return "phrase";
+    case Mode::Sentence: return "sentence";
+    case Mode::Nuance: return "nuance";
+    case Mode::Concept: return "concept";
+    }
+    return "word";
+}
+std::string joinList(const std::vector<std::string>& items, const char* separator) {
+    std::string out;
+    for (const auto& item : items) {
+        if (item.empty()) continue;
+        if (!out.empty()) out += separator;
+        out += item;
+    }
+    return out;
+}
 } // namespace
 
 Popup::Theme Popup::readTheme() {
@@ -31,9 +52,20 @@ Popup::Theme Popup::readTheme() {
 }
 
 Popup::Popup(HINSTANCE instance, Controller* controller)
-    : instance_(instance), controller_(controller), theme_(readTheme()) {}
+    : instance_(instance), controller_(controller), theme_(readTheme()) {
+    store_ = std::make_unique<storage::LearningStore>(std::filesystem::path(appDataDir()) / L"learning.db");
+    lexicon_ = std::make_unique<dictionary::Lexicon>();
+    std::wstring dictionaryPath;
+    wchar_t overridePath[2048]{};
+    const DWORD overrideLength = GetEnvironmentVariableW(L"READING_ASSISTANT_DICTIONARY", overridePath, 2048);
+    if (overrideLength && overrideLength < 2048) dictionaryPath.assign(overridePath, overrideLength);
+    else dictionaryPath = appDataDir() + L"\\dictionary.json";
+    lexicon_->loadFile(dictionaryPath);
+}
 
 Popup::~Popup() {
+    delete learning_;
+    learning_ = nullptr;
     destroyFonts();
     if (editTarget_) DestroyWindow(editTarget_);
     if (editContext_) DestroyWindow(editContext_);
@@ -161,12 +193,16 @@ std::vector<std::pair<int, std::wstring>> Popup::footerButtons() const {
     else if (phase_ == Phase::Error || phase_ == Phase::Cancelled) {
         if (haveSnapshot_) buttons.emplace_back(int(CmdRetry), L"重试");
         if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
-    } else if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
+    } else if (!body_.empty()) {
+        if (phase_ == Phase::Done) buttons.emplace_back(int(CmdSave), L"收藏");
+        buttons.emplace_back(int(CmdCopy), L"复制");
+    }
     if (hasContextExtra())
         buttons.emplace_back(int(CmdContext),
                              contextOpen_ ? L"收起"
                                           : (snapshot_.level == Level::Full ? L"上下文" : L"原句"));
     buttons.emplace_back(int(CmdManual), L"手动");
+    buttons.emplace_back(int(CmdLearning), L"生词本");
     buttons.emplace_back(int(CmdPin), pinned_ ? L"已固定" : L"固定");
     buttons.emplace_back(int(CmdClose), L"关闭");
     return buttons;
@@ -216,13 +252,20 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     int y = PAD;
     y += lineHeight(dc, fontHeading_) + sc(8);
 
+    // Optional offline-dictionary hint (omitted when no dictionary is loaded)
+    if (!dictLine_.empty()) {
+        const int dh = textHeight(dc, fontSmall_, dictLine_, content, true);
+        L.dict = {PAD, y, L.width - PAD, y + dh};
+        y += dh + sc(6);
+    }
+
     // Mode chips
     L.chipsTop = y;
-    const wchar_t* labels[3] = {L"单词", L"短语", L"句子"};
+    const wchar_t* labels[5] = {L"单词", L"短语", L"句子", L"文学细读", L"学术概念"};
     const int chipH = lineHeight(dc, fontChip_) + sc(8);
     int x = PAD;
-    for (int i = 0; i < 3; ++i) {
-        const int w = textWidth(dc, fontChip_, labels[i]) + sc(20);
+    for (int i = 0; i < 5; ++i) {
+        const int w = textWidth(dc, fontChip_, labels[i]) + sc(16);
         L.chips[i] = {x, y, x + w, y + chipH};
         L.hits.push_back({L.chips[i], CmdWord + i});
         x += w + sc(4);
@@ -416,9 +459,13 @@ void Popup::paint(HDC target) {
         drawText(dc, fontHeading_, snapshot_.selected, headRect, theme_.ink,
                  DT_SINGLELINE | DT_END_ELLIPSIS);
 
+        // Optional dictionary hint
+        if (!dictLine_.empty())
+            drawText(dc, fontSmall_, dictLine_, L.dict, theme_.muted, DT_WORDBREAK);
+
         // Mode chips
-        const wchar_t* labels[3] = {L"单词", L"短语", L"句子"};
-        for (int i = 0; i < 3; ++i) {
+        const wchar_t* labels[5] = {L"单词", L"短语", L"句子", L"文学细读", L"学术概念"};
+        for (int i = 0; i < 5; ++i) {
             const bool active = int(snapshot_.mode) == i;
             RECT r = L.chips[i];
             drawText(dc, fontChip_, labels[i], r, active ? theme_.accent : theme_.muted,
@@ -480,6 +527,8 @@ void Popup::paint(HDC target) {
                                      : (snapshot_.level == Level::Full ? L"上下文" : L"原句");
                 break;
             case CmdCopy: label = L"复制"; break;
+            case CmdSave: label = L"收藏"; break;
+            case CmdLearning: label = L"生词本"; break;
             case CmdStop: label = L"停止"; break;
             case CmdRetry: label = L"重试"; break;
             case CmdPin: label = pinned_ ? L"已固定" : L"固定"; break;
@@ -510,6 +559,10 @@ void Popup::execute(int cmd) {
     case CmdWord: switchMode(Mode::Word); break;
     case CmdPhrase: switchMode(Mode::Phrase); break;
     case CmdSentence: switchMode(Mode::Sentence); break;
+    case CmdNuance: switchMode(Mode::Nuance); break;
+    case CmdConcept: switchMode(Mode::Concept); break;
+    case CmdSave: saveVocabulary(); break;
+    case CmdLearning: openLearning(); break;
     case CmdContext: contextOpen_ = !contextOpen_; refresh(); break;
     case CmdCopy: {
         bool copied = false;
@@ -557,6 +610,52 @@ void Popup::execute(int cmd) {
     case CmdManualClose: hide(); break;
     default: break;
     }
+}
+
+void Popup::refreshDictionary() {
+    lookup_ = {};
+    dictLine_.clear();
+    if (lexicon_ && haveSnapshot_) {
+        lookup_ = lexicon_->lookup(snapshot_.selected);
+        if (lookup_.found) dictLine_ = dictionary::formatBrief(lookup_);
+    }
+}
+
+void Popup::saveVocabulary() {
+    if (!store_ || !haveSnapshot_ || body_.empty()) return;
+    storage::VocabEntry entry;
+    entry.mode = modeKey(snapshot_.mode);
+    try { entry.selected = utf8(snapshot_.selected); } catch (...) { return; }
+    try { entry.answer = utf8(body_); } catch (...) { return; }
+    entry.ipa = joinList(lookup_.ipa, " / ");
+    entry.partOfSpeech = joinList([&] {
+        std::vector<std::string> parts;
+        for (const auto& sense : lookup_.senses)
+            if (!sense.partOfSpeech.empty()) parts.push_back(sense.partOfSpeech);
+        return parts;
+    }(), " / ");
+    entry.definition = joinList([&] {
+        std::vector<std::string> defs;
+        for (const auto& sense : lookup_.senses) {
+            const std::string& value = !sense.chinese.empty() ? sense.chinese : sense.definition;
+            if (!value.empty()) defs.push_back(value);
+        }
+        return defs;
+    }(), "；");
+    if (snapshot_.level != Level::None) {
+        try { entry.sentence = utf8(sentenceView(snapshot_)); } catch (...) {}
+    }
+    const bool saved = store_->addVocabulary(std::move(entry));
+    notice_ = saved ? L"已收藏到生词本" : L"收藏失败";
+    SetTimer(hwnd_, kNoticeTimer, 1500, nullptr);
+    if (saved && learning_) learning_->refresh();
+    refresh();
+}
+
+void Popup::openLearning() {
+    if (!store_) return;
+    if (!learning_) learning_ = new LearningWindow(instance_, hwnd_, store_.get(), lexicon_.get());
+    learning_->show();
 }
 
 void Popup::switchMode(Mode mode) {
@@ -703,6 +802,8 @@ void Popup::onUpdate(const Update& u) {
         if (screen_ == Screen::Toast) KillTimer(hwnd_, kToastTimer);
         snapshot_ = u.snapshot;
         haveSnapshot_ = true;
+        refreshDictionary();
+        lastRecordedKey_.clear();
         body_.clear(); error_.clear(); notice_.clear();
         totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
         scrollY_ = 0; contextOpen_ = false;
@@ -739,6 +840,21 @@ void Popup::onUpdate(const Update& u) {
         phase_ = u.phase;
         totalMs_ = u.totalMs; firstMs_ = u.firstMs; tokens_ = u.outputTokens;
         if (u.phase == Phase::Error) error_ = u.message;
+        if (u.phase == Phase::Done && haveSnapshot_ && store_ && !body_.empty()) {
+            try {
+                storage::HistoryEntry entry;
+                entry.mode = modeKey(snapshot_.mode);
+                entry.selected = utf8(snapshot_.selected);
+                entry.context = snapshot_.level == Level::None ? std::string() : utf8(snapshot_.context);
+                entry.answer = utf8(body_);
+                const std::string key = entry.mode + "\x1f" + entry.selected + "\x1f" +
+                                        std::to_string(snapshot_.span.start) + "\x1f" + entry.answer;
+                if (key != lastRecordedKey_ && store_->recordHistory(std::move(entry))) {
+                    lastRecordedKey_ = key;
+                    if (learning_) learning_->refresh();
+                }
+            } catch (...) {}
+        }
         refresh();
         return;
     }

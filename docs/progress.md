@@ -58,6 +58,16 @@
 - 其余 Phase 2 项中，设置界面与快捷键修改入口已实现（见下文设置窗口一节）；生命周期与恢复见下文生命周期一节。
 - 测试集仍 15 条，未扩到 130 条；Q6_K 等量化未测。
 
+
+## 2026-12-16 · Phase 5 深读与学习（Nuance / Concept、历史、生词本、离线词典）
+
+- **模式与模板**：`Mode` 新增 `Nuance`（文学细读，256 tokens）和 `Concept`（学术概念，384 tokens）；新增 `prompts/nuance.txt`、`prompts/concept.txt`，提示词加载改为 10 个模板。`buildPayload` 对这两个模式保持自身模板与无语境提示（不再回落为 ambiguous）；`Popup` 模式栏增加两个可点击标签，`ReaderAsk --mode nuance|concept` 可直接运行；`locate` 对这两种深读模式也按指代/连接词规则尝试带入前一句，默认不带后文以避免剧透。
+- **离线词典**：新增 `src/dictionary/lexicon.*`，从 `%APPDATA%\ReadingAssistant\dictionary.json`（或环境变量 `READING_ASSISTANT_DICTIONARY`）读取用户提供、带 `name/version/license/source` 元数据的 JSON 词典；保留实际选中词形并返回原形、词形变化、多个 IPA/词性/义项及常见搭配。缺少词典或文件无效时浮窗省略 IPA/基础释义并继续查询。格式与许可要求见 [离线词典格式](dictionary-format.md)。仓库不内置真实词典，仅含构造测试样本 `tests/fixtures/dictionary-sample.json`。
+- **历史与生词本**：新增 `src/storage/learning.*`，用 Windows 自带的 `winsqlite3.dll` 按需打开本机 SQLite 数据库 `%APPDATA%\ReadingAssistant\learning.db`（不随仓库打包第三方运行时）。默认关闭查询历史与结果缓存；生词本仅在用户点“收藏”时写入，同一词的不同义项可并存，可关闭保存原句；缓存键覆盖选中内容、实际上下文、起止位置、语境级别、查询模式、模型、量化、提示词版本、解释语言与词典版本，只接受完整成功回答。支持备注编辑、删除、清空、按生词本/历史分别清空与导出 UTF-8 CSV。
+- **界面入口**：浮窗新增“收藏”“生词本”按钮；`src/app/learning_ui.*` 原生窗口提供生词本/历史切换、搜索、详情、备注、删除/清空、CSV 导出、历史/保存原句/缓存开关及开启历史前的保存内容说明。开启历史后，完整成功的查询在 `Done` 时记录；停止/截断/出错的回答不写入。
+- **验证**：新增 `tests/learning_tests.cpp`（模式/模板/载荷、词典加载与多读音多义项/缺词典降级、缓存键字段、SQLite 持久化与清理、生词本/历史独立、CSV 导出、取消/截断不入缓存）；`.\scripts\build.ps1` 全部 CTest 通过（含新增 learning 与 project 的 Phase 5 静态检查）。
+- **未验证 / 限制**：真实模型对 Nuance/Concept 的语义质量与基准复测未做（基准集仍为 15 条基础模式）；真实阅读软件中点击新按钮的界面交互仅靠单测/静态检查，未做人工端到端；真实授权词典尚未导入，当前只用构造样本验证；结果缓存的 SQLite 存取与键已实现并测试，但查询路径（controller）尚未接入自动命中；PostgreSQL/其他存储未涉及。历史与生词按“缓存与历史”一节采用本机 SQLite，使用系统 `winsqlite3.dll`，Windows 版本低于 10 1709 不在支持范围。
+
 ## 下一步
 
 - 请用户实际试用一次的路径：运行 `build\Release\ReadingAssistant.exe`（或重新 `.\scripts\build.ps1`），在 Edge/Chrome 里划词后按 `Ctrl+Alt+Q`；配置在 `%APPDATA%\ReadingAssistant\config.json`，日志在 `%LOCALAPPDATA%\ReadingAssistant\app.log`。

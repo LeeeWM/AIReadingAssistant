@@ -62,7 +62,14 @@ bool preposition(View token) {
 }
 
 std::string modeName(Mode m) {
-    return m == Mode::Word ? "word" : m == Mode::Phrase ? "phrase" : "sentence";
+    switch (m) {
+    case Mode::Word: return "word";
+    case Mode::Phrase: return "phrase";
+    case Mode::Sentence: return "sentence";
+    case Mode::Nuance: return "nuance";
+    case Mode::Concept: return "concept";
+    }
+    return "word";
 }
 
 // Neighboring sentences held by a Full snapshot, one line each and outside the 【】 sentence.
@@ -81,8 +88,9 @@ bool loadPrompts(const Text& dir, PromptSet* out, std::string* error) {
     const std::filesystem::path root(dir);
     std::pair<const wchar_t*, std::string*> fields[] = {
         {L"common", &out->common}, {L"word", &out->word}, {L"phrase", &out->phrase},
-        {L"sentence", &out->sentence}, {L"ambiguous", &out->ambiguous}, {L"dialogue", &out->dialogue},
-        {L"idiom", &out->idiom}, {L"repeated", &out->repeated}};
+        {L"sentence", &out->sentence}, {L"nuance", &out->nuance}, {L"concept", &out->academic},
+        {L"ambiguous", &out->ambiguous}, {L"dialogue", &out->dialogue}, {L"idiom", &out->idiom},
+        {L"repeated", &out->repeated}};
     for (const auto& [name, slot] : fields) {
         bool ok = true;
         *slot = readTrimmed(root / (std::wstring(name) + L".txt"), ok);
@@ -99,6 +107,8 @@ std::string systemPrompt(const PromptSet& set, std::string_view templateName) {
     if (templateName == "word") part = &set.word;
     else if (templateName == "phrase") part = &set.phrase;
     else if (templateName == "sentence") part = &set.sentence;
+    else if (templateName == "nuance") part = &set.nuance;
+    else if (templateName == "concept") part = &set.academic;
     else if (templateName == "ambiguous") part = &set.ambiguous;
     else if (templateName == "dialogue") part = &set.dialogue;
     else if (templateName == "idiom") part = &set.idiom;
@@ -128,7 +138,14 @@ std::string escapePayload(View text) {
 }
 
 int maxTokens(Mode mode) {
-    return mode == Mode::Word ? 96 : mode == Mode::Phrase ? 128 : 384;
+    switch (mode) {
+    case Mode::Word: return 96;
+    case Mode::Phrase: return 128;
+    case Mode::Sentence: return 384;
+    case Mode::Nuance: return 256;
+    case Mode::Concept: return 384;
+    }
+    return 96;
 }
 
 PromptRequest buildPayload(const Snapshot& snapshot) {
@@ -139,7 +156,7 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
     out.end = snapshot.span.end;
     if (!snapshot.aligned()) {
         out.payload = "无语境，选中内容：" + escapePayload(snapshot.selected);
-        out.templateName = snapshot.mode == Mode::Sentence ? "sentence" : "ambiguous";
+        if (snapshot.mode == Mode::Word || snapshot.mode == Mode::Phrase) out.templateName = "ambiguous";
         out.start = 0;
         out.end = snapshot.selected.size();
         return out;
@@ -162,7 +179,7 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
     if (snapshot.mode == Mode::Sentence && left.empty() && right.empty()) {
         out.payload = "整句：" + escapePayload(selected) + neighbors;
     } else if (snapshot.level == Level::None) {
-        out.templateName = snapshot.mode == Mode::Sentence ? "sentence" : "ambiguous";
+        if (snapshot.mode == Mode::Word || snapshot.mode == Mode::Phrase) out.templateName = "ambiguous";
         out.payload = "无语境，选中内容：" + escapePayload(selected);
     } else {
         out.payload = "原句：" + escapePayload(left) + target + escapePayload(right);

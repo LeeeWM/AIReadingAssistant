@@ -4,10 +4,10 @@
 
 namespace reader {
 struct PromptSet {
-    std::string common, word, phrase, sentence, ambiguous, dialogue, idiom, repeated;
+    std::string common, word, phrase, sentence, nuance, academic, ambiguous, dialogue, idiom, repeated;
 };
 
-// Loads the eight template files from <dir>/<name>.txt (UTF-8, whitespace trimmed).
+// Loads the ten template files from <dir>/<name>.txt (UTF-8, whitespace trimmed).
 bool loadPrompts(const Text& dir, PromptSet* out, std::string* error = nullptr);
 // "<common>\n<template>", byte-identical to benchmarks/run.py prompt().
 std::string systemPrompt(const PromptSet& set, std::string_view templateName);

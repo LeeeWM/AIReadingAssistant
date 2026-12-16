@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "name": "Constructed Lexicon Fixture",
+    "version": "test-1",
+    "license": "CC0-1.0",
+    "source": "Constructed for repository tests; not a real dictionary"
+  },
+  "entries": {
+    "try": {
+      "pos": "v.",
+      "zh": "尝试",
+      "definition": "make an attempt",
+      "ipa": ["traɪ"],
+      "forms": ["tried", "tries", "trying"],
+      "collocations": ["try to do"]
+    },
+    "bank": [
+      { "pos": "n.", "zh": "河岸", "definition": "land beside a river", "ipa": ["bæŋk"] },
+      { "pos": "n.", "zh": "银行", "definition": "financial institution", "ipa": ["bæŋk"] }
+    ],
+    "read": [
+      { "pos": "v.", "zh": "阅读", "ipa": ["riːd"] },
+      { "pos": "v.", "zh": "朗读（过去式）", "ipa": ["red"] }
+    ],
+    "charge": {
+      "pos": "n.",
+      "zh": "收费；指控",
+      "definition": "price or accusation",
+      "ipa": ["tʃɑːdʒ"],
+      "collocations": ["free of charge"]
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # 本地英语阅读助手
 
-Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看与选中位置对应的中文释义。推理全部在本机，按次查询，不建立阅读历史。
+Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看与选中位置对应的中文释义。推理全部在本机，按次查询；默认不保存阅读历史或结果缓存，生词本只在主动收藏时写入。
 
 - [产品需求与实施指南](docs/产品需求与实施指南.md)
 - [开发进度与验证入口](docs/progress.md)
@@ -15,12 +15,12 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 ```
 
 1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）。
-2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子，查看原句、复制、固定、停止、关闭（Esc）。
+2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；可切换 单词 / 短语 / 句子 / 文学细读 / 学术概念，查看原句、复制、收藏、打开“生词本”、固定、停止、关闭（Esc）。“生词本”窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
 3. 右键托盘图标可「手动查询…」「设置…」「暂停取词」「卸载模型」「退出」。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（如 `ctrl+alt+q`）和温度（0–2），保存即生效。
-4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件。
+4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件；离线词典放到 `%APPDATA%\ReadingAssistant\dictionary.json`（格式见 [离线词典格式](docs/dictionary-format.md)，未放置时省略 IPA/基础释义），学习数据保存在同目录 `learning.db`。
    日志：`%LOCALAPPDATA%\ReadingAssistant\app.log`（只有耗时、状态、模板名、token 数，不含阅读正文）。
 
-常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]."`（命令行整条查询链路）。
+常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]." [--mode nuance|concept] [--dict tests\fixtures\dictionary-sample.json]`（命令行整条查询链路；`--payload-only` 只看载荷）。
 
 ## 构建与测试
 

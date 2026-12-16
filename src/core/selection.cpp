@@ -142,7 +142,7 @@ bool firstWordLeansBack(View sentence) {
 
 bool leansBack(View sentence, Mode mode) {
     if (firstWordLeansBack(sentence)) return true;
-    if (mode != Mode::Sentence) return false;
+    if (mode == Mode::Word || mode == Mode::Phrase) return false;
     static const wchar_t* kInside[] = {
         L"he", L"she", L"it", L"they", L"them", L"their", L"theirs", L"his", L"her", L"hers",
         L"its", L"him", L"this", L"that", L"these", L"those", L"such", L"which", L"who",
@@ -312,7 +312,14 @@ Selection manual(View s, View context, std::optional<Span> marked) {
 }
 
 View label(Mode m) {
-    return m == Mode::Word ? L"单词" : m == Mode::Phrase ? L"短语" : L"句子";
+    switch (m) {
+    case Mode::Word: return L"单词";
+    case Mode::Phrase: return L"短语";
+    case Mode::Sentence: return L"句子";
+    case Mode::Nuance: return L"文学细读";
+    case Mode::Concept: return L"学术概念";
+    }
+    return L"单词";
 }
 View label(Level l) {
     return l == Level::None ? L"无语境" : l == Level::Sentence ? L"仅原句" : L"完整语境";

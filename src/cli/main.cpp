@@ -1,6 +1,7 @@
 // ReaderAsk: console harness that runs the app's prompt + managed llama-server path on one
 // bracketed sample, e.g.  ReaderAsk --text "She saw him [duck] as a duck flew past."
 #include "core/selection.h"
+#include "dictionary/lexicon.h"
 #include "inference/runtime.h"
 #include "inference/chat.h"
 #include "query/prompt.h"
@@ -49,7 +50,7 @@ Text findPromptDir(const std::string& forced) {
 
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
-    std::wstring text, modeName, promptsDir;
+    std::wstring text, modeName, promptsDir, dictPath;
     std::string engine, vendor, model;
     double temperature = 0.2;
     bool payloadOnly = false;
@@ -60,6 +61,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--mode") modeName = next();
         else if (a == L"--temp") temperature = _wtof(next().c_str());
         else if (a == L"--prompts") promptsDir = next();
+        else if (a == L"--dict") dictPath = next();
         else if (a == L"--engine") engine = narrow(next());
         else if (a == L"--vendor") vendor = narrow(next());
         else if (a == L"--model") model = narrow(next());
@@ -78,6 +80,16 @@ int wmain(int argc, wchar_t** argv) {
     if (modeName == L"word") snapshot.mode = Mode::Word;
     else if (modeName == L"phrase") snapshot.mode = Mode::Phrase;
     else if (modeName == L"sentence") snapshot.mode = Mode::Sentence;
+    else if (modeName == L"nuance") snapshot.mode = Mode::Nuance;
+    else if (modeName == L"concept") snapshot.mode = Mode::Concept;
+    dictionary::Lexicon lexicon;
+    dictionary::Lookup dictLookup;
+    if (!dictPath.empty()) {
+        std::string dictError;
+        if (!lexicon.loadFile(dictPath, &dictError)) { out("dictionary: " + dictError); return 66; }
+        dictLookup = lexicon.lookup(snapshot.selected);
+        out("dictionary: " + dictionary::formatBriefUtf8(dictLookup));
+    }
 
     PromptSet prompts;
     std::string error;
