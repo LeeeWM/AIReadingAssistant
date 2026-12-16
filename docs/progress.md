@@ -300,3 +300,10 @@
 - **未测试/需负责人手动**：Drawboard PDF 6.94.5.0（启动时恢复了负责人私人文档标签页，未操作）、PDFgear（本机未安装）、多显示器 / 100/125/150% 缩放（本站仅单屏 100%，不改系统设置）、Rodel Reader（未找到安装）、实体键盘热键。
 - **验证**：`.\scripts\build.ps1` CTest 11/11；`python -m unittest discover -s tests` 65 条通过（61 + 夹具 4）。
 - **提交**：`4d77c96`（夹具）、本提交（Word 语境修复 + 探针 + 兼容性文档）。
+
+## 2026-12-16 · OCR 阶段 A 预检（阻塞，未改代码）
+
+- 本机检查：`Get-Command tesseract` 无、`C:\Program Files\Tesseract-OCR` 不存在、常见安装目录与 `D:\` 下无 `tesseract` 目录；未联网下载。
+- 新增 `docs/ocr-benchmark.md`：记录预检结果、需负责人提供的 Tesseract 5.x x64 发行版 + `tessdata_fast/eng.traineddata` 及放置方式（`runtime\tesseract\`）、20 张构造样张对照方案与判定标准。阶段 A 的准确率/耗时均标为未实测；阶段 B/C/D 未开始。
+- PowerShell 7 直接加载 `Windows.Media.Ocr.OcrEngine` WinRT 类型失败（`Unable to find type`），Windows OCR 对照待用 C#/C++/WinRT 小工具补做。
+- `docs/需求对照与剩余计划.md` 顶部补充 2026-12-16 晚状态；本轮无代码/测试变更。
