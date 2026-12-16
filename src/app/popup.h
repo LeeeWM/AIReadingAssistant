@@ -1,9 +1,9 @@
 #pragma once
 #include "app/controller.h"
-#include "app/learning_ui.h"
 #include "dictionary/lexicon.h"
 #include "storage/learning.h"
 #include <windows.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +25,9 @@ public:
     // True when the given window belongs to this popup (main window or edit child).
     bool owns(HWND window) const;
     void enableTestHook() { testHook_ = true; }
+    // Hub window hooks: "生词本" opens the library section, saved words refresh it.
+    void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
+    void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
 
 private:
     enum class Screen { Hidden, Result, Manual, Toast };
@@ -95,7 +98,8 @@ private:
     Controller* controller_;
     storage::LearningStore* store_{};
     std::unique_ptr<dictionary::Lexicon> lexicon_;
-    LearningWindow* learning_{};
+    std::function<void()> openLibrary_;
+    std::function<void()> dataChanged_;
     dictionary::Lookup lookup_{};
     std::wstring dictLine_{};
     std::string lastRecordedKey_;

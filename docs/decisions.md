@@ -79,3 +79,10 @@
 - **托盘入口与资源**：托盘菜单显示模式、空闲时长和状态行，并提供「加载模型」「卸载模型」与「运行模式」子菜单；新增资源行显示助手工作集、自管推理服务工作集/专用内存和 DXGI 报告的主显卡本机显存占用/预算（`resources.cpp`，只读查询，不驻留轮询）。设置窗口增加运行模式下拉框与空闲分钟输入，保存时校验并写入配置；托盘运行模式切换也写入配置。
 - **独立运行组件发现**：`defaultConfig()` 优先使用 `<exe>\runtime\llama-server.exe`（及同目录或 `vendor\` 运行库），其次环境变量 `READING_ASSISTANT_ENGINE/VENDOR/MODEL` 覆盖，再回退到开发机 LM Studio 后端与外部模型路径；模型也可放在 `<exe>\models\Qwen3.5-4B-Q5_K_M.gguf`。自管进程仍只绑定 `127.0.0.1` 临时端口、随机 Bearer 和 Job 清理。
 - **验证与限制**：假服务控制器测试覆盖手动不自动加载/显式加载续跑、节能空闲卸载与提示加载、常驻不空闲卸载、手动恢复不重载；运行时测试覆盖进程号与独立路径环境覆盖；设置测试覆盖模式/空闲配置校验和资源快照格式化。真实 `llama-server` 在独立目录、退出 LM Studio 并断网条件下的启动/查词/卸载/恢复、真实托盘菜单与设置窗口交互、实体睡眠恢复仍待人工实测。
+
+## 主界面（2026-12-16）
+
+- **为什么自绘**：需求第 12 节限定原生 Win32，不引入 Electron/内嵌 Chromium 或常驻 Python。主窗口用 GDI 双缓冲自绘（与浮窗同一套思路），深浅色沿用系统 `AppsUseLightTheme`，无边框 + `WS_THICKFRAME` 保留系统阴影/贴靠/缩放，`DWMWA_WINDOW_CORNER_PREFERENCE` 圆角；文字输入仍用真实 EDIT 子控件，保证输入法、选区与剪贴板行为原生。
+- **窗口结构**：`HomeWindow`（`home_window.*`）只做绘制、命中与数据展示，设置应用、热键切换、打开手动查询都经 `HomeHooks` 回调交回 `main.cpp`，校验仍用 `settings.cpp` 的纯函数 `validateSettings`；可单测的文案/筛选逻辑放在 `home_model.*`（`home_tests`）。原来的 `SettingsWindow` 与 `LearningWindow` 由这一窗口取代，`Popup` 用 `setLibraryOpener` / `setDataChanged` 两个回调对接。
+- **托盘行为**：`WM_LBUTTONUP` / `WM_LBUTTONDBLCLK` 打开主界面；菜单首项「打开主界面」设为默认项；「设置…」打开主界面设置分区。关窗只隐藏到托盘，Esc 同效。
+- **不做的**：不引入 WebView2/Direct2D 迁移、不加动画；主窗口不常驻内存，首次打开时才创建。

@@ -172,3 +172,16 @@
   2. 真实实体键盘热键、悬停取词、设置窗口/托盘/生词本鼠标操作、睡眠恢复、真实授权词典导入与重复卸载/加载仅有单测/静态检查/假服务证据。
   3. 物理断网后的完整离线人工验收（离线验收表 1–9）与真实界面端到端耗时未完成；4B Q6_K/Q4_K_M 量化未测。
 - **结论**：Round 2 交付可编译、8 项 CTest 与 27 项 Python 测试全绿，Phase 3/4/6 与悬停取词的主要实现和文档已就位，剩余缺口已明确记录，可继续交付试用。
+
+## 2026-12-16 · 主界面（概览 / 生词本 / 历史 / 设置）
+
+- **入口**：托盘图标左键单击或双击、托盘菜单首项「打开主界面」（默认项）都会打开主窗口；托盘「设置…」与浮窗「生词本」按钮直达对应分区。托盘提示改为「本地阅读助手 · 点击打开主界面」。
+- **界面**：新增 `src/app/home_window.*`（Win32 自绘 GDI、双缓冲、DPI 感知、深浅色跟随系统、圆角无边框 + 自绘最小化/关闭、标题栏拖动、边缘缩放、最大化）。左侧导航与底部快捷键/服务状态；四个分区：
+  - 概览：推理服务状态卡（手动查询、加载/卸载模型）、生词本/历史/离线词典三块统计（可点击跳转）、三步用法、最近收藏。
+  - 生词本：搜索框与自绘占位符（真实 EDIT 子控件，支持输入法与剪贴板）、列表与详情（音标、词典释义、语境释义、原句、备注）、保存备注/删除/清空/导出 CSV、滚轮与可拖动滚动条。
+  - 历史：记录查询历史/保存原句/结果缓存三个开关（开启历史仍先弹出「历史记录说明」确认）、列表与详情、导出 CSV/清空。
+  - 设置：全局快捷键、采样温度（0.2/0.4/0.7 快捷值）、运行模式三选一（常驻/节能/手动）与空闲卸载分钟、离线词典状态与「打开配置文件夹」、保存与错误提示；校验复用 `validateSettings`。
+- **纯逻辑层**：新增 `src/app/home_model.*`（`hotkeyDisplay`、`modeLabel`、`shortDate`、`firstLine`、`describeService`、`filterVocabulary`、`dictionaryStatus`、`lifecycleHint`、`vocabMeta`），不建窗口即可单测；新增 `home_tests`（CTest 第 9 项）。
+- **替换**：旧 `SettingsWindow`（`settings.cpp` 只保留 `validateSettings`/`SettingsValues`）与 `learning_ui.*` 由主窗口取代；`Popup` 改为经 `setLibraryOpener`/`setDataChanged` 回调打开生词本并刷新数据。
+- **验证**：`.\scripts\build.ps1` 9/9 CTest 通过（新增 home），`python -m unittest discover -s tests` 28 条通过。测试钩子 `READING_ASSISTANT_TEST_HOOK=1` 下以 `RegisterWindowMessage("ReadingAssistant.Home")`（wParam 为分区号）配合 `build\home_profile_test.ps1` 与独立 APPDATA 样例库截图核对：四个分区、点击选行、搜索筛选（1/6 条）、无效输入的错误提示与样例数据下的长文本换行（本地 `build\hub-*.png`，不入库）。
+- **未验证 / 限制**：真实鼠标键盘下的拖动、边缘缩放、滚动条拖拽与托盘单击焦点切换（自动化用 PostMessage 点击 + 截图核对）；浅色主题与高 DPI 缩放下的截图核对；主窗口内「加载模型/卸载模型」按钮未在真实 `llama-server` 上点击验证（走与托盘相同的 `Controller::requestLoad/requestUnload`）。

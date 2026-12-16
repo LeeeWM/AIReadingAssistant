@@ -1,6 +1,7 @@
 // ReadingAssistant: tray app with a global hotkey, UIA capture and a streaming popup.
 #include "app/config.h"
 #include "app/controller.h"
+#include "app/home_window.h"
 #include "app/log.h"
 #include "app/popup.h"
 #include "app/resources.h"
@@ -16,7 +17,7 @@ namespace {
 constexpr UINT kHotkeyId = 1;
 constexpr UINT kTrayMessage = WM_APP + 7;
 constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004, kMenuSettings = 1005;
-constexpr UINT kMenuLoad = 1006, kMenuModeResident = 1010, kMenuModeEco = 1011, kMenuModeManual = 1012;
+constexpr UINT kMenuLoad = 1006, kMenuHome = 1007, kMenuModeResident = 1010, kMenuModeEco = 1011, kMenuModeManual = 1012;
 constexpr wchar_t kHostClass[] = L"ReadingAssistantHost";
 
 struct App {
@@ -24,7 +25,7 @@ struct App {
     PromptSet prompts;
     Popup* popup{};
     Controller* controller{};
-    SettingsWindow* settings{};
+    HomeWindow* home{};
     HWND host{};
     HICON icon{};
     NOTIFYICONDATAW nid{};
@@ -37,6 +38,7 @@ struct App {
 App* g_app{};
 bool g_testHook{};
 UINT g_hookMessage{};
+UINT g_homeMessage{};
 
 HICON makeTrayIcon() {
     const int size = 32;
@@ -137,9 +139,26 @@ void refreshAfterResume(App& app) {
     logEvent(L"resume hotkey=inactive");
 }
 
+void showHome(App& app, HomeSection section = HomeSection::Overview) {
+    if (app.home) app.home->show(section);
+}
+
+void toggleHotkey(App& app) {
+    if (app.hotkeyActive) {
+        unregisterHotkey(app);
+        app.hotkeyPaused = true;
+    } else {
+        app.hotkeyPaused = false;
+        if (!registerStoredHotkey(app))
+            MessageBoxW(nullptr, L"快捷键仍被其他程序占用，未能启用。", L"阅读助手", MB_OK | MB_ICONWARNING);
+    }
+    logEvent(std::wstring(L"hotkey ") + (app.hotkeyActive ? L"enabled" : L"paused"));
+}
+
 void showTrayMenu(App& app) {
     HMENU menu = CreatePopupMenu();
     const ResourceSnapshot resources = queryResources(app.controller->runtimeProcessId());
+    AppendMenuW(menu, MF_STRING, kMenuHome, L"打开主界面");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, modelLabel(app).c_str());
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, formatResourceSummary(resources).c_str());
     const LifecycleMode mode = app.controller->lifecycleMode();
@@ -170,6 +189,7 @@ void showTrayMenu(App& app) {
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modeMenu), L"运行模式");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
+    SetMenuDefaultItem(menu, kMenuHome, FALSE);
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(app.host);
@@ -177,24 +197,17 @@ void showTrayMenu(App& app) {
     PostMessageW(app.host, WM_NULL, 0, 0);
     DestroyMenu(menu);
     switch (cmd) {
+    case kMenuHome:
+        showHome(app);
+        break;
     case kMenuManual:
         app.popup->openManual(L"", L"", L"");
         break;
     case kMenuSettings:
-        if (app.settings)
-            app.settings->open({app.config.hotkey, app.config.temperature,
-                                app.config.lifecycle, app.config.idleUnloadMinutes});
+        showHome(app, HomeSection::Settings);
         break;
     case kMenuToggle:
-        if (app.hotkeyActive) {
-            unregisterHotkey(app);
-            app.hotkeyPaused = true;
-        } else {
-            app.hotkeyPaused = false;
-            if (!registerStoredHotkey(app))
-                MessageBoxW(nullptr, L"快捷键仍被其他程序占用，未能启用。", L"阅读助手", MB_OK | MB_ICONWARNING);
-        }
-        logEvent(std::wstring(L"hotkey ") + (app.hotkeyActive ? L"enabled" : L"paused"));
+        toggleHotkey(app);
         break;
     case kMenuLoad:
         app.controller->requestLoad();
@@ -230,13 +243,14 @@ void showTrayMenu(App& app) {
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     App& app = *g_app;
     if (g_testHook && g_hookMessage && msg == g_hookMessage) { triggerCapture(app); return 0; }
+    if (g_testHook && g_homeMessage && msg == g_homeMessage) { showHome(app, HomeSection(w & 3)); return 0; }
     switch (msg) {
     case WM_HOTKEY:
         if (w == kHotkeyId && app.hotkeyActive) { triggerCapture(app); return 0; }
         return 0;
     case kTrayMessage:
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
-        else if (LOWORD(l) == WM_LBUTTONDBLCLK) app.popup->openManual(L"", L"", L"");
+        else if (LOWORD(l) == WM_LBUTTONUP || LOWORD(l) == WM_LBUTTONDBLCLK) showHome(app);
         return 0;
     case WM_POWERBROADCAST:
         if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
@@ -285,7 +299,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_app = &app;
 
     app.controller = new Controller(app.config, app.prompts, nullptr);
-    app.settings = new SettingsWindow(instance, app.host, [&app](const SettingsValues& values, std::wstring* error) {
+    app.icon = makeTrayIcon();
+    HomeHooks hooks;
+    hooks.icon = app.icon;
+    hooks.loadSettings = [&app]() {
+        return SettingsValues{app.config.hotkey, app.config.temperature, app.config.lifecycle,
+                              app.config.idleUnloadMinutes};
+    };
+    hooks.applySettings = [&app](const SettingsValues& values, std::wstring* error) {
         UINT mods = 0, vk = 0;
         if (!parseHotkey(values.hotkey, &mods, &vk)) {
             if (error) *error = L"快捷键格式无效。";
@@ -327,22 +348,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
         logEvent(L"settings saved");
         return true;
-    });
+    };
+    hooks.openManual = [&app]() { if (app.popup) app.popup->openManual(L"", L"", L""); };
+    hooks.hotkeyActive = [&app]() { return app.hotkeyActive; };
+    hooks.toggleHotkey = [&app]() { toggleHotkey(app); };
     app.popup = new Popup(instance, app.controller);
+    app.home = new HomeWindow(instance, app.controller, std::move(hooks));
     if (!app.popup->create()) {
         MessageBoxW(nullptr, L"无法创建浮窗窗口。", L"阅读助手", MB_OK | MB_ICONERROR);
         return 1;
     }
     app.controller->setNotify(app.popup->hwnd());
+    app.popup->setLibraryOpener([&app]() { if (app.home) app.home->show(HomeSection::Vocabulary); });
+    app.popup->setDataChanged([&app]() { if (app.home) app.home->refreshData(); });
 
-    app.icon = makeTrayIcon();
     app.nid.cbSize = sizeof(NOTIFYICONDATAW);
     app.nid.hWnd = app.host;
     app.nid.uID = 1;
     app.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     app.nid.uCallbackMessage = kTrayMessage;
     app.nid.hIcon = app.icon;
-    wcscpy_s(app.nid.szTip, L"本地阅读助手");
+    wcscpy_s(app.nid.szTip, L"本地阅读助手 · 点击打开主界面");
     Shell_NotifyIconW(NIM_ADD, &app.nid);
 
     if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk)) {
@@ -356,6 +382,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
     g_testHook = GetEnvironmentVariableW(L"READING_ASSISTANT_TEST_HOOK", nullptr, 0) > 0;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
+    g_homeMessage = RegisterWindowMessageW(L"ReadingAssistant.Home");
     if (g_testHook) { app.popup->enableTestHook(); logEvent(L"test hook enabled"); }
     const HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
         foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -370,8 +397,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (fgHook) UnhookWinEvent(fgHook);
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.hotkeyActive) UnregisterHotKey(app.host, kHotkeyId);
-    delete app.settings;
-    app.settings = nullptr;
+    delete app.home;
+    app.home = nullptr;
     delete app.popup;
     app.popup = nullptr;
     delete app.controller;

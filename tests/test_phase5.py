@@ -23,7 +23,8 @@ class Phase5Tests(unittest.TestCase):
             self.assertIn(needle, popup)
 
     def test_learning_window_and_storage_integration(self):
-        ui = (ROOT / "src/app/learning_ui.cpp").read_text(encoding="utf8")
+        # The vocabulary/history UI now lives in the hub window (home_window.cpp).
+        ui = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf8")
         for needle in ["开启历史记录", "查询历史", "保存原句", "导出 CSV", "保存备注",
                        "生词本", "历史记录说明", "GetSaveFileNameW"]:
             self.assertIn(needle, ui)

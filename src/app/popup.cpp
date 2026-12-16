@@ -73,8 +73,6 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
 }
 
 Popup::~Popup() {
-    delete learning_;
-    learning_ = nullptr;
     destroyFonts();
     if (editTarget_) DestroyWindow(editTarget_);
     if (editContext_) DestroyWindow(editContext_);
@@ -670,14 +668,13 @@ void Popup::saveVocabulary() {
     const bool saved = store_->addVocabulary(std::move(entry));
     notice_ = saved ? L"已收藏到生词本" : L"收藏失败";
     SetTimer(hwnd_, kNoticeTimer, 1500, nullptr);
-    if (saved && learning_) learning_->refresh();
+    if (saved && dataChanged_) dataChanged_();
     refresh();
 }
 
 void Popup::openLearning() {
-    if (!store_) return;
-    if (!learning_) learning_ = new LearningWindow(instance_, hwnd_, store_, lexicon_.get());
-    learning_->show();
+    // The hub window (vocabulary section) owns the library UI now.
+    if (openLibrary_) openLibrary_();
 }
 
 void Popup::switchMode(Mode mode) {
@@ -874,7 +871,7 @@ void Popup::onUpdate(const Update& u) {
                                         std::to_string(snapshot_.span.start) + "\x1f" + entry.answer;
                 if (key != lastRecordedKey_ && store_->recordHistory(std::move(entry))) {
                     lastRecordedKey_ = key;
-                    if (learning_) learning_->refresh();
+                    if (dataChanged_) dataChanged_();
                 }
             } catch (...) {}
         }

@@ -1,0 +1,180 @@
+#include "app/home_model.h"
+#include "core/selection.h"
+#include <algorithm>
+#include <cwctype>
+#include <cstdio>
+
+namespace reader::app::home {
+namespace {
+std::wstring wide(const std::string& text) {
+    try { return fromUtf8(text); } catch (...) { return {}; }
+}
+std::wstring trim(const std::wstring& value) {
+    size_t a = 0, b = value.size();
+    while (a < b && std::iswspace(value[a])) ++a;
+    while (b > a && std::iswspace(value[b - 1])) --b;
+    return value.substr(a, b - a);
+}
+std::wstring lower(std::wstring value) {
+    for (auto& c : value) c = static_cast<wchar_t>(std::towlower(c));
+    return value;
+}
+std::wstring capitalize(std::wstring value) {
+    if (value.empty()) return value;
+    value[0] = static_cast<wchar_t>(std::towupper(value[0]));
+    return value;
+}
+std::wstring formatSeconds(long long ms) {
+    wchar_t buf[32];
+    std::swprintf(buf, 32, L"%.1f 秒", double(ms) / 1000.0);
+    return buf;
+}
+} // namespace
+
+std::wstring hotkeyDisplay(const std::wstring& hotkey) {
+    std::wstring out;
+    std::wstring token;
+    auto flush = [&]() {
+        const std::wstring t = trim(token);
+        token.clear();
+        if (t.empty()) return;
+        std::wstring part = lower(t);
+        if (part == L"ctrl" || part == L"control") part = L"Ctrl";
+        else if (part == L"alt") part = L"Alt";
+        else if (part == L"shift") part = L"Shift";
+        else if (part == L"win" || part == L"windows") part = L"Win";
+        else part = capitalize(part);
+        if (!out.empty()) out += L" + ";
+        out += part;
+    };
+    for (wchar_t c : hotkey) {
+        if (c == L'+') flush();
+        else token += c;
+    }
+    flush();
+    return out;
+}
+
+std::wstring modeLabel(const std::string& mode) {
+    if (mode == "word") return L"单词";
+    if (mode == "phrase") return L"短语";
+    if (mode == "sentence") return L"句子";
+    if (mode == "nuance") return L"文学细读";
+    if (mode == "concept") return L"学术概念";
+    return wide(mode);
+}
+
+std::wstring shortDate(const std::string& created) {
+    const std::wstring text = wide(created);
+    if (text.size() >= 16 && text[4] == L'-' && text[7] == L'-' && (text[10] == L' ' || text[10] == L'T'))
+        return text.substr(5, 5) + L" " + text.substr(11, 5);
+    return text.substr(0, std::min<size_t>(16, text.size()));
+}
+
+std::wstring firstLine(const std::string& text) {
+    const std::wstring value = wide(text);
+    size_t pos = 0;
+    while (pos < value.size()) {
+        size_t end = value.find_first_of(L"\r\n", pos);
+        if (end == std::wstring::npos) end = value.size();
+        const std::wstring line = trim(value.substr(pos, end - pos));
+        if (!line.empty()) return line;
+        pos = end + 1;
+    }
+    return {};
+}
+
+ServiceStatus describeService(ModelState state, long long loadMs, LifecycleMode mode,
+                              const std::wstring& hotkey, bool hotkeyActive,
+                              const std::wstring& lastError) {
+    ServiceStatus status;
+    status.caption = L"推理服务";
+    const std::wstring key = hotkeyDisplay(hotkey);
+    switch (state) {
+    case ModelState::Ready: {
+        status.tone = Tone::Ok;
+        status.title = L"就绪，可以开始划词";
+        std::wstring detail = L"加载用时 " + formatSeconds(loadMs >= 0 ? loadMs : 0) + L" · " + lifecycleModeLabel(mode);
+        if (!hotkeyActive) detail += L" · 取词已暂停";
+        else if (!key.empty()) detail += L" · 快捷键 " + key;
+        status.detail = detail;
+        status.sidebar = L"推理服务就绪";
+        break;
+    }
+    case ModelState::Loading:
+        status.tone = Tone::Busy;
+        status.title = L"正在加载模型…";
+        status.detail = L"首次加载通常需要几秒，完成后即可查询";
+        status.sidebar = L"正在加载模型…";
+        break;
+    case ModelState::Failed:
+        status.tone = Tone::Error;
+        status.title = L"加载失败";
+        status.detail = lastError.empty() ? L"请检查模型路径与引擎设置，然后重试" : trim(lastError);
+        status.sidebar = L"模型加载失败";
+        break;
+    case ModelState::Stopped:
+    default:
+        status.tone = Tone::Idle;
+        status.title = L"模型未加载";
+        if (mode == LifecycleMode::Manual)
+            status.detail = L"当前为手动模式，点击「加载模型」后再查询";
+        else if (!hotkeyActive)
+            status.detail = L"取词已暂停，可在托盘菜单重新启用";
+        else
+            status.detail = L"首次查询时会自动加载 · 快捷键 " + (key.empty() ? std::wstring(L"-") : key);
+        status.sidebar = L"模型未加载";
+        break;
+    }
+    return status;
+}
+
+std::vector<size_t> filterVocabulary(const std::vector<storage::VocabEntry>& items,
+                                     const std::wstring& query) {
+    const std::wstring needle = lower(trim(query));
+    std::vector<size_t> result;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (!needle.empty()) {
+            const auto& e = items[i];
+            const std::wstring hay = lower(wide(e.selected + " " + e.answer + " " + e.note + " " +
+                                                e.definition + " " + e.sentence + " " + e.partOfSpeech));
+            if (hay.find(needle) == std::wstring::npos) continue;
+        }
+        result.push_back(i);
+    }
+    return result;
+}
+
+std::wstring dictionaryStatus(const dictionary::Lexicon& lexicon, std::wstring* detail) {
+    if (lexicon.size() == 0) {
+        if (detail) *detail = L"放入 dictionary.json 后启用";
+        return L"未加载";
+    }
+    const auto& meta = lexicon.metadata();
+    std::wstring name = wide(meta.name);
+    if (name.empty()) name = L"已加载";
+    if (detail) {
+        std::wstring line = std::to_wstring(lexicon.size()) + L" 条";
+        if (!meta.version.empty()) line += L" · 版本 " + wide(meta.version);
+        if (!meta.license.empty()) line += L" · " + wide(meta.license);
+        *detail = line;
+    }
+    return name;
+}
+
+std::wstring lifecycleHint(LifecycleMode mode) {
+    switch (mode) {
+    case LifecycleMode::Eco: return L"空闲一段时间后自动卸载模型，下一次查询再重新加载。";
+    case LifecycleMode::Manual: return L"由你决定何时加载和卸载模型，适合显存紧张时。";
+    case LifecycleMode::Resident:
+    default: return L"模型常驻显存，查询随时可用；需要时可手动卸载释放显存。";
+    }
+}
+
+std::wstring vocabMeta(const storage::VocabEntry& entry) {
+    std::wstring meta = modeLabel(entry.mode);
+    const std::wstring when = wide(entry.created);
+    if (!when.empty()) meta += L" · " + when;
+    return meta;
+}
+} // namespace reader::app::home

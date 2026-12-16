@@ -25,17 +25,26 @@ class RepositoryTests(unittest.TestCase):
     def test_settings_window_and_hotkey_entry(self):
         main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
         settings = (ROOT / "src/app/settings.cpp").read_text(encoding="utf-8")
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
         config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
-        self.assertIn("app.settings->open", main)
+        self.assertIn("HomeWindow", main)
+        self.assertIn("kMenuHome", main)
         self.assertIn("kMenuSettings", main)
-        self.assertIn("SettingsWindow", main)
+        self.assertIn("HomeSection::Settings", main)
         self.assertIn("RegisterHotKey", main)
         self.assertIn("UnregisterHotKey", main)
         self.assertIn("saveConfig(next)", main)
         self.assertIn("setTemperature", main)
         self.assertIn("validateSettings", settings)
+        self.assertIn("validateSettings", home)
         self.assertIn("settings saved", main)
         self.assertIn("parseConfigJson", config)
+        # Tray icon click/menu opens the hub window; popup library button routes to it.
+        self.assertIn("WM_LBUTTONUP", main)
+        self.assertIn("打开主界面", main)
+        self.assertIn("setLibraryOpener", main)
+        self.assertIn("HomeSection::Vocabulary", main)
+        self.assertIn("setDataChanged", main)
 
     def test_popup_copy_feedback(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
@@ -77,7 +86,8 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("kMenuModeManual", main)
         self.assertIn("formatResourceSummary", main)
         self.assertIn("CmdLoad", popup)
-        self.assertIn("空闲卸载", settings)
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        self.assertIn("空闲卸载", home)
         self.assertIn("READING_ASSISTANT_ENGINE", runtime)
         self.assertIn("QueryVideoMemoryInfo", resources)
 
