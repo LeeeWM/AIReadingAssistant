@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RepositoryTests(unittest.TestCase):
     def test_agent_rules_and_baseline(self):
         rules = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn("每次改动完成后，都必须创建一个对应的Gitcommit", rules)
+        self.assertIn("每次改动完成后，都必须创建一个对应的Git commit", rules)
         self.assertIn("必须编写或更新相关测试", rules)
         baseline = (ROOT / "docs/产品需求与实施指南.md").read_text(encoding="utf-8")
         self.assertIn("### 11.1", baseline)

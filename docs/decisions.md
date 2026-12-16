@@ -1,0 +1,21 @@
+# 实施决策
+
+## 选区与回退
+
+使用 C++20、MSVC、Win32 和 Windows UI Automation。捕获时以操作系统返回的选区两端为基准，向前后各取最多 640 个字符单位，再用同一范围的全文复核。仅在能核实局部边界时采用原句。使用 UTF-16 半开区间。表单 Edit 控件只取选区，避免跨入其他字段。由于[实测 PDF 错位](compatibility.md)，当前对 PDF 文档和有相同特征的分组文档保守降级。首版不模拟复制。空选区、密码框、来源切换和多选区都直接终止。
+
+## 为何单独启动本机推理进程
+
+2026-12-15 先实测 LM Studio 0.4.30+2，原生接口按[官方请求说明](https://lmstudio.ai/docs/developer/rest/chat)设置 `store=false`、`integrations=[]`、`reasoning=off`，无历史 ID。该机外部服务启用了 `logSensitiveData` 和详细日志。在 `server-logs` 中确认一条构造的测试原句及请求体被写入 DEBUG 记录。会话存储和诊断日志是两个开关。未修改外部服务配置，也未清理用户日志。此通道仅供显式执行的构造样本基准。
+
+2026-12-16 实测复用 LM Studio 已装的 llama.cpp CUDA 12 后端 2.86.1 和同一份 GGUF。原型使用专属子进程，绑定 127.0.0.1、临时端口和随机凭据，关闭文件日志、工具、网页界面、视觉投影和外网下载。私有运行参数见 [运行时验证](../benchmarks/runtime.py)。服务内 KV 前缀复用与应用答案缓存分开，后者未启用。代价是重新加载模型和跟随已安装版本的目录变动。程序不停止外部 LM Studio 或借用已加载实例。此决策针对正文日志暴露，未包含完整的 Phase 3 独立发行、运行模式与恢复策略。
+
+## 外部资源
+
+| 组件 | 版本、来源与许可 | SHA-256 |
+|---|---|---|
+| 4B 首选模型 | [Unsloth Qwen3.5-4B Q5_K_M](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q5_K_M.gguf)，Apache-2.0，3,143,656,608 B | `8814232b85594dcd46c50e5b8b29324a7efe9e746edbe8a3d1df3d3fce7aad39` |
+| 9B 现有对照 | [Unsloth Qwen3.5-9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/blob/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf)，Apache-2.0，5,680,522,464 B | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` |
+| 运行时 | [LM Studio](https://lmstudio.ai/) 本机已有的 Windows x64 后端 2.86.1，llama-server 1.1.0-dev b1-59b7165。上游 [llama.cpp](https://github.com/ggml-org/llama.cpp) MIT，LM Studio 构建及 NVIDIA 运行库按各自提供方条款使用，不随仓库分发 | exe `a004d0e8adab4f610cdabb39c3efd19f9c46579a6d47d12bbcc4c34e79de5a15`，实现 DLL `3797ea98c232813d8ff213ad322d08f4e4b7f56e5dd20cc7b28e0064acf6cab6` |
+
+两份 GGUF 均经本机 SHA-256 与发布文件 LFS 元数据比对。模型架构 qwen35、32 个块、量化格式版本 2，内置模板都有 `enable_thinking` 和思考标记，模板 SHA-256 同为 `7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67`。可用 `python benchmarks/inspect_gguf.py --hash 文件名` 复核。提示词和模型文件均采用 UTF-8 相关接口处理，Windows 选区和窗口内使用 UTF-16。

@@ -1,0 +1,1 @@
+Explain the marked word's meaning here in one short Chinese line, following any definition in the sentence. For idioms give the meaning of the whole expression and quote the collocation. Don't repeat the input.

@@ -1,0 +1,17 @@
+[
+  {"id":"trying","split":"dev","category":"熟词生义","mode":"word","text":"She found his attitude rather [trying].","reference":"令人心烦的，考验耐心的","must":"描述态度让人难以忍受","allow":"恼人的、令人烦躁的","reject":"正在尝试"},
+  {"id":"granted","split":"dev","category":"固定搭配","mode":"word","text":"He took her silence for [granted].","reference":"他把她的沉默视为理所当然","must":"识别 took her silence for granted，整体含义正确","allow":"take ... for granted 加沉默的说明","reject":"授予，或断言她同意了"},
+  {"id":"duck-verb","split":"dev","category":"熟词生义","mode":"word","text":"She saw him [duck] as a duck flew past.","reference":"动词，低头躲避","must":"低头或弯腰闪避","allow":"迅速蹲下躲开","reject":"一只鸭子，像鸭子一样"},
+  {"id":"duck-noun","split":"dev","category":"普通词汇","mode":"word","text":"She saw him duck as a [duck] flew past.","reference":"名词，一只鸭子","must":"鸭子","allow":"一只飞过的鸭子","reject":"只解作躲避"},
+  {"id":"phrase","split":"dev","category":"固定搭配","mode":"phrase","text":"He took her silence [for granted].","reference":"他把她的沉默视作理所当然","must":"整体搭配和沉默","allow":"认为她的沉默是自然的","reject":"批准或授予"},
+  {"id":"proposal","split":"dev","category":"长难句","mode":"sentence","text":"[The proposal that the reviewers had rejected was adopted after the evidence changed.]","reference":"证据变化后，先前被评审否决的提案获得通过","must":"The proposal was adopted，时间先后正确","allow":"主干用中文清楚表示","reject":"评审者是主句主语，颠倒时间关系"},
+  {"id":"thoughtful","split":"dev","category":"文学语气","mode":"phrase","text":"[“How thoughtful,”] she said, looking at the empty envelope.","reference":"字面赞许，空信封暗示可能反讽","must":"字面义、空信封、可能的反讽","allow":"可能在挖苦","reject":"断言动机或编造后续"},
+  {"id":"validity","split":"dev","category":"学术概念","mode":"word","text":"By [validity] we mean that the conclusion follows from the premises.","reference":"结论能从前提推出","must":"逻辑有效性及其定义","allow":"推理关系成立","reject":"等同于前提为真"},
+  {"id":"charge","split":"dev","category":"歧义","mode":"word","text":"[charge]","context":"none","reference":"缺少原句，多义","must":"标明不确定，给常见义或请补充原句","allow":"收费、指控、电荷","reject":"断言此处一定为收费"},
+  {"id":"h01","split":"holdout","category":"普通词汇","mode":"word","text":"The kettle began to [whistle] on the stove.","reference":"水壶发出尖锐的鸣响","must":"水壶发声","allow":"鸣笛、发出哨声","reject":"人吹口哨"},
+  {"id":"h02","split":"holdout","category":"熟词生义","mode":"word","text":"Her explanation did not [hold] water.","reference":"解释站不住脚","must":"hold water 表示说得通，否定关系正确","allow":"经不起推敲","reject":"盛水"},
+  {"id":"h03","split":"holdout","category":"固定搭配","mode":"phrase","text":"We had to [put off] the vote until Friday.","reference":"把表决推迟到周五","must":"推迟","allow":"延期","reject":"厌恶"},
+  {"id":"h04","split":"holdout","category":"长难句","mode":"sentence","text":"[Only when the rain stopped did we notice that the bridge had disappeared.]","reference":"直到雨停才发现桥已经不见了","must":"我们发现，只有雨停时才发现","allow":"雨停后才注意到","reject":"雨停前发现"},
+  {"id":"h05","split":"holdout","category":"熟词生义","mode":"word","text":"She sat on the [bank] and watched the current.","reference":"坐在河岸上","must":"河岸","allow":"水边","reject":"银行"},
+  {"id":"h06","split":"holdout","category":"普通词汇","mode":"word","text":"The dog began to [bark] at the stranger.","reference":"狗朝陌生人吠叫","must":"吠叫","allow":"汪汪叫","reject":"树皮"}
+]

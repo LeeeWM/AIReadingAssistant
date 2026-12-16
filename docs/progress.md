@@ -12,4 +12,20 @@
 
 ## Phase 0 取词探针
 
-本机根目录运行 `.\scripts\build.ps1` 完成 Release 编译与 CTest。已验证 [Edge 和 Chrome 的 16 个网页样本及 Edge PDF 降级](compatibility.md)。UIA 读取不调用复制。Edge 的 PDF 选区会偏移，自动路径已拦截。下一步验证电子书、推理和端到端定位。
+本机根目录运行 `.\scripts\build.ps1` 完成 Release 编译与 CTest。已验证 [Edge 和 Chrome 的 16 个网页样本及 Edge PDF 降级](compatibility.md)。UIA 读取不调用复制。Edge 的 PDF 选区会偏移，自动路径已拦截。
+
+未验证：Rodel Reader 的 EPUB 取词（`output/pdf/ReaderLab.epub` 已生成，尚未在阅读器里实测）、其他阅读器、多显示器。
+
+## 2026-12-16 · Phase 0 推理基准
+
+- 下载并校验 Qwen3.5-4B Q5_K_M（3,143,656,608 字节）到 `D:\LocalAI\LM-Studio-Models\unsloth\Qwen3.5-4B-GGUF\`。`python benchmarks/inspect_gguf.py --hash <文件>` 复核元数据与 SHA-256。
+- 发现本机 LM Studio 外部服务开启 `logSensitiveData`，构造原句即使 `store=false` 也会写入其 DEBUG 日志，因此原型改用自管 `llama-server.exe` 子进程（127.0.0.1 随机端口、随机 Bearer、`--log-disable --offline --no-webui --no-mmproj --reasoning off`），记录见 [实施决策](decisions.md)。
+- 基准工具：`benchmarks/run.py`（dev / holdout、三组温度、重复、取消、`--capture` 真实取词守卫）、`runtime.py`（子进程与显存采样）、`summarize.py`、`inspect_gguf.py`。`prompts/` 为 8 个提示词模板，当前版本 `c4d93f90b042`。
+- 测试集 `benchmarks/cases.json` 共 15 条：9 条 dev、6 条 holdout。结果与语义复核见 [基准结果](benchmark-results.md)。4B 在 temp 0.2 下 dev 9/9、holdout 6/6 达标，常驻显存约 4.6 GiB，加载约 2.8 s，约 75–80 tok/s，首字节约 110–180 ms。
+- `python -m unittest discover -s tests -v`：12 项全部通过（AGENTS.md 的 `Git commit` 写法与测试同步）。`build\Release\selection_tests.exe` 50 项通过。
+
+## 下一步
+
+- Phase 1 原型：全局快捷键 → UIA 取词 → 提示词构建 → 流式浮窗；手动输入/粘贴回退；模式切换与取消。
+- 用 v8 提示词重跑一次 Edge 真实取词汇合（`run.py --capture`）。
+- Rodel Reader EPUB 取词；把测试集扩到 130 条并分工 dev / holdout。
