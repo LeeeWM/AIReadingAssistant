@@ -312,3 +312,11 @@
 
 - 负责人手动实测 Drawboard PDF 6.94.5.0：打开文档划词按快捷键后直接弹出「手动查询」表单，提示「无法读取选区，请手动粘贴。暂不支持图片和扫描件。」——自动取词不可用，现有 `Unsupported` 降级路径正常打开手动粘贴入口，未见错位选区、未调模型。已更新 `docs/compatibility.md` 的「Drawboard PDF」小节与支持矩阵行；不另加应用专属拦截规则。
 - 版本说明：本轮探针与 Word 浮窗端到端均使用 `build\Release\`（`ReadingAssistant.exe` 19:43、`ReaderProbe.exe` 19:50 重建）；会话末尾误把旧 `dist\ReadingAssistant-0.1.0-win-x64\ReadingAssistant.exe`（17:27）拉起来当托盘实例，已确认当前运行的是 `build\Release\ReadingAssistant.exe`（20:02 启动），后续测试与托盘实例统一用 `build\Release\`，不碰 dist 旧包。
+
+## 2026-12-16 晚 · 项目文件结构清理
+
+- **删除的旧版本/生成物（共约 1.87 GB）**：`dist\`（17:27 构建的旧便携包 957 MB、zip 约 749 MB 与 sha256，早于当日 Word 语境修复等改动，需要时用 `scripts\package.ps1 -Zip` 重新生成）；`build\chrome-compat`、`build\edge-compat`（本轮浏览器测试配置）、`build\popup-shots-appdata`（截图脚本沙盒）、`output\`（本轮兼容性探针日志与截图）、各 `__pycache__` 目录。
+- **删除的过时文档（git rm）**：`docs/新会话-后续开发提示词.md`（指向 `dc662e1` 的上一轮开工提示词，任务 1–2 已完成，内容与现状冲突；历史提交 `d0af690` 仍可查）。
+- **同步的过时表述**：`docs/user-manual.md`（缓存已接入、量化不做、取词范围）、`docs/release.md`（已知限制 3/5）、`docs/hover-lookup.md`（悬停探针结果与 CTest 11/11）、`docs/验收单-给需求设计方.md`（提交号、Python 65 条、旧 dist 已清理、兼容性/OCR/文档漂移条目）、`docs/需求对照与剩余计划.md`（现状依据改为 CTest 11/11、Python 65 条）。
+- **保留**：`build\` 的 CMake/MSVC 增量构建产物与 `Release\`（当前运行版本）、`docs\design-brief\` 与 `docs\design-brief.zip`（设计评审材料）、`diagram\`（未跟踪，负责人内容）、`.alma-snapshots\`、全部源码/测试/夹具/脚本。
+- 验证：`python -m unittest discover -s tests` 65 条通过；无代码改动。

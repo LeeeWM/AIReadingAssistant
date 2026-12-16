@@ -26,8 +26,9 @@
 
 ## 验证记录
 
-- 2026-12-16：`tests/hover_tests.cpp` 已加入 `CMakeLists.txt` 与 CTest（测试名 `hover`），`scripts/build.ps1` 全量构建与 CTest 8/8 通过（42 hover checks）。
-- 尚未完成：真实 Edge/Chrome 页面中不划选、仅悬停后按热键的人工/端到端验证；Rodel Reader WebView2 悬停验证；多显示器/混合 DPI 下的指针坐标与浮窗锚点；无 TextPattern 的阅读器仍走手动粘贴。
+- 2026-12-16：`tests/hover_tests.cpp` 已加入 `CMakeLists.txt` 与 CTest（测试名 `hover`），`scripts/build.ps1` 全量构建与 CTest 11/11 通过。
+- 2026-12-16（探针）：Edge 159 / Chrome 159 独立配置打开 `tests/fixtures/reading.html`，用 `SetCursorPos` 把指针移到 `trying` 上、无选区时调用 `ReaderProbe.exe --fixture`：新建浏览器未启用完整无障碍时第一次返回「请先选中文字」，Chrome 不重启第 2 次起成功；带 `--force-renderer-accessibility` 首次即成功（Edge 37.97 ms、Chrome 49.31 ms），取到 `trying` 与前后句语境。
+- 尚未完成：真人鼠标悬停后按热键的端到端；Rodel Reader WebView2 悬停（当前环境未找到安装）；多显示器/混合 DPI 下的指针坐标与浮窗锚点；无 TextPattern 的阅读器仍走手动粘贴。
 
 ## 接入位置
 
