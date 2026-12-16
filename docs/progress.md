@@ -62,3 +62,11 @@
 
 - 请用户实际试用一次的路径：运行 `build\Release\ReadingAssistant.exe`（或重新 `.\scripts\build.ps1`），在 Edge/Chrome 里划词后按 `Ctrl+Alt+Q`；配置在 `%APPDATA%\ReadingAssistant\config.json`，日志在 `%LOCALAPPDATA%\ReadingAssistant\app.log`。
 - 根据反馈修交互问题；补托盘/手动/取消/固定的真实交互验证；再扩兼容性矩阵与 130 条测试集。
+
+## 2026-12-16 · Phase 2 动态语境：按需取前后邻句（已实现，待实测）
+
+- `core/selection.cpp` 的 `locate()` 在定位当前句后按规则带入相邻句：句首为指代/连接词（he/she/it/this/that/but/however/in contrast 等）或长句含指代与逻辑连接词 → 前一句；句尾为冒号/破折号/省略号 → 后一句；被截断的邻句不用。上下文总 UTF-8 仍 ≤1280，先保留当前句，再依次尝试前一句、后一句，超出即舍弃。
+- `Snapshot` 新增 `sentence` 区间与 `Level::Full`（标签「完整语境」）；载荷在 `原句：` 后追加 `前一句：` / `后一句：`，不增加推理调用，提示词模板未改。
+- 浮窗：Full 时展示「上下文」按钮预览展开后的语境，「分析整句」保留邻句，手动查询预填当前句。
+- 验证：`.\scripts\build.ps1` 3/3（selection / app / project）；`ReaderAsk --payload-only` 核对 `A bird rose. She saw him [duck] as a duck flew past.`（repeated + 前一句）与 `The door was locked. She turned the [handle] slowly.`（word + 前一句）。
+- 未验证：真实 Edge 取词下的展开、多句语境下的模型答案质量（基准案例均为单句，未复测）。详见 [实施决策](decisions.md)「动态语境」。这一步由 Alma 在对话中直接完成，未走看板卡片。

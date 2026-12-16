@@ -74,6 +74,38 @@ int main() {
               maxTokens(Mode::Sentence) == 384);
     }
 
+    // --- dynamic context payloads (requirement 3.3) ---
+    {
+        auto s = manual(L"handle", L"The door was locked. She turned the handle slowly. Nobody answered.");
+        CHECK(s.snapshot.level == Level::Full);
+        CHECK(payloadOf(s.snapshot) ==
+              "word|原句：She turned the 【handle】 slowly.\n前一句：The door was locked.");
+        // Switching to whole-sentence analysis keeps the neighbor context.
+        Snapshot whole = s.snapshot;
+        whole.selected = Text(sentenceView(s.snapshot));
+        whole.span = s.snapshot.sentence;
+        whole.mode = Mode::Sentence;
+        CHECK(payloadOf(whole) ==
+              "sentence|整句：She turned the handle slowly.\n前一句：The door was locked.");
+
+        auto n = manual(L"following", L"Consider the following:\n\nShe gave him the book.");
+        CHECK(n.snapshot.level == Level::Full);
+        CHECK(payloadOf(n.snapshot) ==
+              "word|原句：Consider the 【following】:\n后一句：She gave him the book.");
+
+        auto r = manual(L"duck", L"A bird rose. She saw him duck as a duck flew past.", Span{25, 29});
+        CHECK(r.snapshot.level == Level::Full);
+        CHECK(payloadOf(r.snapshot) ==
+              "repeated|原句：She saw him 【duck】 as a duck flew past.\n局部片段：him 【duck】 as"
+              "\n前一句：A bird rose.");
+
+        // Neighbor text is escaped like the original sentence.
+        auto e = manual(L"book", L"He wrote <x> and 【y】. She read the book.");
+        CHECK(e.snapshot.level == Level::Full);
+        CHECK(payloadOf(e.snapshot) ==
+              "word|原句：She read the 【book】.\n前一句：He wrote ＜x＞ and ［y］.");
+    }
+
     // --- prompt templates ---
     {
         PromptSet set;

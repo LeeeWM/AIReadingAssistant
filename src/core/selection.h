@@ -20,9 +20,18 @@ struct Snapshot {
     Span span;
     Level level{Level::None};
     Mode mode{Mode::Word};
+    // When level == Full, the current sentence inside context (UTF-16, end exclusive).
+    Span sentence{};
     bool aligned() const;
     bool operator==(const Snapshot&) const = default;
 };
+// The sentence that holds the selection: a slice of context when Full, context itself otherwise.
+inline View sentenceView(const Snapshot& s) {
+    if (s.level == Level::Full && s.sentence.start <= s.sentence.end &&
+        s.sentence.end <= s.context.size())
+        return View(s.context).substr(s.sentence.start, s.sentence.end - s.sentence.start);
+    return View(s.context);
+}
 struct Selection {
     Issue issue{Issue::Empty};
     Snapshot snapshot{};

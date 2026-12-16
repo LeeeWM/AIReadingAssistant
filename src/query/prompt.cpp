@@ -64,6 +64,17 @@ bool preposition(View token) {
 std::string modeName(Mode m) {
     return m == Mode::Word ? "word" : m == Mode::Phrase ? "phrase" : "sentence";
 }
+
+// Neighboring sentences held by a Full snapshot, one line each and outside the 【】 sentence.
+std::string neighborSuffix(const Snapshot& snapshot) {
+    const View all = snapshot.context;
+    const View previous = trim(all.substr(0, snapshot.sentence.start));
+    const View following = trim(all.substr(snapshot.sentence.end));
+    std::string out;
+    if (!previous.empty()) out += "\n前一句：" + escapePayload(previous);
+    if (!following.empty()) out += "\n后一句：" + escapePayload(following);
+    return out;
+}
 } // namespace
 
 bool loadPrompts(const Text& dir, PromptSet* out, std::string* error) {
@@ -135,12 +146,21 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
     }
     const View context = snapshot.context;
     const View selected = snapshot.selected;
-    const View left = context.substr(0, snapshot.span.start);
-    const View right = context.substr(snapshot.span.end);
+    const bool full = snapshot.level == Level::Full &&
+        snapshot.sentence.start <= snapshot.sentence.end &&
+        snapshot.sentence.end <= snapshot.context.size() &&
+        snapshot.span.start >= snapshot.sentence.start && snapshot.span.end <= snapshot.sentence.end;
+    const size_t base = full ? snapshot.sentence.start : 0;
+    const View sentence = full
+        ? context.substr(snapshot.sentence.start, snapshot.sentence.end - snapshot.sentence.start)
+        : context;
+    const View left = sentence.substr(0, snapshot.span.start - base);
+    const View right = sentence.substr(snapshot.span.end - base);
+    const std::string neighbors = full ? neighborSuffix(snapshot) : std::string();
     std::string target = "【" + escapePayload(selected) + "】";
 
     if (snapshot.mode == Mode::Sentence && left.empty() && right.empty()) {
-        out.payload = "整句：" + escapePayload(selected);
+        out.payload = "整句：" + escapePayload(selected) + neighbors;
     } else if (snapshot.level == Level::None) {
         out.templateName = snapshot.mode == Mode::Sentence ? "sentence" : "ambiguous";
         out.payload = "无语境，选中内容：" + escapePayload(selected);
@@ -162,6 +182,7 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
                    selected.find_first_of(L"“”\"") != View::npos) {
             out.templateName = "dialogue";
         }
+        out.payload += neighbors;
     }
     return out;
 }

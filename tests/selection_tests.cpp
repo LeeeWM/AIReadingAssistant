@@ -9,9 +9,14 @@ int main() {
     auto first = manual(L"duck", surrounding, Span{25,29});
     auto second = manual(L"duck", surrounding, Span{35,39});
     CHECK(first && second);
-    CHECK(first.snapshot.span == Span{12,16});
-    CHECK(second.snapshot.span == Span{22,26});
-    CHECK(first.snapshot.context == ducks && second.snapshot.context == ducks);
+    // The sentence starts with "She", so the previous sentence is pulled in as context.
+    const Text expanded = L"A bird rose. She saw him duck as a duck flew past.";
+    CHECK(first.snapshot.span == Span{25,29});
+    CHECK(second.snapshot.span == Span{35,39});
+    CHECK(first.snapshot.context == expanded && second.snapshot.context == expanded);
+    CHECK(first.snapshot.level == Level::Full && second.snapshot.level == Level::Full);
+    CHECK(sentenceView(first.snapshot) == ducks);
+    CHECK(first.snapshot.sentence == Span{13,50});
     CHECK(first.snapshot.aligned() && second.snapshot.aligned());
     CHECK(first.snapshot != second.snapshot);
     CHECK(manual(L"duck", ducks).issue == Issue::Ambiguous);
@@ -37,8 +42,54 @@ int main() {
                           L"“It is gold,” she said.", L"We saw... gold everywhere.",
                           L"He found gold in the inter-\nnational exhibit."}) {
         auto selection = manual(L"gold", L"Another clue. " + Text(sentence) + L" Next.");
-        CHECK(selection.snapshot.context == sentence);
+        CHECK(sentenceView(selection.snapshot) == sentence);
         CHECK(selection.snapshot.aligned());
+    }
+    // Dynamic context (requirement 3.3): simple rules pull a neighbor only when it helps.
+    {
+        const Text passage = L"The door was locked. She turned the handle slowly. Nobody answered.";
+        auto s = manual(L"handle", passage);
+        CHECK(s.snapshot.level == Level::Full);
+        CHECK(s.snapshot.context == L"The door was locked. She turned the handle slowly.");
+        CHECK(sentenceView(s.snapshot) == L"She turned the handle slowly.");
+        const size_t at = passage.find(L"handle");
+        CHECK(s.snapshot.span == Span{at, at + 6});
+        CHECK(s.snapshot.aligned());
+        const Text plain = L"The door was locked. Nobody answered. The handle was cold.";
+        auto p = manual(L"handle", plain);
+        CHECK(p.snapshot.level == Level::Sentence);
+        CHECK(p.snapshot.context == L"The handle was cold.");
+        CHECK(p.snapshot.aligned());
+        // A trailing colon asks for the sentence that explains it (paragraph break keeps them apart).
+        const Text listing = L"Consider the following:\n\nShe gave him the book.";
+        auto n = manual(L"following", listing);
+        CHECK(n.snapshot.level == Level::Full);
+        CHECK(n.snapshot.context == listing);
+        CHECK(sentenceView(n.snapshot) == L"Consider the following:");
+    }
+    {
+        // Budget: a far neighbor that does not fit is dropped; the current sentence is kept.
+        const Text longPrev = Text(1260, L'a') + L". She looked at the bank.";
+        auto s = manual(L"bank", longPrev);
+        CHECK(s.snapshot.level == Level::Sentence);
+        CHECK(s.snapshot.context == L"She looked at the bank.");
+        CHECK(s.snapshot.aligned());
+    }
+    {
+        // Long sentences gain the previous sentence when they lean on anaphora or connectives.
+        const Text longSentence = L"Although the experiment had failed, it showed that the theory would hold.";
+        CHECK(classify(longSentence) == Mode::Sentence);
+        const Text lead = L"We kept the notes. ";
+        auto s = locate(longSentence, lead + longSentence,
+                        {lead.size(), lead.size() + longSentence.size()});
+        CHECK(s.snapshot.level == Level::Full);
+        CHECK(s.snapshot.context == lead + longSentence);
+        CHECK(sentenceView(s.snapshot) == longSentence);
+        const Text plainSentence = L"A fact changed.";
+        auto plain = locate(plainSentence, lead + plainSentence,
+                            {lead.size(), lead.size() + plainSentence.size()});
+        CHECK(plain.snapshot.level == Level::Sentence);
+        CHECK(plain.snapshot.context == plainSentence);
     }
     CHECK(manual(L"trying", L"She found his attitude rather trying.").snapshot.mode == Mode::Word);
     CHECK(classify(L"can't") == Mode::Word);

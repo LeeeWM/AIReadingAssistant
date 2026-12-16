@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cwctype>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace reader {
 static_assert(sizeof(wchar_t) == 2);
@@ -71,6 +73,95 @@ size_t boundary(View text, size_t i) {
         if (k < text.size() && iswlower(text[k])) return 0;
     }
     return j;
+}
+
+std::vector<std::pair<size_t, size_t>> sentences(View text) {
+    std::vector<std::pair<size_t, size_t>> out;
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto next = boundary(text, i);
+        if (!next) continue;
+        out.emplace_back(start, next);
+        start = next;
+    }
+    if (start < text.size()) out.emplace_back(start, text.size());
+    return out;
+}
+
+bool terminated(View text, std::pair<size_t, size_t> span) {
+    for (size_t i = span.first; i < span.second; ++i)
+        if (boundary(text, i) == span.second) return true;
+    return false;
+}
+
+std::vector<std::wstring> words(View text) {
+    std::vector<std::wstring> out;
+    std::wstring current;
+    for (wchar_t c : text) {
+        if (iswalpha(c) || c == L'\'' || c == L'’') current += static_cast<wchar_t>(towlower(c));
+        else if (!current.empty()) {
+            out.push_back(std::move(current));
+            current.clear();
+        }
+    }
+    if (!current.empty()) out.push_back(std::move(current));
+    return out;
+}
+
+template <size_t N>
+bool anyWord(const std::vector<std::wstring>& words, const wchar_t* (&set)[N]) {
+    for (const auto& w : words)
+        for (size_t i = 0; i < N; ++i)
+            if (w == set[i]) return true;
+    return false;
+}
+
+bool firstWordLeansBack(View sentence) {
+    const auto ws = words(sentence);
+    if (ws.empty()) return false;
+    static const wchar_t* kAnaphora[] = {
+        L"he", L"she", L"it", L"they", L"them", L"their", L"theirs", L"his", L"her", L"hers",
+        L"its", L"him", L"this", L"that", L"these", L"those", L"such", L"we", L"us", L"our",
+        L"ours"};
+    static const wchar_t* kConnectives[] = {
+        L"however", L"but", L"yet", L"so", L"therefore", L"thus", L"hence", L"moreover",
+        L"furthermore", L"nevertheless", L"nonetheless", L"instead", L"otherwise", L"meanwhile",
+        L"besides", L"also", L"consequently", L"accordingly", L"similarly", L"likewise",
+        L"still", L"then"};
+    const std::wstring& first = ws.front();
+    for (View a : kAnaphora) if (first == a) return true;
+    for (View a : kConnectives) if (first == a) return true;
+    Text lower;
+    for (wchar_t c : trim(sentence)) lower += static_cast<wchar_t>(towlower(c));
+    for (View m : {L"in contrast", L"on the other hand", L"for example", L"for instance",
+                   L"in addition", L"as a result", L"that is", L"in other words",
+                   L"at the same time", L"by contrast", L"in short"})
+        if (lower.starts_with(m)) return true;
+    return false;
+}
+
+bool leansBack(View sentence, Mode mode) {
+    if (firstWordLeansBack(sentence)) return true;
+    if (mode != Mode::Sentence) return false;
+    static const wchar_t* kInside[] = {
+        L"he", L"she", L"it", L"they", L"them", L"their", L"theirs", L"his", L"her", L"hers",
+        L"its", L"him", L"this", L"that", L"these", L"those", L"such", L"which", L"who",
+        L"whom", L"whose", L"however", L"therefore", L"thus", L"moreover", L"nevertheless",
+        L"nonetheless", L"instead", L"otherwise", L"consequently", L"accordingly", L"because",
+        L"although", L"though", L"whereas", L"unless"};
+    return anyWord(words(sentence), kInside);
+}
+
+bool continuesNext(View sentence) {
+    const View s = trim(sentence);
+    if (s.empty()) return false;
+    const wchar_t c = s.back();
+    if (c == L':' || c == L'：' || c == L'—' || c == L'–' || c == L'…') return true;
+    return s.size() >= 2 && s.ends_with(L"..");
+}
+
+size_t utf8Size(View text) {
+    try { return utf8(text).size(); } catch (const std::invalid_argument&) { return SIZE_MAX; }
 }
 } // namespace
 
@@ -148,13 +239,60 @@ Selection locate(View selected, View context, Span p, bool leftClipped, bool rig
     if (!completeLeft || !completeRight) return fallback;
     while (left < p.start && space(context[left])) ++left;
     while (right > p.end && space(context[right-1])) --right;
-    const auto piece = context.substr(left, right-left);
+    const size_t sentenceLeft = left, sentenceRight = right;
+    const Text sentenceText(context.substr(sentenceLeft, sentenceRight - sentenceLeft));
+    const Mode mode = fallback.snapshot.mode;
+    if (utf8Size(sentenceText) > maxContextBytes) return fallback;
+
+    // Requirement 3.3: simple text rules decide whether a neighboring sentence is needed.
+    const auto spans = sentences(context);
+    size_t index = 0;
+    bool found = false;
+    for (size_t k = 0; k < spans.size(); ++k) {
+        if (spans[k].first <= sentenceLeft && sentenceLeft < spans[k].second) {
+            index = k;
+            found = true;
+        }
+    }
+    View previous, following;
+    size_t previousStart = sentenceLeft, followingEnd = sentenceRight;
+    bool previousComplete = false, followingComplete = false;
+    if (found && index > 0) {
+        previousStart = spans[index - 1].first;
+        // A clipped window may begin in the middle of the first visible sentence.
+        previousComplete = !leftClipped || index >= 2;
+        if (previousComplete)
+            previous = trim(context.substr(previousStart, spans[index - 1].second - previousStart));
+    }
+    if (found && index + 1 < spans.size()) {
+        const auto next = spans[index + 1];
+        followingComplete = terminated(context, next) || !rightClipped;
+        followingEnd = next.second;
+        if (followingComplete) following = trim(context.substr(next.first, next.second - next.first));
+    }
+    const bool wantPrevious = found && previousComplete && !previous.empty() && leansBack(sentenceText, mode);
+    const bool wantNext = found && followingComplete && !following.empty() && continuesNext(sentenceText);
+    auto fits = [&](size_t from, size_t to) {
+        return to <= context.size() && utf8Size(context.substr(from, to - from)) <= maxContextBytes;
+    };
+    size_t newLeft = sentenceLeft, newRight = sentenceRight;
+    bool expanded = false;
+    if (wantPrevious && fits(previousStart, sentenceRight)) {
+        newLeft = previousStart;
+        expanded = true;
+        if (wantNext && fits(newLeft, followingEnd)) newRight = followingEnd;
+    } else if (wantNext && fits(sentenceLeft, followingEnd)) {
+        newRight = followingEnd;
+        expanded = true;
+    }
+    while (newLeft < p.start && space(context[newLeft])) ++newLeft;
+    while (newRight > p.end && space(context[newRight-1])) --newRight;
+    const auto piece = context.substr(newLeft, newRight - newLeft);
     if (piece.find(L'\0') != View::npos || piece.find(L'\f') != View::npos) return fallback;
-    try {
-        if (utf8(piece).size() > maxContextBytes) return fallback;
-    } catch (const std::invalid_argument&) { return fallback; }
-    Snapshot result{Text(selected), Text(piece), {p.start-left, p.end-left},
-                    Level::Sentence, fallback.snapshot.mode};
+    if (utf8Size(piece) > maxContextBytes) return fallback;
+    const Span focused{sentenceLeft - newLeft, std::min(sentenceRight, newRight) - newLeft};
+    Snapshot result{Text(selected), Text(piece), {p.start - newLeft, p.end - newLeft},
+                    expanded ? Level::Full : Level::Sentence, mode, focused};
     if (!result.aligned()) return {Issue::Mismatch};
     if (trim(piece) == trim(selected) && result.mode != Mode::Sentence) return fallback;
     return {Issue::Ok, std::move(result)};

@@ -20,6 +20,18 @@
 
 两份 GGUF 均经本机 SHA-256 与发布文件 LFS 元数据比对。模型架构 qwen35、32 个块、量化格式版本 2，内置模板都有 `enable_thinking` 和思考标记，模板 SHA-256 同为 `7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67`。可用 `python benchmarks/inspect_gguf.py --hash 文件名` 复核。提示词和模型文件均采用 UTF-8 相关接口处理，Windows 选区和窗口内使用 UTF-16。
 
+## 动态语境（2026-12-16）
+
+- **断句沿用** `core/selection.cpp` 的 `boundary()`，不为动态语境新增推理调用；`locate()` 在定位当前句后按简单文本规则决定是否带入相邻句：
+  - 当前句以指代或连接词开头（he/she/it/they/them/this/that/these/those/such/but/however/therefore/thus 等，或 `in contrast`、`for example`、`on the other hand` 等多词短语）→ 带入前一句。
+  - 长句模式（`Mode::Sentence`）句内出现指代或逻辑连接词（含 which/who/because/although 等）→ 带入前一句。
+  - 当前句以冒号、破折号或省略号收尾（多为段落/列表/对话被换行断开）→ 带入后一句；其余情况不带后文，文学文本避免剧透。
+  - 只有两侧都完整（未被 640 字窗口截断）的邻句才采用。
+- **预算**：采用上下文总 UTF-8 仍 ≤ `maxContextBytes`（1280）。先保留当前句；超限时先丢后一句、再丢前一句；当前句自身超限仍降级为无语境。
+- **数据与载荷**：`Snapshot` 新增 `sentence`（`Level::Full` 时当前句在 `context` 中的 UTF-16 区间，`sentenceView()` 取切片）；`span` 仍是目标在 `context` 中的位置。模型输入为 `原句：…【目标】…` 后依次追加 `前一句：…` / `后一句：…`（仅 Full 时，邻居原文同样做标记转义）；`repeated/idiom/dialogue` 的判定只看当前句。提示词模板未改，版本仍为 `c4d93f90b042`，含邻句样本尚未做基准与语义复核。
+- **界面**：级别标签按实际语境显示「完整语境」；Full 时原句按钮显示为「上下文」（预览 `context` 并标出目标）；「分析整句」保留邻句语境；手动查询预填当前句。
+- **验证**：`.\scripts\build.ps1` 3/3 通过（selection / app / project）；`ReaderAsk.exe --text "A book…" --payload-only` 核对两组展开载荷。未验证：真实阅读软件里的取词展开（Edge 端到端未重跑）、多句语境下的模型答案质量。
+
 ## Phase 1 原型（2026-12-16）
 
 - **进程内结构**：单 exe + 隐藏宿主窗口（托盘、`WM_HOTKEY`、前台事件挂钩）+ 自绘浮窗；一个工作线程独占取词、模型进程与流式请求，通过 `PostMessage` 的 `Update` 结构把 generation `id` 带回 UI；UI 只接受 `id == currentId()` 的更新，新请求、取消、失焦都会递增 generation 让旧流退出。

@@ -128,7 +128,8 @@ std::wstring Popup::levelText() const {
 }
 
 bool Popup::hasContextExtra() const {
-    return haveSnapshot_ && snapshot_.level == Level::Sentence &&
+    return haveSnapshot_ &&
+           (snapshot_.level == Level::Sentence || snapshot_.level == Level::Full) &&
            snapshot_.context.size() > snapshot_.selected.size();
 }
 
@@ -159,7 +160,10 @@ std::vector<std::pair<int, std::wstring>> Popup::footerButtons() const {
         if (haveSnapshot_) buttons.emplace_back(int(CmdRetry), L"重试");
         if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
     } else if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
-    if (hasContextExtra()) buttons.emplace_back(int(CmdContext), contextOpen_ ? L"收起" : L"原句");
+    if (hasContextExtra())
+        buttons.emplace_back(int(CmdContext),
+                             contextOpen_ ? L"收起"
+                                          : (snapshot_.level == Level::Full ? L"上下文" : L"原句"));
     buttons.emplace_back(int(CmdManual), L"手动");
     buttons.emplace_back(int(CmdPin), pinned_ ? L"已固定" : L"固定");
     buttons.emplace_back(int(CmdClose), L"关闭");
@@ -468,7 +472,10 @@ void Popup::paint(HDC target) {
             const int cmd = L.hits[i].cmd;
             std::wstring label;
             switch (cmd) {
-            case CmdContext: label = contextOpen_ ? L"收起" : L"原句"; break;
+            case CmdContext:
+                label = contextOpen_ ? L"收起"
+                                     : (snapshot_.level == Level::Full ? L"上下文" : L"原句");
+                break;
             case CmdCopy: label = L"复制"; break;
             case CmdStop: label = L"停止"; break;
             case CmdRetry: label = L"重试"; break;
@@ -534,8 +541,8 @@ void Popup::execute(int cmd) {
     case CmdPin: pinned_ = !pinned_; refresh(); break;
     case CmdClose: hide(); break;
     case CmdManual:
-        if (haveSnapshot_)
-            openManual(snapshot_.selected, snapshot_.level == Level::Sentence ? snapshot_.context : L"", L"");
+        if (haveSnapshot_ && snapshot_.level != Level::None)
+            openManual(snapshot_.selected, std::wstring(sentenceView(snapshot_)), L"");
         else openManual(L"", L"", L"");
         break;
     case CmdRun: runManual(); break;
@@ -547,11 +554,18 @@ void Popup::execute(int cmd) {
 void Popup::switchMode(Mode mode) {
     if (!haveSnapshot_ || !controller_) return;
     Snapshot next = snapshot_;
-    if (mode == Mode::Sentence && snapshot_.level == Level::Sentence &&
-        snapshot_.selected != snapshot_.context) {
+    const bool located = snapshot_.level == Level::Sentence || snapshot_.level == Level::Full;
+    const std::wstring sentence(sentenceView(snapshot_));
+    if (mode == Mode::Sentence && located && snapshot_.selected != sentence) {
         // "Analyse the whole sentence": the target becomes the captured sentence itself.
-        next.selected = snapshot_.context;
-        next.span = {0, snapshot_.context.size()};
+        next.selected = sentence;
+        if (snapshot_.level == Level::Full) {
+            next.span = snapshot_.sentence;   // keep the neighbor sentences as context
+        } else {
+            next.context = sentence;
+            next.span = {0, sentence.size()};
+            next.sentence = {0, sentence.size()};
+        }
         next.mode = Mode::Sentence;
     } else {
         next.mode = mode;
