@@ -1,0 +1,142 @@
+#include "check.h"
+#include "core/json.h"
+#include "core/sse.h"
+#include "query/prompt.h"
+
+using namespace reader;
+
+static std::string payloadOf(const Snapshot& s, const std::string& = {}) {
+    const auto request = buildPayload(s);
+    return request.templateName + "|" + request.payload;
+}
+
+int main() {
+    // --- prompt building must equal benchmarks/run.py fixture() ---
+    {
+        auto s = manual(L"trying", L"She found his attitude rather trying.");
+        CHECK(payloadOf(s.snapshot, "") == "word|原句：She found his attitude rather 【trying】.");
+        CHECK(s.snapshot.span == Span{30, 36});
+
+        s = manual(L"granted", L"He took her silence for granted.");
+        CHECK(payloadOf(s.snapshot, "") == "idiom|原句：He took her silence for 【granted】.");
+        CHECK(s.snapshot.span == Span{24, 31});
+
+        const Text ducks = L"She saw him duck as a duck flew past.";
+        s = manual(L"duck", ducks, Span{12, 16});
+        CHECK(payloadOf(s.snapshot, "") ==
+              "repeated|原句：She saw him 【duck】 as a duck flew past.\n局部片段：him 【duck】 as");
+        CHECK(buildPayload(s.snapshot).start == 12 && buildPayload(s.snapshot).end == 16);
+        s = manual(L"duck", ducks, Span{22, 26});
+        CHECK(payloadOf(s.snapshot, "") ==
+              "repeated|原句：She saw him duck as a 【duck】 flew past.\n局部片段：a 【duck】 flew");
+
+        s = manual(L"for granted", L"He took her silence for granted.");
+        CHECK(payloadOf(s.snapshot, "") == "phrase|原句：He took her silence 【for granted】.");
+
+        const Text proposal = L"The proposal that the reviewers had rejected was adopted after the evidence changed.";
+        s = manual(proposal, proposal);
+        CHECK(s.issue == Issue::Ok);
+        CHECK(payloadOf(s.snapshot, "") == "sentence|整句：The proposal that the reviewers had rejected was adopted after the evidence changed.");
+
+        s = manual(L"“How thoughtful,”", L"“How thoughtful,” she said, looking at the empty envelope.");
+        CHECK(payloadOf(s.snapshot, "") == "dialogue|原句：【“How thoughtful,”】 she said, looking at the empty envelope.");
+
+        s = manual(L"validity", L"By validity we mean that the conclusion follows from the premises.");
+        CHECK(payloadOf(s.snapshot, "") == "idiom|原句：By 【validity】 we mean that the conclusion follows from the premises.");
+
+        s = manual(L"bank", L"She sat on the bank and watched the current.");
+        CHECK(payloadOf(s.snapshot, "") == "word|原句：She sat on the 【bank】 and watched the current.");
+
+        s = bare(L"charge");
+        CHECK(payloadOf(s.snapshot, "") == "ambiguous|无语境，选中内容：charge");
+        auto snap = s.snapshot;
+        snap.mode = Mode::Sentence;
+        CHECK(payloadOf(snap, "") == "sentence|整句：charge");
+
+        // Markers inside the original text must be neutralised, including angle brackets.
+        CHECK(escapePayload(L"a<b>【c】") == "a＜b＞［c］");
+        snap = bare(L"use <b> tags").snapshot;
+        CHECK(buildPayload(snap).payload == "无语境，选中内容：use ＜b＞ tags");
+
+        // Long words that merely contain the selection are not repeats.
+        s = locate(L"duct", L"The conduct went.", {7, 11});
+        CHECK(s.issue == Issue::Ok);
+        CHECK(buildPayload(s.snapshot).templateName == "word");
+        // "holds" must not count as a repeat of "hold".
+        s = locate(L"hold", L"She holds it; they hold on.", {19, 23});
+        CHECK(s.issue == Issue::Ok);
+        CHECK(buildPayload(s.snapshot).templateName == "word");
+        s = locate(L"duck", L"One duck met two duck.", {17, 21});
+        CHECK(s.issue == Issue::Ok);
+        CHECK(buildPayload(s.snapshot).templateName == "repeated");
+
+        CHECK(maxTokens(Mode::Word) == 96 && maxTokens(Mode::Phrase) == 128 &&
+              maxTokens(Mode::Sentence) == 384);
+    }
+
+    // --- prompt templates ---
+    {
+        PromptSet set;
+        std::string error;
+        CHECK(loadPrompts(L"prompts", &set, &error));
+        CHECK(!set.common.empty() && !set.word.empty() && !set.repeated.empty());
+        CHECK(systemPrompt(set, "word") == set.common + "\n" + set.word);
+        CHECK(systemPrompt(set, "repeated") == set.common + "\n" + set.repeated);
+        CHECK(systemPrompt(set, "nope").empty());
+        PromptSet missing;
+        CHECK(!loadPrompts(L"prompts-missing", &missing, &error) && error == "missing prompt template");
+    }
+
+    // --- SSE splitting ---
+    {
+        SseParser p;
+        p.feed("event: message\ndata: {\"a\":1}\n\n: ping\ndata: x\r\ndata: y\r\n\r\ndata: [DONE]\n\n");
+        auto events = p.take();
+        CHECK(events.size() == 3);
+        CHECK(events[0] == "{\"a\":1}" && events[1] == "x\ny" && events[2] == "[DONE]");
+        p.feed("da");
+        p.feed("ta: hi\n");
+        p.feed("\n");
+        events = p.take();
+        CHECK(events.size() == 1 && events[0] == "hi");
+        p.feed("data: unfinished\n");
+        CHECK(p.take().empty());
+        p.feed("\n");
+        CHECK(p.take().size() == 1);
+    }
+
+    // --- JSON ---
+    {
+        auto v = json::parse(R"({"choices":[{"delta":{"content":"你好"},"finish_reason":null}],"usage":{"completion_tokens":12}})");
+        CHECK(v && v->isObject());
+        const auto* choices = v->find("choices");
+        CHECK(choices && choices->isArray() && choices->at(0));
+        const auto* delta = choices->at(0)->find("delta");
+        CHECK(delta && delta->find("content")->string == "你好");
+        CHECK(choices->at(0)->find("finish_reason")->isNull());
+        CHECK(v->find("usage")->find("completion_tokens")->number == 12);
+
+        auto esc = json::parse(R"({"s":"\u4f60\u597d\ud83e\udd86\n"})");
+        CHECK(esc && esc->find("s")->string == "你好🦆\n");
+        auto bad = json::parse(R"({"a":})");
+        CHECK(!bad && !json::parse("{\"a\":1} x") && !json::parse("[1,]"));
+        auto num = json::parse("[-1.5e2, true, false]");
+        CHECK(num && num->at(0)->number == -150 && num->at(1)->boolean && !num->at(2)->boolean);
+
+        CHECK(json::quote("a\"b\\c\n中") == "\"a\\\"b\\\\c\\n中\"");
+        json::Value obj;
+        obj.kind = json::Value::Kind::Object;
+        json::Value s;
+        s.kind = json::Value::Kind::String;
+        s.string = "x";
+        obj.object.emplace_back("k", s);
+        json::Value n;
+        n.kind = json::Value::Kind::Number;
+        n.number = 20;
+        obj.object.emplace_back("n", n);
+        CHECK(json::serialize(obj) == "{\"k\":\"x\",\"n\":20}");
+    }
+
+    std::cout << checks << " app checks passed\n";
+    return 0;
+}

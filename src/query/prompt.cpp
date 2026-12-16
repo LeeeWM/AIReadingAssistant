@@ -1,0 +1,168 @@
+#include "query/prompt.h"
+#include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+
+namespace reader {
+namespace {
+std::string readTrimmed(const std::filesystem::path& path, bool& ok) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { ok = false; return {}; }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    size_t a = 0, b = text.size();
+    while (a < b && isSpace(static_cast<unsigned char>(text[a]))) ++a;
+    while (b > a && isSpace(static_cast<unsigned char>(text[b - 1]))) --b;
+    return text.substr(a, b - a);
+}
+
+bool boundaryAt(View hay, size_t k) {
+    auto word = [](wchar_t c) { return iswalnum(c) || c == L'_'; };
+    const bool before = k < hay.size() ? word(hay[k]) : false;
+    const bool prior = k > 0 ? word(hay[k - 1]) : false;
+    return before != prior;
+}
+
+std::wstring lower(View s) {
+    std::wstring out(s);
+    for (auto& c : out) c = static_cast<wchar_t>(towlower(c));
+    return out;
+}
+
+// Same test as re.search(r"\b" + word + r"\b", hay, re.I) for ordinary selections.
+bool containsWord(View word, View hay) {
+    if (word.empty()) return false;
+    const std::wstring needle = lower(word), text = lower(hay);
+    for (size_t p = text.find(needle); p != std::wstring::npos; p = text.find(needle, p + 1)) {
+        if (boundaryAt(text, p) && boundaryAt(text, p + needle.size())) return true;
+    }
+    return false;
+}
+
+std::vector<View> tokens(View s) {
+    std::vector<View> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && iswspace(s[i])) ++i;
+        const size_t start = i;
+        while (i < s.size() && !iswspace(s[i])) ++i;
+        if (i > start) out.push_back(s.substr(start, i - start));
+    }
+    return out;
+}
+
+bool preposition(View token) {
+    const std::wstring t = lower(token);
+    for (View p : {L"at", L"by", L"in", L"on", L"with", L"to", L"for", L"of", L"from", L"out",
+                   L"into", L"off"})
+        if (t == p) return true;
+    return false;
+}
+
+std::string modeName(Mode m) {
+    return m == Mode::Word ? "word" : m == Mode::Phrase ? "phrase" : "sentence";
+}
+} // namespace
+
+bool loadPrompts(const Text& dir, PromptSet* out, std::string* error) {
+    const std::filesystem::path root(dir);
+    std::pair<const wchar_t*, std::string*> fields[] = {
+        {L"common", &out->common}, {L"word", &out->word}, {L"phrase", &out->phrase},
+        {L"sentence", &out->sentence}, {L"ambiguous", &out->ambiguous}, {L"dialogue", &out->dialogue},
+        {L"idiom", &out->idiom}, {L"repeated", &out->repeated}};
+    for (const auto& [name, slot] : fields) {
+        bool ok = true;
+        *slot = readTrimmed(root / (std::wstring(name) + L".txt"), ok);
+        if (!ok || slot->empty()) {
+            if (error) *error = "missing prompt template";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string systemPrompt(const PromptSet& set, std::string_view templateName) {
+    const std::string* part = nullptr;
+    if (templateName == "word") part = &set.word;
+    else if (templateName == "phrase") part = &set.phrase;
+    else if (templateName == "sentence") part = &set.sentence;
+    else if (templateName == "ambiguous") part = &set.ambiguous;
+    else if (templateName == "dialogue") part = &set.dialogue;
+    else if (templateName == "idiom") part = &set.idiom;
+    else if (templateName == "repeated") part = &set.repeated;
+    else if (templateName == "common") return set.common;
+    if (!part) return {};
+    return set.common + "\n" + *part;
+}
+
+std::string escapePayload(View text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (wchar_t c : text) {
+        switch (c) {
+        case 0x3010: out += 0xFF3B; break; // 【 -> ［
+        case 0x3011: out += 0xFF3D; break; // 】 -> ］
+        case L'<': out += 0xFF1C; break;
+        case L'>': out += 0xFF1E; break;
+        default: out += c;
+        }
+    }
+    try {
+        return utf8(out);
+    } catch (...) {
+        return {};
+    }
+}
+
+int maxTokens(Mode mode) {
+    return mode == Mode::Word ? 96 : mode == Mode::Phrase ? 128 : 384;
+}
+
+PromptRequest buildPayload(const Snapshot& snapshot) {
+    PromptRequest out;
+    out.templateName = modeName(snapshot.mode);
+    out.mode = snapshot.mode;
+    out.start = snapshot.span.start;
+    out.end = snapshot.span.end;
+    if (!snapshot.aligned()) {
+        out.payload = "无语境，选中内容：" + escapePayload(snapshot.selected);
+        out.templateName = snapshot.mode == Mode::Sentence ? "sentence" : "ambiguous";
+        out.start = 0;
+        out.end = snapshot.selected.size();
+        return out;
+    }
+    const View context = snapshot.context;
+    const View selected = snapshot.selected;
+    const View left = context.substr(0, snapshot.span.start);
+    const View right = context.substr(snapshot.span.end);
+    std::string target = "【" + escapePayload(selected) + "】";
+
+    if (snapshot.mode == Mode::Sentence && left.empty() && right.empty()) {
+        out.payload = "整句：" + escapePayload(selected);
+    } else if (snapshot.level == Level::None) {
+        out.templateName = snapshot.mode == Mode::Sentence ? "sentence" : "ambiguous";
+        out.payload = "无语境，选中内容：" + escapePayload(selected);
+    } else {
+        out.payload = "原句：" + escapePayload(left) + target + escapePayload(right);
+        std::wstring hay(left);
+        hay += L' ';
+        hay.append(right);
+        if (snapshot.mode == Mode::Word && containsWord(selected, hay)) {
+            out.templateName = "repeated";
+            const auto before = tokens(left), after = tokens(right);
+            const std::wstring previous = before.empty() ? std::wstring() : std::wstring(before.back()) + L" ";
+            const std::wstring following = after.empty() ? std::wstring() : L" " + std::wstring(after.front());
+            out.payload += "\n局部片段：" + escapePayload(previous) + target + escapePayload(following);
+        } else if (snapshot.mode == Mode::Word) {
+            const auto before = tokens(left);
+            if (!before.empty() && preposition(before.back())) out.templateName = "idiom";
+        } else if (snapshot.mode == Mode::Phrase &&
+                   selected.find_first_of(L"“”\"") != View::npos) {
+            out.templateName = "dialogue";
+        }
+    }
+    return out;
+}
+} // namespace reader
