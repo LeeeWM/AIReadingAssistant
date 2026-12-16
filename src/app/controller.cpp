@@ -4,13 +4,47 @@
 #include "inference/chat.h"
 #include "query/request.h"
 #include <objbase.h>
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <filesystem>
 
 namespace reader::app {
 using Clock = std::chrono::steady_clock;
+namespace {
+std::string narrowPath(const std::wstring& path) {
+    try {
+        const auto name = std::filesystem::path(path).filename().wstring();
+        return utf8(name.empty() ? std::wstring_view(path) : std::wstring_view(name));
+    } catch (...) {
+        return {};
+    }
+}
+std::string quantizationOf(const std::string& model) {
+    std::string upper;
+    for (unsigned char c : model) upper += static_cast<char>(std::toupper(c));
+    size_t i = 0;
+    while (i < upper.size()) {
+        const size_t start = i;
+        while (i < upper.size() && upper[i] != '-' && upper[i] != '.' && upper[i] != ' ' &&
+               upper[i] != '/' && upper[i] != '\\') ++i;
+        const std::string token = upper.substr(start, i - start);
+        const bool q = token.size() >= 2 && token[0] == 'Q' &&
+                       std::isdigit(static_cast<unsigned char>(token[1]));
+        const bool iq = token.size() >= 3 && token[0] == 'I' && token[1] == 'Q' &&
+                        std::isdigit(static_cast<unsigned char>(token[2]));
+        const bool f = token == "F16" || token == "BF16" || token == "F32";
+        if (q || iq || f) return token;
+        ++i;
+    }
+    return {};
+}
+} // namespace
 
 Controller::Controller(Config config, PromptSet prompts, HWND notify)
     : config_(std::move(config)), prompts_(std::move(prompts)), notify_(notify), runtime_(config_.runtime) {
+    store_ = std::make_unique<storage::LearningStore>(std::filesystem::path(appDataDir()) / L"learning.db");
+    promptVersion_ = promptVersion(prompts_);
     temperature_.store(config_.temperature);
     lifecycle_.store(config_.lifecycle);
     const int idleMinutes = config_.idleUnloadMinutes >= 1 && config_.idleUnloadMinutes <= 1440
@@ -48,6 +82,30 @@ std::wstring Controller::lastError() {
 long long Controller::modelLoadMs() {
     std::lock_guard lock(mutex_);
     return loadMs_;
+}
+
+void Controller::setDictionaryVersion(std::string version) {
+    std::lock_guard lock(mutex_);
+    dictionaryVersion_ = std::move(version);
+}
+
+storage::CacheFields Controller::cacheFields(const Snapshot& snapshot) {
+    storage::CacheFields fields;
+    fields.selected = snapshot.selected;
+    fields.context = snapshot.context;
+    fields.start = snapshot.span.start;
+    fields.end = snapshot.span.end;
+    fields.level = int(snapshot.level);
+    fields.mode = int(snapshot.mode);
+    fields.model = narrowPath(config_.runtime.model);
+    fields.quantization = quantizationOf(fields.model);
+    fields.promptVersion = promptVersion_;
+    fields.generation = "temperature=" + numberText(temperature_.load());
+    {
+        std::lock_guard lock(mutex_);
+        fields.dictionaryVersion = dictionaryVersion_;
+    }
+    return fields;
 }
 
 uint64_t Controller::beginCapture(HWND source) {
@@ -227,6 +285,30 @@ bool Controller::warm() {
 }
 
 void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
+    if (id != generation_.load() || abort_.load()) return;
+    const storage::CacheFields fields = cacheFields(snapshot);
+    std::string cached;
+    if (store_ && store_->cacheLookup(fields, &cached)) {
+        const auto start = Clock::now();
+        Update delta;
+        delta.kind = UpdateKind::Delta;
+        delta.id = id;
+        try { delta.text = fromUtf8(cached); } catch (...) { delta.text.clear(); }
+        if (!delta.text.empty()) post(new Update(delta));
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            Clock::now() - start).count();
+        Update done;
+        done.kind = UpdateKind::Phase;
+        done.id = id;
+        done.phase = Phase::Done;
+        done.totalMs = ms;
+        done.firstMs = ms;
+        done.outputTokens = 0;
+        done.cacheHit = true;
+        post(new Update(done));
+        logEvent(L"query cache=hit total_ms=" + std::to_wstring(ms));
+        return;
+    }
     if (!runtime_.isProcessAlive()) {
         if (runtime_.state() == rt::LlamaRuntime::State::Ready) {
             runtime_.stop();
@@ -290,9 +372,11 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
     };
     ChatCallbacks callbacks;
+    std::string answer;
     callbacks.onFirstDelta = [&] { firstMs = elapsed(); };
     callbacks.onDelta = [&](const std::string& piece) {
         if (id != generation_.load() || abort_.load()) return;
+        answer += piece;
         Update u;
         u.kind = UpdateKind::Delta;
         u.id = id;
@@ -314,6 +398,10 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
             modelState_.store(ModelState::Stopped);
             logEvent(L"runtime lost status=" + std::to_wstring(int(outcome.status)));
         }
+    }
+    if (outcome.status == ChatOutcome::Status::Ok && store_ &&
+        id == generation_.load() && !abort_.load() && store_->cachePut(fields, answer, true)) {
+        logEvent(L"query cache=put");
     }
     Update u;
     u.kind = UpdateKind::Phase;

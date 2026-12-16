@@ -68,6 +68,13 @@
 - **验证**：新增 `tests/learning_tests.cpp`（模式/模板/载荷、词典加载与多读音多义项/缺词典降级、缓存键字段、SQLite 持久化与清理、生词本/历史独立、CSV 导出、取消/截断不入缓存）；`.\scripts\build.ps1` 全部 CTest 通过（含新增 learning 与 project 的 Phase 5 静态检查）。
 - **未验证 / 限制**：真实模型对 Nuance/Concept 的语义质量与基准复测未做（基准集仍为 15 条基础模式）；真实阅读软件中点击新按钮的界面交互仅靠单测/静态检查，未做人工端到端；真实授权词典尚未导入，当前只用构造样本验证；结果缓存的 SQLite 存取与键已实现并测试，但查询路径（controller）尚未接入自动命中；PostgreSQL/其他存储未涉及。历史与生词按“缓存与历史”一节采用本机 SQLite，使用系统 `winsqlite3.dll`，Windows 版本低于 10 1709 不在支持范围。
 
+## 2026-12-16 · 结果缓存接入查询路径（线程 #19）
+
+- **查询链路**：`Controller` 现在持有 `LearningStore` 并在 `runQuery` 中按第 5.2 节字段组装缓存键（选中内容、实际上下文、选区起止、语境级别、查询模式、模型文件与量化标记、提示词内容哈希、解释语言、词典标识/版本、采样温度），命中时直接回显完整答案并标注「缓存命中」，不加载模型；仅在 `ChatOutcome::Status::Ok` 且请求仍未被取消时调用 `cachePut`，截断/取消/出错不入缓存。缓存关闭时 `cacheLookup`/`cachePut` 立即返回，不命中也不写入。
+- **字段来源**：`query/prompt.*` 新增 `promptVersion()` 对 10 个已加载模板做稳定哈希；模型文件名解析量化标记；`Popup` 把离线词典元数据版本交给 `Controller`，并复用控制器持有的同一个 `LearningStore`（不再各自打开数据库，生词本/历史/缓存设置即时共享）。
+- **测试**：`tests/learning_tests.cpp` 增补提示词版本变化与生成参数字段的键测试；`tests/controller_tests.cpp` 新增假服务 SSE 完整回答场景，端到端验证默认关闭、成功写入、卸载后自动命中且不重启模型、同句两个 `duck` 不同位置不串用、词典版本/温度/模型文件变化失效、截断不缓存、关闭开关立即生效；`tests/test_phase5.py` 增补接线静态检查。`scripts\build.ps1` 8/8 CTest 通过。
+- **未验证 / 限制**：真实界面点击「启用结果缓存」后的命中显示与真实 `llama-server` 缓存命中耗时（目标 ≤50 ms）仅由控制器+假服务与 SQLite 路径验证，尚未在真实模型/真实阅读软件中做端到端复核；缓存命中仍会按历史开关记录一条历史（与普通完整成功查询一致）。
+
 ## 下一步
 
 - 请用户实际试用一次的路径：运行 `build\Release\ReadingAssistant.exe`（或重新 `.\scripts\build.ps1`），在 Edge/Chrome 里划词后按 `Ctrl+Alt+Q`；配置在 `%APPDATA%\ReadingAssistant\config.json`，日志在 `%LOCALAPPDATA%\ReadingAssistant\app.log`。

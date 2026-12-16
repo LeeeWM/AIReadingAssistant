@@ -53,7 +53,7 @@ Popup::Theme Popup::readTheme() {
 
 Popup::Popup(HINSTANCE instance, Controller* controller)
     : instance_(instance), controller_(controller), theme_(readTheme()) {
-    store_ = std::make_unique<storage::LearningStore>(std::filesystem::path(appDataDir()) / L"learning.db");
+    store_ = controller_ ? controller_->store() : nullptr;
     lexicon_ = std::make_unique<dictionary::Lexicon>();
     std::wstring dictionaryPath;
     wchar_t overridePath[2048]{};
@@ -61,6 +61,15 @@ Popup::Popup(HINSTANCE instance, Controller* controller)
     if (overrideLength && overrideLength < 2048) dictionaryPath.assign(overridePath, overrideLength);
     else dictionaryPath = appDataDir() + L"\\dictionary.json";
     lexicon_->loadFile(dictionaryPath);
+    if (controller_) {
+        const auto& meta = lexicon_->metadata();
+        std::string version;
+        if (lexicon_->size() > 0) {
+            version = meta.version;
+            if (!meta.name.empty()) version = meta.name + (version.empty() ? "" : ":" + version);
+        }
+        controller_->setDictionaryVersion(version);
+    }
 }
 
 Popup::~Popup() {
@@ -667,7 +676,7 @@ void Popup::saveVocabulary() {
 
 void Popup::openLearning() {
     if (!store_) return;
-    if (!learning_) learning_ = new LearningWindow(instance_, hwnd_, store_.get(), lexicon_.get());
+    if (!learning_) learning_ = new LearningWindow(instance_, hwnd_, store_, lexicon_.get());
     learning_->show();
 }
 
@@ -853,6 +862,7 @@ void Popup::onUpdate(const Update& u) {
         phase_ = u.phase;
         totalMs_ = u.totalMs; firstMs_ = u.firstMs; tokens_ = u.outputTokens;
         if (u.phase == Phase::Error || u.phase == Phase::NeedsLoad) error_ = u.message;
+        if (u.phase == Phase::Done && u.cacheHit) notice_ = L"缓存命中";
         if (u.phase == Phase::Done && haveSnapshot_ && store_ && !body_.empty()) {
             try {
                 storage::HistoryEntry entry;

@@ -11,6 +11,9 @@ struct PromptSet {
 bool loadPrompts(const Text& dir, PromptSet* out, std::string* error = nullptr);
 // "<common>\n<template>", byte-identical to benchmarks/run.py prompt().
 std::string systemPrompt(const PromptSet& set, std::string_view templateName);
+// Stable 12-hex-digit identity of the loaded template contents; changing any prompt
+// file changes the cache key.
+std::string promptVersion(const PromptSet& set);
 
 struct PromptRequest {
     std::string payload;       // UTF-8 user message content

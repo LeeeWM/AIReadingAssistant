@@ -202,6 +202,7 @@ std::string cacheKey(const CacheFields& f) {
     add(f.promptVersion);
     add(f.language);
     add(f.dictionaryVersion);
+    add(f.generation);
     return hex128(canonical);
 }
 

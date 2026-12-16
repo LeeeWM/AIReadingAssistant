@@ -93,7 +93,7 @@ private:
 
     HINSTANCE instance_;
     Controller* controller_;
-    std::unique_ptr<storage::LearningStore> store_;
+    storage::LearningStore* store_{};
     std::unique_ptr<dictionary::Lexicon> lexicon_;
     LearningWindow* learning_{};
     dictionary::Lookup lookup_{};

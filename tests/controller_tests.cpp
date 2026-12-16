@@ -64,6 +64,9 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t oldLocal[2048]{};
     const DWORD oldLocalLen = GetEnvironmentVariableW(L"LOCALAPPDATA", oldLocal, 2048);
     SetEnvironmentVariableW(L"LOCALAPPDATA", dir.c_str());
+    wchar_t oldAppData[2048]{};
+    const DWORD oldAppDataLen = GetEnvironmentVariableW(L"APPDATA", oldAppData, 2048);
+    SetEnvironmentVariableW(L"APPDATA", dir.c_str());
 
     Config config;
     config.runtime.engine = argv[1];
@@ -78,6 +81,7 @@ int wmain(int argc, wchar_t** argv) {
     auto clearFakeEnv = [] {
         SetEnvironmentVariableW(L"FAKE_LLAMA_HEALTH_DELAY_MS", nullptr);
         SetEnvironmentVariableW(L"FAKE_LLAMA_EXIT_AFTER_MS", nullptr);
+        SetEnvironmentVariableW(L"FAKE_LLAMA_FINISH_LENGTH", nullptr);
     };
     clearFakeEnv();
 
@@ -236,12 +240,137 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(readFromOffset(log, offset).find("runtime idle unloaded") == std::string::npos);
     }
 
+    // Result cache integration: default off, opt-in write on complete success, auto-hit
+    // without loading the model, invalidation by span/dictionary/generation/model, and
+    // truncated answers never enter the cache.
+    {
+        Config cacheConfig = config;
+        Controller controller(cacheConfig, prompts, nullptr);
+        CHECK(controller.store() && controller.store()->ready());
+        const Snapshot duckFirst = manual(L"duck", L"She saw him duck as a duck flew past.", Span{12, 16}).snapshot;
+        const Snapshot duckSecond = manual(L"duck", L"She saw him duck as a duck flew past.", Span{22, 26}).snapshot;
+
+        // Default off: query succeeds but is neither written nor served from cache.
+        size_t mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+        CHECK(controller.store()->setCacheEnabled(true));
+
+        // First query with cache on writes the complete answer; after unloading, the same
+        // query is served from SQLite without restarting the model.
+        mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
+        CHECK(waitLog(log, mark, "query cache=put"));
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query cache=hit"));
+        CHECK(controller.modelState() == ModelState::Stopped);
+        CHECK(readFromOffset(log, mark).find("runtime ready") == std::string::npos);
+
+        // Same word and sentence at another position must not reuse the first answer.
+        mark = fileSize(log);
+        controller.beginSnapshot(duckSecond);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+        CHECK(readFromOffset(log, mark).find("runtime ready") != std::string::npos);
+
+        // Dictionary version and temperature participate in the query-path key.
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        controller.setDictionaryVersion("dict-v1");
+        mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query cache=hit"));
+
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        controller.setTemperature(0.4);
+        mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+
+        // Truncated answers are not cached even with the cache enabled.
+        clearFakeEnv();
+        SetEnvironmentVariableW(L"FAKE_LLAMA_FINISH_LENGTH", L"1");
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        mark = fileSize(log);
+        controller.beginSnapshot(duckSecond);
+        CHECK(waitLog(log, mark, "status=length"));
+        clearFakeEnv();
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        mark = fileSize(log);
+        controller.beginSnapshot(duckSecond);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+
+        // Disabling the checkbox takes effect immediately.
+        CHECK(controller.store()->setCacheEnabled(false));
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        mark = fileSize(log);
+        controller.beginSnapshot(duckSecond);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+    }
+    {
+        // A different model/quantization file invalidates the persisted cache key.
+        const fs::path model2 = dir / L"model-Q6_K.gguf";
+        { std::ofstream file(model2, std::ios::binary); file << "fake"; }
+        Config cacheConfig = config;
+        cacheConfig.runtime.model = model2.wstring();
+        Controller controller(cacheConfig, prompts, nullptr);
+        CHECK(controller.store() && controller.store()->ready());
+        CHECK(controller.store()->setCacheEnabled(true));
+        const Snapshot duckFirst = manual(L"duck", L"She saw him duck as a duck flew past.", Span{12, 16}).snapshot;
+        const size_t mark = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
+        CHECK(readFromOffset(log, mark).find("cache=hit") == std::string::npos);
+        controller.requestUnload();
+        CHECK(waitFor([&] { return controller.modelState() == ModelState::Stopped &&
+                                  controller.runtimeProcessId() == 0; }, 4000));
+        const size_t mark2 = fileSize(log);
+        controller.beginSnapshot(duckFirst);
+        CHECK(waitLog(log, mark2, "query cache=hit"));
+    }
+
     clearFakeEnv();
     if (oldLocalLen) {
         const std::wstring old(oldLocal, oldLocalLen);
         SetEnvironmentVariableW(L"LOCALAPPDATA", old.c_str());
     } else {
         SetEnvironmentVariableW(L"LOCALAPPDATA", nullptr);
+    }
+    if (oldAppDataLen) {
+        const std::wstring old(oldAppData, oldAppDataLen);
+        SetEnvironmentVariableW(L"APPDATA", old.c_str());
+    } else {
+        SetEnvironmentVariableW(L"APPDATA", nullptr);
     }
     fs::remove_all(dir, ec);
     std::cout << checks << " controller checks passed\n";

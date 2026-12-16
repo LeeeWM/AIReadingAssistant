@@ -53,6 +53,7 @@ int wmain(int argc, wchar_t** argv) {
 
     const long long healthDelayMs = _wtoi64(env(L"FAKE_LLAMA_HEALTH_DELAY_MS").c_str());
     const long long exitAfterMs = _wtoi64(env(L"FAKE_LLAMA_EXIT_AFTER_MS").c_str());
+    const bool lengthFinish = !env(L"FAKE_LLAMA_FINISH_LENGTH").empty();
     const std::wstring tokenWide = env(L"LLAMA_API_KEY");
     const std::string token = lower(asciiFromWide(tokenWide));
     const ULONGLONG started = GetTickCount64();
@@ -100,9 +101,21 @@ int wmain(int argc, wchar_t** argv) {
         const std::string path = firstSpace == std::string::npos || secondSpace == std::string::npos
                                      ? std::string()
                                      : firstLine.substr(firstSpace + 1, secondSpace - firstSpace - 1);
-        const std::string headers = lower(request.substr(0, request.find("\r\n\r\n")));
+        const size_t headerEnd = request.find("\r\n\r\n");
+        const std::string headers = lower(request.substr(0, headerEnd));
         const bool authenticated = !token.empty() &&
             headers.find("\r\nauthorization: bearer " + token) != std::string::npos;
+        size_t contentLength = 0;
+        const size_t lengthPos = headers.find("content-length:");
+        if (lengthPos != std::string::npos) {
+            contentLength = static_cast<size_t>(std::strtoull(headers.c_str() + lengthPos + 15, nullptr, 10));
+        }
+        const size_t bodyStart = headerEnd + 4;
+        while (request.size() < bodyStart + contentLength) {
+            const int got = recv(client, buffer, sizeof buffer, 0);
+            if (got <= 0) break;
+            request.append(buffer, size_t(got));
+        }
 
         if (path == "/health") {
             if (healthDelayMs > 0) Sleep(static_cast<DWORD>(healthDelayMs));
@@ -110,6 +123,21 @@ int wmain(int argc, wchar_t** argv) {
         } else if (path == "/v1/models") {
             if (authenticated) respond(client, 200, "OK", "{\"data\":[{\"id\":\"reader-local\"}]}");
             else respond(client, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
+        } else if (path == "/v1/chat/completions") {
+            if (!authenticated) {
+                respond(client, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
+            } else {
+                const char* finish = lengthFinish ? "length" : "stop";
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"fake answer\"}}]}\n\n"
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"" + std::string(finish) + "\"}],"
+                    "\"usage\":{\"completion_tokens\":2}}\n\n"
+                    "data: [DONE]\n\n";
+                const std::string head =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    "Content-Length: " + std::to_string(sse.size()) + "\r\nConnection: close\r\n\r\n";
+                sendAll(client, head + sse);
+            }
         } else {
             respond(client, 404, "Not Found", "{\"error\":\"not found\"}");
         }

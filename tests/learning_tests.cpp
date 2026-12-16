@@ -47,6 +47,11 @@ int main() {
         CHECK(!set.nuance.empty() && !set.academic.empty());
         CHECK(systemPrompt(set, "nuance") == set.common + "\n" + set.nuance);
         CHECK(systemPrompt(set, "concept") == set.common + "\n" + set.academic);
+        const std::string version = promptVersion(set);
+        CHECK(version.size() == 12);
+        PromptSet changed = set;
+        changed.word += " ";
+        CHECK(promptVersion(changed) != version);
         CHECK(systemPrompt(set, "nuance").find("剧透") != std::string::npos);
         CHECK(systemPrompt(set, "concept").find("背景") != std::string::npos);
         // Dynamic context: Nuance/Concept lean back on anaphora like Sentence mode.
@@ -135,6 +140,7 @@ int main() {
         CHECK(differs([](CacheFields& f) { f.promptVersion = "new"; }));
         CHECK(differs([](CacheFields& f) { f.language = "en"; }));
         CHECK(differs([](CacheFields& f) { f.dictionaryVersion = "dict-2"; }));
+        CHECK(differs([](CacheFields& f) { f.generation = "temperature=0.4"; }));
     }
 
     // --- Learning store: private defaults, history, vocabulary, cache, export ---

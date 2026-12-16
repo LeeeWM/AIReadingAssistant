@@ -3,12 +3,15 @@
 #include "core/selection.h"
 #include "inference/runtime.h"
 #include "query/prompt.h"
+#include "storage/learning.h"
 #include <windows.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 
 namespace reader::app {
@@ -34,6 +37,7 @@ struct Update {
     long long firstMs{-1};
     long long outputTokens{-1};
     bool reasoningSeen{};
+    bool cacheHit{};
 };
 
 inline constexpr UINT WM_APP_UPDATE = WM_APP + 1;
@@ -63,6 +67,9 @@ public:
     unsigned long long runtimeProcessId() const { return runtime_.processId(); }
     std::wstring lastError();
     long long modelLoadMs();
+    storage::LearningStore* store() const { return store_.get(); }
+    // Dictionary identity/version participates in the result cache key.
+    void setDictionaryVersion(std::string version);
 
 private:
     struct Job {
@@ -76,12 +83,14 @@ private:
     void post(Update* update);
     bool warm();
     void runQuery(uint64_t id, const Snapshot& snapshot);
+    storage::CacheFields cacheFields(const Snapshot& snapshot);
     void idleUnload();
 
     Config config_;
     PromptSet prompts_;
     HWND notify_;
     rt::LlamaRuntime runtime_;
+    std::unique_ptr<storage::LearningStore> store_;
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable cv_;
@@ -96,6 +105,8 @@ private:
     std::atomic<int> ecoIdleTimeoutMs_{600000};
     std::atomic<bool> loadRequired_{false};
     std::wstring lastError_;
+    std::string dictionaryVersion_;
+    std::string promptVersion_;
     long long loadMs_{};
     bool manuallyUnloaded_{};
     std::optional<Snapshot> pendingLoadSnapshot_;

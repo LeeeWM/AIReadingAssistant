@@ -36,6 +36,21 @@ class Phase5Tests(unittest.TestCase):
         self.assertIn("!settings_.historyEnabled", storage)
         self.assertIn("!settings_.cacheEnabled", storage)
 
+    def test_result_cache_wired_into_query_path(self):
+        controller = (ROOT / "src/app/controller.cpp").read_text(encoding="utf8")
+        for needle in ["cacheLookup", "cachePut", "cache=hit", "cacheHit",
+                       "setDictionaryVersion", "promptVersion_", "quantizationOf",
+                       "ChatOutcome::Status::Ok"]:
+            self.assertIn(needle, controller)
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf8")
+        self.assertIn("controller_->store()", popup)
+        self.assertIn("setDictionaryVersion", popup)
+        self.assertIn("缓存命中", popup)
+        prompts = (ROOT / "src/query/prompt.cpp").read_text(encoding="utf8")
+        self.assertIn("std::string promptVersion(const PromptSet& set)", prompts)
+        storage = (ROOT / "src/storage/learning.cpp").read_text(encoding="utf8")
+        self.assertIn("add(f.generation)", storage)
+
     def test_dictionary_fixture_has_license_metadata(self):
         data = json.loads((ROOT / "tests/fixtures/dictionary-sample.json").read_text(encoding="utf8"))
         meta = data["meta"]

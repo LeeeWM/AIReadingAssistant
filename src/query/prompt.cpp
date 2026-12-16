@@ -1,4 +1,6 @@
 #include "query/prompt.h"
+#include <cstdint>
+#include <cstdio>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
@@ -202,5 +204,20 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
         out.payload += neighbors;
     }
     return out;
+}
+
+std::string promptVersion(const PromptSet& set) {
+    std::uint64_t h = 1469598103934665603ULL;
+    auto add = [&](std::string_view value) {
+        for (unsigned char c : std::to_string(value.size())) { h ^= c; h *= 1099511628211ULL; }
+        h ^= 0xff; h *= 1099511628211ULL;
+        for (unsigned char c : value) { h ^= c; h *= 1099511628211ULL; }
+        h ^= 0xfe; h *= 1099511628211ULL;
+    };
+    add(set.common); add(set.word); add(set.phrase); add(set.sentence); add(set.nuance);
+    add(set.academic); add(set.ambiguous); add(set.dialogue); add(set.idiom); add(set.repeated);
+    char buf[13];
+    std::snprintf(buf, sizeof buf, "%012llx", static_cast<unsigned long long>(h));
+    return buf;
 }
 } // namespace reader

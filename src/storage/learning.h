@@ -30,6 +30,8 @@ struct CacheFields {
     size_t start{}, end{};
     int level{}, mode{};
     std::string model, quantization, promptVersion{"c4d93f90b042"}, language{"zh-Hans"}, dictionaryVersion;
+    // Generation parameters that can change the answer (e.g. temperature).
+    std::string generation;
 };
 struct CacheEntry {
     std::string key, created, answer;
