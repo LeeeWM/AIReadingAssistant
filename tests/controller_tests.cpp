@@ -152,6 +152,90 @@ int wmain(int argc, wchar_t** argv) {
         clearFakeEnv();
     }
 
+    // Manual lifecycle: never auto-loads (startup/query/resume), explicit load prompt and
+    // explicit load then replays the pending query.
+    {
+        Config manualConfig = config;
+        manualConfig.lifecycle = LifecycleMode::Manual;
+        Controller controller(manualConfig, prompts, nullptr);
+        const size_t offset = fileSize(log);
+        controller.warmup();
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        CHECK(controller.modelState() == ModelState::Stopped);
+        CHECK(controller.runtimeProcessId() == 0);
+        CHECK(readFromOffset(log, offset).find("runtime ready") == std::string::npos);
+
+        size_t mark = fileSize(log);
+        controller.beginSnapshot(snapshot);
+        CHECK(waitLog(log, mark, "query needs_load mode=manual"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(controller.modelState() == ModelState::Stopped);
+        CHECK(readFromOffset(log, mark).find("runtime ready") == std::string::npos);
+
+        mark = fileSize(log);
+        controller.requestLoad();
+        CHECK(waitLog(log, mark, "runtime ready"));
+        CHECK(waitState(controller, ModelState::Ready));
+        CHECK(controller.runtimeProcessId() != 0);
+        CHECK(waitLog(log, mark, "query tpl="));
+
+        controller.requestUnload();
+        CHECK(waitState(controller, ModelState::Stopped, 3000));
+        CHECK(waitFor([&] { return controller.runtimeProcessId() == 0; }, 3000));
+        mark = fileSize(log);
+        controller.onResume();
+        CHECK(waitLog(log, mark, "resume skipped manual=1"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(controller.modelState() == ModelState::Stopped);
+
+        mark = fileSize(log);
+        controller.beginSnapshot(snapshot);
+        CHECK(waitLog(log, mark, "query needs_load mode=manual"));
+        CHECK(controller.modelState() == ModelState::Stopped);
+    }
+
+    // Eco lifecycle: unloads after the configured idle timeout with no active query; the next
+    // query prompts for an explicit load instead of silently restarting.
+    {
+        Config ecoConfig = config;
+        ecoConfig.lifecycle = LifecycleMode::Eco;
+        Controller controller(ecoConfig, prompts, nullptr);
+        controller.setEcoIdleTimeoutMs(400);
+        controller.warmup();
+        CHECK(waitState(controller, ModelState::Ready));
+        CHECK(controller.lifecycleMode() == LifecycleMode::Eco);
+        size_t mark = fileSize(log);
+        CHECK(waitLog(log, mark, "runtime idle unloaded", 5000));
+        CHECK(waitState(controller, ModelState::Stopped));
+        CHECK(controller.runtimeProcessId() == 0);
+
+        mark = fileSize(log);
+        controller.beginSnapshot(snapshot);
+        CHECK(waitLog(log, mark, "query needs_load mode=eco"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(controller.modelState() == ModelState::Stopped);
+
+        mark = fileSize(log);
+        controller.requestLoad();
+        CHECK(waitLog(log, mark, "runtime ready"));
+        CHECK(waitState(controller, ModelState::Ready));
+        CHECK(waitLog(log, mark, "query tpl="));
+    }
+
+    // Resident lifecycle never unloads just because time passed, even with a short eco timeout.
+    {
+        Config residentConfig = config;
+        residentConfig.lifecycle = LifecycleMode::Resident;
+        Controller controller(residentConfig, prompts, nullptr);
+        controller.setEcoIdleTimeoutMs(200);
+        controller.warmup();
+        CHECK(waitState(controller, ModelState::Ready));
+        const size_t offset = fileSize(log);
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        CHECK(controller.modelState() == ModelState::Ready);
+        CHECK(readFromOffset(log, offset).find("runtime idle unloaded") == std::string::npos);
+    }
+
     clearFakeEnv();
     if (oldLocalLen) {
         const std::wstring old(oldLocal, oldLocalLen);

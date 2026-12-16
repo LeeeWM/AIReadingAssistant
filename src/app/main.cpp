@@ -3,6 +3,7 @@
 #include "app/controller.h"
 #include "app/log.h"
 #include "app/popup.h"
+#include "app/resources.h"
 #include "app/settings.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -15,6 +16,7 @@ namespace {
 constexpr UINT kHotkeyId = 1;
 constexpr UINT kTrayMessage = WM_APP + 7;
 constexpr UINT kMenuManual = 1001, kMenuToggle = 1002, kMenuUnload = 1003, kMenuExit = 1004, kMenuSettings = 1005;
+constexpr UINT kMenuLoad = 1006, kMenuModeResident = 1010, kMenuModeEco = 1011, kMenuModeManual = 1012;
 constexpr wchar_t kHostClass[] = L"ReadingAssistantHost";
 
 struct App {
@@ -137,15 +139,35 @@ void refreshAfterResume(App& app) {
 
 void showTrayMenu(App& app) {
     HMENU menu = CreatePopupMenu();
+    const ResourceSnapshot resources = queryResources(app.controller->runtimeProcessId());
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, modelLabel(app).c_str());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, formatResourceSummary(resources).c_str());
+    const LifecycleMode mode = app.controller->lifecycleMode();
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
+                (L"运行模式：" + lifecycleModeLabel(mode) +
+                 (mode == LifecycleMode::Eco
+                      ? L"（空闲 " + std::to_wstring(app.config.idleUnloadMinutes) + L" 分钟卸载）"
+                      : std::wstring())).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuManual, L"手动查询…");
     AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_STRING, kMenuToggle, app.hotkeyActive ? L"暂停取词" : L"启用取词");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     const ModelState modelState = app.controller->modelState();
+    AppendMenuW(menu, MF_STRING | (modelState == ModelState::Stopped || modelState == ModelState::Failed
+                                       ? MF_ENABLED : MF_GRAYED),
+                kMenuLoad, L"加载模型");
     AppendMenuW(menu, MF_STRING | (modelState == ModelState::Ready || modelState == ModelState::Loading
                                        ? MF_ENABLED : MF_GRAYED),
                 kMenuUnload, L"卸载模型");
+    HMENU modeMenu = CreatePopupMenu();
+    AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Resident ? MF_CHECKED : 0),
+                kMenuModeResident, L"常驻（默认，留在显存）");
+    AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Eco ? MF_CHECKED : 0),
+                kMenuModeEco, L"节能（空闲后卸载，下次查询提示加载）");
+    AppendMenuW(modeMenu, MF_STRING | (mode == LifecycleMode::Manual ? MF_CHECKED : 0),
+                kMenuModeManual, L"手动（由读者决定加载和卸载）");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modeMenu), L"运行模式");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
     POINT pt{};
@@ -159,7 +181,9 @@ void showTrayMenu(App& app) {
         app.popup->openManual(L"", L"", L"");
         break;
     case kMenuSettings:
-        if (app.settings) app.settings->open({app.config.hotkey, app.config.temperature});
+        if (app.settings)
+            app.settings->open({app.config.hotkey, app.config.temperature,
+                                app.config.lifecycle, app.config.idleUnloadMinutes});
         break;
     case kMenuToggle:
         if (app.hotkeyActive) {
@@ -172,9 +196,30 @@ void showTrayMenu(App& app) {
         }
         logEvent(std::wstring(L"hotkey ") + (app.hotkeyActive ? L"enabled" : L"paused"));
         break;
+    case kMenuLoad:
+        app.controller->requestLoad();
+        logEvent(L"menu load");
+        break;
     case kMenuUnload:
         app.controller->requestUnload();
         break;
+    case kMenuModeResident:
+    case kMenuModeEco:
+    case kMenuModeManual: {
+        const LifecycleMode nextMode = cmd == kMenuModeEco ? LifecycleMode::Eco
+                                     : cmd == kMenuModeManual ? LifecycleMode::Manual
+                                                              : LifecycleMode::Resident;
+        Config next = app.config;
+        next.lifecycle = nextMode;
+        if (saveConfig(next)) {
+            app.config = next;
+            app.controller->setLifecycleMode(nextMode);
+            logEvent(L"lifecycle mode=" + std::wstring(lifecycleModeKey(nextMode)));
+        } else {
+            notify(app, L"保存失败", L"无法写入配置文件，运行模式未修改。");
+        }
+        break;
+    }
     case kMenuExit:
         DestroyWindow(app.host);
         break;
@@ -266,6 +311,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         Config next = app.config;
         next.hotkey = values.hotkey;
         next.temperature = values.temperature;
+        next.lifecycle = values.lifecycle;
+        next.idleUnloadMinutes = values.idleUnloadMinutes;
         if (!saveConfig(next)) {
             unregisterHotkey(app);
             app.hotkeyMods = oldMods;
@@ -276,6 +323,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         app.config = next;
         app.controller->setTemperature(values.temperature);
+        app.controller->setLifecycleMode(values.lifecycle);
+        app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
         logEvent(L"settings saved");
         return true;
     });

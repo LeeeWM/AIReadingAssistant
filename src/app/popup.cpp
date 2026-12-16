@@ -182,6 +182,7 @@ std::wstring Popup::statusText() const {
     case Phase::Cancelled: return L"已停止";
     case Phase::Truncated: return L"已截断（达到长度上限）";
     case Phase::Error: return error_.empty() ? L"出错了，请重试" : error_;
+    case Phase::NeedsLoad: return error_.empty() ? L"模型未加载，请点击「加载模型」" : error_;
     }
     return {};
 }
@@ -190,7 +191,9 @@ std::vector<std::pair<int, std::wstring>> Popup::footerButtons() const {
     std::vector<std::pair<int, std::wstring>> buttons;
     const bool busy = phase_ == Phase::Querying || phase_ == Phase::LoadingModel;
     if (busy) buttons.emplace_back(int(CmdStop), L"停止");
-    else if (phase_ == Phase::Error || phase_ == Phase::Cancelled) {
+    else if (phase_ == Phase::NeedsLoad) {
+        buttons.emplace_back(int(CmdLoad), L"加载模型");
+    } else if (phase_ == Phase::Error || phase_ == Phase::Cancelled) {
         if (haveSnapshot_) buttons.emplace_back(int(CmdRetry), L"重试");
         if (!body_.empty()) buttons.emplace_back(int(CmdCopy), L"复制");
     } else if (!body_.empty()) {
@@ -531,6 +534,7 @@ void Popup::paint(HDC target) {
             case CmdLearning: label = L"生词本"; break;
             case CmdStop: label = L"停止"; break;
             case CmdRetry: label = L"重试"; break;
+            case CmdLoad: label = L"加载模型"; break;
             case CmdPin: label = pinned_ ? L"已固定" : L"固定"; break;
             case CmdClose: label = L"关闭"; break;
             case CmdManual: label = L"手动"; break;
@@ -584,6 +588,15 @@ void Popup::execute(int cmd) {
         refresh();
         break;
     }
+    case CmdLoad:
+        if (controller_) {
+            phase_ = Phase::LoadingModel;
+            error_.clear();
+            notice_.clear();
+            controller_->requestLoad();
+            refresh();
+        }
+        break;
     case CmdStop:
         if (controller_) controller_->cancel();
         notice_.clear();
@@ -839,7 +852,7 @@ void Popup::onUpdate(const Update& u) {
         }
         phase_ = u.phase;
         totalMs_ = u.totalMs; firstMs_ = u.firstMs; tokens_ = u.outputTokens;
-        if (u.phase == Phase::Error) error_ = u.message;
+        if (u.phase == Phase::Error || u.phase == Phase::NeedsLoad) error_ = u.message;
         if (u.phase == Phase::Done && haveSnapshot_ && store_ && !body_.empty()) {
             try {
                 storage::HistoryEntry entry;

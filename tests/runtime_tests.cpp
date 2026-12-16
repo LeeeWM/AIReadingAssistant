@@ -43,10 +43,12 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(runtime.isProcessAlive());
         CHECK(runtime.isHealthy());
         CHECK(runtime.port() > 0 && runtime.token().size() == 64);
+        CHECK(runtime.processId() != 0);
         runtime.stop();
         CHECK(runtime.state() == rt::LlamaRuntime::State::Stopped);
         CHECK(!runtime.isProcessAlive() && !runtime.isHealthy());
         CHECK(runtime.port() == 0 && runtime.token().empty());
+        CHECK(runtime.processId() == 0);
     }
 
     {
@@ -103,6 +105,20 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(!error.empty());
         runtime.stop();
         CHECK(runtime.state() == rt::LlamaRuntime::State::Stopped);
+    }
+
+    // Environment overrides let a standalone package point at its own runtime/model.
+    {
+        SetEnvironmentVariableW(L"READING_ASSISTANT_ENGINE", config.engine.c_str());
+        SetEnvironmentVariableW(L"READING_ASSISTANT_VENDOR", config.vendor.c_str());
+        SetEnvironmentVariableW(L"READING_ASSISTANT_MODEL", config.model.c_str());
+        const rt::RuntimeConfig discovered = rt::defaultConfig();
+        CHECK(discovered.engine == config.engine);
+        CHECK(discovered.vendor == config.vendor);
+        CHECK(discovered.model == config.model);
+        SetEnvironmentVariableW(L"READING_ASSISTANT_ENGINE", nullptr);
+        SetEnvironmentVariableW(L"READING_ASSISTANT_VENDOR", nullptr);
+        SetEnvironmentVariableW(L"READING_ASSISTANT_MODEL", nullptr);
     }
 
     fs::remove_all(dir, ec);

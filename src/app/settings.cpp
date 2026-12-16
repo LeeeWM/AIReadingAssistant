@@ -14,6 +14,8 @@ constexpr UINT kEditTempId = 202;
 constexpr UINT kSaveId = 203;
 constexpr UINT kCancelId = 204;
 constexpr UINT kStatusId = 205;
+constexpr UINT kComboModeId = 206;
+constexpr UINT kEditIdleId = 207;
 constexpr wchar_t kHint[] = L"快捷键示例：ctrl+alt+q、ctrl+shift+f5、win+space（至少一个修饰键）。";
 
 std::wstring controlText(HWND h) {
@@ -23,6 +25,18 @@ std::wstring controlText(HWND h) {
     GetWindowTextW(h, text.data(), n + 1);
     return text;
 }
+int parseInteger(const std::wstring& text, bool* ok) {
+    std::wstring trimmed;
+    for (wchar_t c : text) {
+        if (!std::iswspace(c)) trimmed += c;
+    }
+    if (trimmed.empty()) { *ok = false; return 0; }
+    wchar_t* end{};
+    const long value = std::wcstol(trimmed.c_str(), &end, 10);
+    *ok = end && *end == L'\0' && value >= 0 && value <= 100000;
+    return static_cast<int>(value);
+}
+
 double parseNumber(const std::wstring& text, bool* ok) {
     std::wstring trimmed;
     for (wchar_t c : text) {
@@ -37,6 +51,14 @@ double parseNumber(const std::wstring& text, bool* ok) {
 } // namespace
 
 bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temperatureText,
+                      SettingsValues* out, std::wstring* error) {
+    const LifecycleMode lifecycle = out ? out->lifecycle : LifecycleMode::Resident;
+    const int idle = out ? out->idleUnloadMinutes : 10;
+    return validateSettings(hotkeyText, temperatureText, std::to_wstring(idle), lifecycle, out, error);
+}
+
+bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temperatureText,
+                      const std::wstring& idleText, LifecycleMode lifecycle,
                       SettingsValues* out, std::wstring* error) {
     std::wstring hotkey;
     for (wchar_t c : hotkeyText) {
@@ -53,9 +75,17 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& temper
         if (error) *error = L"温度需为 0 到 2 之间的数字，例如 0.2。";
         return false;
     }
+    bool idleOk = false;
+    const int idleMinutes = parseInteger(idleText, &idleOk);
+    if (!idleOk || idleMinutes < 1 || idleMinutes > 1440) {
+        if (error) *error = L"空闲卸载时长需为 1 到 1440 之间的整数分钟。";
+        return false;
+    }
     if (out) {
         out->hotkey = formatHotkey(mods, vk);
         out->temperature = temp;
+        out->lifecycle = lifecycle;
+        out->idleUnloadMinutes = idleMinutes;
     }
     if (error) error->clear();
     return true;
@@ -83,7 +113,7 @@ bool SettingsWindow::ensureCreated() {
     RegisterClassExW(&wc);
     hwnd_ = CreateWindowExW(WS_EX_DLGMODALFRAME, kClass, L"设置 - 阅读助手",
                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                            CW_USEDEFAULT, CW_USEDEFAULT, 480, 260, owner_, nullptr, instance_, this);
+                            CW_USEDEFAULT, CW_USEDEFAULT, 480, 390, owner_, nullptr, instance_, this);
     if (!hwnd_) return false;
     dpi_ = GetDpiForWindow(hwnd_);
     if (!dpi_) dpi_ = 96;
@@ -96,14 +126,22 @@ bool SettingsWindow::ensureCreated() {
                                   reinterpret_cast<HMENU>(INT_PTR(kEditHotkeyId)), instance_, nullptr);
     editTemp_ = CreateWindowExW(0, L"EDIT", L"", editStyle, 0, 0, 10, 10, hwnd_,
                                 reinterpret_cast<HMENU>(INT_PTR(kEditTempId)), instance_, nullptr);
+    comboMode_ = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                 CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 10, 10, hwnd_,
+                                 reinterpret_cast<HMENU>(INT_PTR(kComboModeId)), instance_, nullptr);
+    SendMessageW(comboMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"常驻（默认，留在显存可一键释放）"));
+    SendMessageW(comboMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"节能（空闲后卸载，下次查询提示加载）"));
+    SendMessageW(comboMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"手动（由读者决定加载和卸载）"));
+    editIdle_ = CreateWindowExW(0, L"EDIT", L"", editStyle, 0, 0, 10, 10, hwnd_,
+                                reinterpret_cast<HMENU>(INT_PTR(kEditIdleId)), instance_, nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 10, 10, hwnd_,
                               reinterpret_cast<HMENU>(INT_PTR(kStatusId)), instance_, nullptr);
     btnSave_ = CreateWindowExW(0, L"BUTTON", L"保存", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                                0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(INT_PTR(kSaveId)), instance_, nullptr);
     btnCancel_ = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                                  0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(INT_PTR(kCancelId)), instance_, nullptr);
-    if (!editHotkey_ || !editTemp_ || !status_ || !btnSave_ || !btnCancel_) return false;
-    for (HWND child : {editHotkey_, editTemp_, status_, btnSave_, btnCancel_})
+    if (!editHotkey_ || !editTemp_ || !comboMode_ || !editIdle_ || !status_ || !btnSave_ || !btnCancel_) return false;
+    for (HWND child : {editHotkey_, editTemp_, comboMode_, editIdle_, status_, btnSave_, btnCancel_})
         if (font_) SendMessageW(child, WM_SETFONT, WPARAM(font_), TRUE);
     SetWindowSubclass(editHotkey_, &SettingsWindow::editProc, 1, DWORD_PTR(this));
     SetWindowSubclass(editTemp_, &SettingsWindow::editProc, 2, DWORD_PTR(this));
@@ -122,7 +160,11 @@ void SettingsWindow::layout() {
     MoveWindow(editHotkey_, pad + labelW, y, editW, rowH, TRUE);
     y += rowH + sc(14);
     MoveWindow(editTemp_, pad + labelW, y, sc(110), rowH, TRUE);
-    y += rowH + sc(36);
+    y += rowH + sc(14);
+    MoveWindow(comboMode_, pad + labelW, y, editW, sc(160), TRUE);
+    y += rowH + sc(14);
+    MoveWindow(editIdle_, pad + labelW, y, sc(110), rowH, TRUE);
+    y += rowH + sc(34);
     MoveWindow(status_, pad, y, int(rc.right) - pad * 2, sc(44), TRUE);
     y = int(rc.bottom) - pad - sc(30);
     MoveWindow(btnSave_, int(rc.right) - pad - sc(180), y, sc(84), sc(30), TRUE);
@@ -132,7 +174,12 @@ void SettingsWindow::layout() {
 void SettingsWindow::save() {
     SettingsValues values;
     std::wstring error;
-    if (!validateSettings(controlText(editHotkey_), controlText(editTemp_), &values, &error)) {
+    const int modeIndex = static_cast<int>(SendMessageW(comboMode_, CB_GETCURSEL, 0, 0));
+    const LifecycleMode lifecycle = modeIndex == 1 ? LifecycleMode::Eco
+                                  : modeIndex == 2 ? LifecycleMode::Manual
+                                                   : LifecycleMode::Resident;
+    if (!validateSettings(controlText(editHotkey_), controlText(editTemp_), controlText(editIdle_),
+                          lifecycle, &values, &error)) {
         error_ = true;
         SetWindowTextW(status_, error.c_str());
         InvalidateRect(status_, nullptr, TRUE);
@@ -157,6 +204,9 @@ bool SettingsWindow::open(const SettingsValues& current) {
     std::swprintf(temp, 32, L"%.2g", current.temperature);
     SetWindowTextW(editHotkey_, current.hotkey.c_str());
     SetWindowTextW(editTemp_, temp);
+    SendMessageW(comboMode_, CB_SETCURSEL,
+                 current.lifecycle == LifecycleMode::Eco ? 1 : current.lifecycle == LifecycleMode::Manual ? 2 : 0, 0);
+    SetWindowTextW(editIdle_, std::to_wstring(current.idleUnloadMinutes).c_str());
     SetWindowTextW(status_, L"");
     layout();
     POINT center{};
@@ -172,7 +222,7 @@ bool SettingsWindow::open(const SettingsValues& current) {
     }
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
     const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
-    RECT frame{0, 0, sc(480), sc(250)};
+    RECT frame{0, 0, sc(480), sc(380)};
     AdjustWindowRectEx(&frame, style, FALSE, exStyle);
     SetWindowPos(hwnd_, HWND_TOP, center.x - (frame.right - frame.left) / 2,
                  center.y - (frame.bottom - frame.top) / 2,
@@ -238,7 +288,13 @@ LRESULT SettingsWindow::handle(UINT msg, WPARAM w, LPARAM l) {
         DrawTextW(dc, L"全局快捷键", -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT r2{pad, pad + sc(28) + sc(14) + sc(5), pad + labelW, pad + sc(28) * 2 + sc(14)};
         DrawTextW(dc, L"温度 (0–2)", -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT hint{pad, pad + sc(28) * 2 + sc(14) + sc(10), rc.right - pad, pad + sc(28) * 2 + sc(14) + sc(34)};
+        const int y3 = pad + (sc(28) + sc(14)) * 2;
+        RECT r3{pad, y3 + sc(5), pad + labelW, y3 + sc(28)};
+        DrawTextW(dc, L"运行模式", -1, &r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const int y4 = pad + (sc(28) + sc(14)) * 3;
+        RECT r4{pad, y4 + sc(5), pad + labelW, y4 + sc(28)};
+        DrawTextW(dc, L"空闲分钟", -1, &r4, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT hint{pad, y4 + sc(28) + sc(10), rc.right - pad, y4 + sc(28) + sc(34)};
         SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
         DrawTextW(dc, kHint, -1, &hint, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         SelectObject(dc, old);

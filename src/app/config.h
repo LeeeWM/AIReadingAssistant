@@ -4,11 +4,21 @@
 #include <string>
 
 namespace reader::app {
+// Model lifecycle modes described in requirement 4.3.
+enum class LifecycleMode { Resident, Eco, Manual };
+
+const wchar_t* lifecycleModeKey(LifecycleMode mode);   // resident / eco / manual
+const char* lifecycleModeKeyUtf8(LifecycleMode mode);
+std::wstring lifecycleModeLabel(LifecycleMode mode);   // 常驻 / 节能 / 手动
+bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out);
+
 struct Config {
     std::wstring hotkey{L"ctrl+alt+q"};
     double temperature{0.2};
     rt::RuntimeConfig runtime;
     std::wstring promptsDir; // empty = auto-detect
+    LifecycleMode lifecycle{LifecycleMode::Resident};
+    int idleUnloadMinutes{10}; // Eco mode: unload after this many idle minutes (1..1440)
 };
 
 // %APPDATA%\ReadingAssistant\config.json

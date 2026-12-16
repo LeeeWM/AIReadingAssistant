@@ -5,6 +5,7 @@
 #include "query/prompt.h"
 #include <windows.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -12,7 +13,7 @@
 
 namespace reader::app {
 enum class UpdateKind { Capture, Begin, Delta, Phase };
-enum class Phase { LoadingModel, Querying, Done, Cancelled, Truncated, Error };
+enum class Phase { LoadingModel, Querying, Done, Cancelled, Truncated, Error, NeedsLoad };
 
 // Heap-allocated and posted to the UI window with WM_APP_UPDATE; the UI deletes it.
 struct Update {
@@ -49,26 +50,33 @@ public:
     uint64_t beginSnapshot(const Snapshot& snapshot);
     void warmup();
     void cancel();
+    void requestLoad();
     void requestUnload();
     void onResume();
+    void setLifecycleMode(LifecycleMode mode);
+    LifecycleMode lifecycleMode() const { return lifecycle_.load(); }
+    void setEcoIdleTimeoutMs(int milliseconds);
     uint64_t currentId() const { return generation_.load(); }
     ModelState modelState() const { return modelState_.load(); }
     // Applies to the next query without restarting the worker or reloading the model.
     void setTemperature(double temperature) { temperature_.store(temperature); }
+    unsigned long long runtimeProcessId() const { return runtime_.processId(); }
     std::wstring lastError();
     long long modelLoadMs();
 
 private:
     struct Job {
-        enum class Type { Capture, Snapshot, Warmup, Unload, Resume } type{};
+        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume } type{};
         uint64_t id{};
         HWND source{};
         Snapshot snapshot{};
+        bool hasSnapshot{};
     };
     void worker();
     void post(Update* update);
     bool warm();
     void runQuery(uint64_t id, const Snapshot& snapshot);
+    void idleUnload();
 
     Config config_;
     PromptSet prompts_;
@@ -84,8 +92,13 @@ private:
     std::atomic<uint64_t> generation_{0};
     std::atomic<double> temperature_{0.2};
     std::atomic<ModelState> modelState_{ModelState::Stopped};
+    std::atomic<LifecycleMode> lifecycle_{LifecycleMode::Resident};
+    std::atomic<int> ecoIdleTimeoutMs_{600000};
+    std::atomic<bool> loadRequired_{false};
     std::wstring lastError_;
     long long loadMs_{};
     bool manuallyUnloaded_{};
+    std::optional<Snapshot> pendingLoadSnapshot_;
+    std::chrono::steady_clock::time_point lastActivity_{};
 };
 } // namespace reader::app

@@ -32,7 +32,7 @@ private:
         CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
-        CmdRun = 15, CmdManualClose = 16
+        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17
     };
     struct Hit { RECT r; int cmd; };
     struct Layout {

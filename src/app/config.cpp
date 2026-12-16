@@ -44,6 +44,47 @@ std::wstring defaultPromptsDir() {
     return (exe / L"prompts").wstring();
 }
 
+const wchar_t* lifecycleModeKey(LifecycleMode mode) {
+    switch (mode) {
+    case LifecycleMode::Resident: return L"resident";
+    case LifecycleMode::Eco: return L"eco";
+    case LifecycleMode::Manual: return L"manual";
+    }
+    return L"resident";
+}
+
+const char* lifecycleModeKeyUtf8(LifecycleMode mode) {
+    switch (mode) {
+    case LifecycleMode::Resident: return "resident";
+    case LifecycleMode::Eco: return "eco";
+    case LifecycleMode::Manual: return "manual";
+    }
+    return "resident";
+}
+
+std::wstring lifecycleModeLabel(LifecycleMode mode) {
+    switch (mode) {
+    case LifecycleMode::Resident: return L"常驻";
+    case LifecycleMode::Eco: return L"节能";
+    case LifecycleMode::Manual: return L"手动";
+    }
+    return L"常驻";
+}
+
+bool parseLifecycleMode(const std::wstring& text, LifecycleMode* out) {
+    std::wstring lower;
+    for (wchar_t c : text) {
+        if (!std::iswspace(c)) lower += static_cast<wchar_t>(towlower(c));
+    }
+    LifecycleMode mode = LifecycleMode::Resident;
+    if (lower == L"resident") mode = LifecycleMode::Resident;
+    else if (lower == L"eco") mode = LifecycleMode::Eco;
+    else if (lower == L"manual") mode = LifecycleMode::Manual;
+    else return false;
+    if (out) *out = mode;
+    return true;
+}
+
 Config parseConfigJson(const std::string& text, const Config& defaults) {
     Config config = defaults;
     const auto parsed = json::parse(text);
@@ -61,6 +102,12 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         config.runtime.model = wideFromUtf8(v->string);
     if (const auto* v = parsed->find("prompts"); v && v->isString() && !v->string.empty())
         config.promptsDir = wideFromUtf8(v->string);
+    if (const auto* v = parsed->find("lifecycle"); v && v->isString())
+        parseLifecycleMode(wideFromUtf8(v->string), &config.lifecycle);
+    if (const auto* v = parsed->find("idle_unload_minutes");
+        v && v->isNumber() && v->number >= 1.0 && v->number <= 1440.0 &&
+        v->number == static_cast<int>(v->number))
+        config.idleUnloadMinutes = static_cast<int>(v->number);
     return config;
 }
 
@@ -71,7 +118,9 @@ std::string serializeConfig(const Config& config) {
            "  \"engine\": " + json::quote(toUtf8(config.runtime.engine)) + ",\n"
            "  \"vendor\": " + json::quote(toUtf8(config.runtime.vendor)) + ",\n"
            "  \"model\": " + json::quote(toUtf8(config.runtime.model)) + ",\n"
-           "  \"prompts\": " + json::quote(toUtf8(config.promptsDir)) + "\n}\n";
+           "  \"prompts\": " + json::quote(toUtf8(config.promptsDir)) + ",\n"
+           "  \"lifecycle\": " + json::quote(std::string(lifecycleModeKeyUtf8(config.lifecycle))) + ",\n"
+           "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + "\n}\n";
 }
 
 bool saveConfig(const Config& config) {

@@ -191,8 +191,27 @@ std::vector<wchar_t> environmentBlock(const std::wstring& vendor, const std::str
 
 RuntimeConfig defaultConfig() {
     RuntimeConfig config;
-    const fs::path backends = fs::path(envVar(L"USERPROFILE")) / L".lmstudio" / L"extensions" / L"backends";
     std::error_code ec;
+    wchar_t exeBuffer[MAX_PATH]{};
+    const DWORD exeLength = GetModuleFileNameW(nullptr, exeBuffer, MAX_PATH);
+    const fs::path exeDir = exeLength ? fs::path(std::wstring(exeBuffer, exeLength)).parent_path() : fs::path();
+    // Standalone package layout: <exe>\runtime\llama-server.exe (+ vendor\ next to it).
+    // This is preferred over the developer-machine LM Studio backend so a copied package
+    // does not depend on LM Studio being installed.
+    if (!exeDir.empty()) {
+        const fs::path localEngine = exeDir / L"runtime" / L"llama-server.exe";
+        const fs::path localVendor = exeDir / L"runtime" / L"vendor";
+        if (fs::is_regular_file(localEngine, ec)) {
+            config.engine = localEngine.wstring();
+            config.vendor = (fs::is_directory(localVendor, ec) ? localVendor : exeDir / L"runtime").wstring();
+        }
+    }
+    const std::wstring envEngine = envVar(L"READING_ASSISTANT_ENGINE");
+    const std::wstring envVendor = envVar(L"READING_ASSISTANT_VENDOR");
+    const std::wstring envModel = envVar(L"READING_ASSISTANT_MODEL");
+    if (!envEngine.empty()) config.engine = envEngine;
+    if (!envVendor.empty()) config.vendor = envVendor;
+    const fs::path backends = fs::path(envVar(L"USERPROFILE")) / L".lmstudio" / L"extensions" / L"backends";
     if (fs::is_directory(backends, ec)) {
         std::vector<fs::path> engines, vendors;
         for (const auto& entry : fs::directory_iterator(backends, ec)) {
@@ -212,11 +231,15 @@ RuntimeConfig defaultConfig() {
         }
         std::sort(engines.begin(), engines.end());
         std::sort(vendors.begin(), vendors.end());
-        if (!engines.empty()) config.engine = engines.back().wstring();
-        if (!vendors.empty()) config.vendor = vendors.back().wstring();
+        if (config.engine.empty() && !engines.empty()) config.engine = engines.back().wstring();
+        if (config.vendor.empty() && !vendors.empty()) config.vendor = vendors.back().wstring();
     }
     const fs::path preference = fs::path(L"D:/LocalAI/LM-Studio-Models/unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q5_K_M.gguf");
-    if (fs::exists(preference, ec)) config.model = preference.wstring();
+    if (!envModel.empty()) {
+        config.model = envModel;
+    } else if (!exeDir.empty() && fs::is_regular_file(exeDir / L"models" / L"Qwen3.5-4B-Q5_K_M.gguf", ec)) {
+        config.model = (exeDir / L"models" / L"Qwen3.5-4B-Q5_K_M.gguf").wstring();
+    } else if (fs::exists(preference, ec)) config.model = preference.wstring();
     else {
         const fs::path root = L"D:/LocalAI/LM-Studio-Models";
         if (fs::is_directory(root, ec)) {
@@ -284,6 +307,7 @@ bool LlamaRuntime::start(std::wstring* error) {
     }
     CloseHandle(pi.hThread);
     process_ = pi.hProcess;
+    processId_.store(pi.dwProcessId);
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -387,6 +411,7 @@ void LlamaRuntime::stop() {
         process_ = nullptr;
     }
     state_.store(State::Stopped);
+    processId_.store(0);
     port_ = 0;
     token_.clear();
     loadMs_ = 0;

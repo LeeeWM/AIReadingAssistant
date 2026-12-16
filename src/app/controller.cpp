@@ -12,6 +12,12 @@ using Clock = std::chrono::steady_clock;
 Controller::Controller(Config config, PromptSet prompts, HWND notify)
     : config_(std::move(config)), prompts_(std::move(prompts)), notify_(notify), runtime_(config_.runtime) {
     temperature_.store(config_.temperature);
+    lifecycle_.store(config_.lifecycle);
+    const int idleMinutes = config_.idleUnloadMinutes >= 1 && config_.idleUnloadMinutes <= 1440
+                                ? config_.idleUnloadMinutes : 10;
+    ecoIdleTimeoutMs_.store(idleMinutes * 60000);
+    if (config_.lifecycle == LifecycleMode::Manual) loadRequired_.store(true);
+    lastActivity_ = Clock::now();
     thread_ = std::thread([this] { worker(); });
 }
 
@@ -50,7 +56,12 @@ uint64_t Controller::beginCapture(HWND source) {
     loadAbort_.store(false);
     {
         std::lock_guard lock(mutex_);
-        pending_ = Job{Job::Type::Capture, id, source, {}};
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::Capture;
+        job.id = id;
+        job.source = source;
+        pending_ = job;
     }
     cv_.notify_one();
     return id;
@@ -62,17 +73,25 @@ uint64_t Controller::beginSnapshot(const Snapshot& snapshot) {
     loadAbort_.store(false);
     {
         std::lock_guard lock(mutex_);
-        pending_ = Job{Job::Type::Snapshot, id, nullptr, snapshot};
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::Snapshot;
+        job.id = id;
+        job.snapshot = snapshot;
+        pending_ = job;
     }
     cv_.notify_one();
     return id;
 }
 
 void Controller::warmup() {
+    if (lifecycle_.load() == LifecycleMode::Manual) return;
     std::lock_guard lock(mutex_);
     if (pending_) return;
     loadAbort_.store(false);
-    pending_ = Job{Job::Type::Warmup, 0, nullptr, {}};
+    Job job;
+    job.type = Job::Type::Warmup;
+    pending_ = job;
     cv_.notify_one();
 }
 
@@ -80,6 +99,27 @@ void Controller::cancel() {
     generation_.fetch_add(1);
     abort_.store(true);
     loadAbort_.store(true);
+    std::lock_guard lock(mutex_);
+    pendingLoadSnapshot_.reset();
+}
+
+void Controller::requestLoad() {
+    const uint64_t id = generation_.fetch_add(1) + 1;
+    abort_.store(true);
+    loadAbort_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        Job job;
+        job.type = Job::Type::Load;
+        job.id = id;
+        if (pendingLoadSnapshot_) {
+            job.snapshot = *pendingLoadSnapshot_;
+            job.hasSnapshot = true;
+            pendingLoadSnapshot_.reset();
+        }
+        pending_ = job;
+    }
+    cv_.notify_one();
 }
 
 void Controller::requestUnload() {
@@ -89,7 +129,10 @@ void Controller::requestUnload() {
     modelState_.store(ModelState::Stopped);
     {
         std::lock_guard lock(mutex_);
-        pending_ = Job{Job::Type::Unload, 0, nullptr, {}};
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::Unload;
+        pending_ = job;
     }
     cv_.notify_one();
     Update u;
@@ -105,9 +148,39 @@ void Controller::onResume() {
     loadAbort_.store(true);
     {
         std::lock_guard lock(mutex_);
-        pending_ = Job{Job::Type::Resume, 0, nullptr, {}};
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::Resume;
+        pending_ = job;
     }
     cv_.notify_one();
+}
+
+void Controller::setEcoIdleTimeoutMs(int milliseconds) {
+    ecoIdleTimeoutMs_.store(milliseconds < 0 ? 0 : milliseconds);
+    cv_.notify_all();
+}
+
+void Controller::setLifecycleMode(LifecycleMode mode) {
+    const LifecycleMode previous = lifecycle_.exchange(mode);
+    if (mode == LifecycleMode::Manual) loadRequired_.store(true);
+    if (mode == LifecycleMode::Eco && previous != LifecycleMode::Eco) {
+        std::lock_guard lock(mutex_);
+        lastActivity_ = Clock::now();
+    }
+    cv_.notify_all();
+}
+
+void Controller::idleUnload() {
+    if (lifecycle_.load() != LifecycleMode::Eco) return;
+    if (!runtime_.isProcessAlive()) return;
+    abort_.store(true);
+    loadAbort_.store(true);
+    runtime_.stop();
+    modelState_.store(ModelState::Stopped);
+    loadRequired_.store(true);
+    manuallyUnloaded_ = true;
+    logEvent(L"runtime idle unloaded");
 }
 
 bool Controller::warm() {
@@ -130,8 +203,10 @@ bool Controller::warm() {
         {
             std::lock_guard lock(mutex_);
             loadMs_ = runtime_.loadMs();
+            lastActivity_ = Clock::now();
         }
         manuallyUnloaded_ = false;
+        loadRequired_.store(false);
         modelState_.store(ModelState::Ready);
         logEvent(L"runtime ready load_ms=" + std::to_wstring(runtime_.loadMs()));
         return true;
@@ -158,6 +233,26 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
             modelState_.store(ModelState::Stopped);
             logEvent(L"runtime lost");
         }
+        const LifecycleMode mode = lifecycle_.load();
+        const bool needsDecision = mode == LifecycleMode::Manual ||
+            (mode == LifecycleMode::Eco && loadRequired_.load());
+        if (needsDecision) {
+            {
+                std::lock_guard lock(mutex_);
+                pendingLoadSnapshot_ = snapshot;
+            }
+            Update u;
+            u.kind = UpdateKind::Phase;
+            u.id = id;
+            u.phase = Phase::NeedsLoad;
+            u.message = mode == LifecycleMode::Manual
+                ? L"手动模式：模型未加载，点击「加载模型」后继续。"
+                : L"节能在空闲后已卸载模型，点击「加载模型」后继续。";
+            post(new Update(u));
+            logEvent(std::wstring(L"query needs_load mode=") +
+                     (mode == LifecycleMode::Manual ? L"manual" : L"eco"));
+            return;
+        }
         {
             Update u;
             u.kind = UpdateKind::Phase;
@@ -179,6 +274,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         }
     }
     if (id != generation_.load()) return;
+    if (modelState_.load() != ModelState::Ready) return;
     {
         Update u;
         u.kind = UpdateKind::Phase;
@@ -205,6 +301,10 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
     };
     const ChatOutcome outcome = chatStream(runtime_.port(), runtime_.token(), body, abort_, callbacks);
     const long long total = elapsed();
+    {
+        std::lock_guard lock(mutex_);
+        lastActivity_ = Clock::now();
+    }
     if (id != generation_.load() || abort_.load()) return;
     if (outcome.status == ChatOutcome::Status::NetworkError ||
         outcome.status == ChatOutcome::Status::HttpError ||
@@ -254,20 +354,61 @@ void Controller::worker() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     for (;;) {
         Job job;
+        bool haveJob = false;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait(lock, [this] { return quit_ || pending_.has_value(); });
+            for (;;) {
+                if (quit_) break;
+                if (pending_) {
+                    job = *pending_;
+                    pending_.reset();
+                    haveJob = true;
+                    lastActivity_ = Clock::now();
+                    break;
+                }
+                if (lifecycle_.load() == LifecycleMode::Eco && ecoIdleTimeoutMs_.load() > 0 &&
+                    runtime_.isProcessAlive()) {
+                    const auto deadline = lastActivity_ +
+                        std::chrono::milliseconds(ecoIdleTimeoutMs_.load());
+                    const auto now = Clock::now();
+                    if (now >= deadline) {
+                        lock.unlock();
+                        idleUnload();
+                        lock.lock();
+                        continue;
+                    }
+                    cv_.wait_until(lock, deadline);
+                } else {
+                    cv_.wait(lock);
+                }
+            }
             if (quit_) break;
-            job = *pending_;
-            pending_.reset();
         }
+        if (!haveJob) break;
         if (job.type == Job::Type::Warmup) { warm(); continue; }
+        if (job.type == Job::Type::Load) {
+            if (job.id != generation_.load()) continue;
+            abort_.store(false);
+            loadAbort_.store(false);
+            if (warm()) {
+                if (job.hasSnapshot && job.id == generation_.load()) runQuery(job.id, job.snapshot);
+            } else if (job.id == generation_.load()) {
+                Update u;
+                u.kind = UpdateKind::Phase;
+                u.id = job.id;
+                u.phase = Phase::Error;
+                u.message = lastError();
+                post(new Update(u));
+            }
+            continue;
+        }
         if (job.type == Job::Type::Unload) {
             abort_.store(true);
             loadAbort_.store(true);
             runtime_.stop();
             modelState_.store(ModelState::Stopped);
             manuallyUnloaded_ = true;
+            if (lifecycle_.load() != LifecycleMode::Resident) loadRequired_.store(true);
             logEvent(L"runtime unloaded");
             continue;
         }
@@ -275,7 +416,15 @@ void Controller::worker() {
             abort_.store(false);
             loadAbort_.store(false);
             const ModelState before = modelState_.load();
-            if (manuallyUnloaded_) {
+            const LifecycleMode mode = lifecycle_.load();
+            if (mode == LifecycleMode::Manual) {
+                runtime_.stop();
+                modelState_.store(ModelState::Stopped);
+                loadRequired_.store(true);
+                logEvent(L"resume skipped manual=1");
+                continue;
+            }
+            if (manuallyUnloaded_ || loadRequired_.load()) {
                 runtime_.stop();
                 modelState_.store(ModelState::Stopped);
                 logEvent(L"resume skipped manually_unloaded=1");

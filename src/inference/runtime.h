@@ -33,6 +33,8 @@ public:
     int port() const { return port_; }
     const std::string& token() const { return token_; }
     long long loadMs() const { return loadMs_; }
+    // OS process id of the managed llama-server, or 0 when stopped.
+    unsigned long processId() const { return processId_.load(); }
 
 private:
     bool start(std::wstring* error);
@@ -44,5 +46,6 @@ private:
     unsigned long long beginTick_{};
     void* process_{};   // HANDLE
     void* job_{};       // HANDLE
+    std::atomic<unsigned long> processId_{0};
 };
 } // namespace reader::rt

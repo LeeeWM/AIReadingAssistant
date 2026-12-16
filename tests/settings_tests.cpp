@@ -1,5 +1,6 @@
 #include "check.h"
 #include "app/config.h"
+#include "app/resources.h"
 #include "app/settings.h"
 #include <windows.h>
 #include <filesystem>
@@ -65,6 +66,16 @@ int main() {
         CHECK(!validateSettings(L"ctrl+alt", L"0.2", &values, &error));
         CHECK(error.find(L"快捷键") != std::wstring::npos);
         CHECK(!validateSettings(L"ctrl+alt+q", L"0.2x", &values, &error));
+
+        // Lifecycle mode + idle minutes validation.
+        CHECK(validateSettings(L"ctrl+alt+q", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
+        CHECK(values.lifecycle == LifecycleMode::Eco && values.idleUnloadMinutes == 10);
+        CHECK(validateSettings(L"ctrl+alt+q", L"0.2", L"1440", LifecycleMode::Manual, &values, &error));
+        CHECK(values.lifecycle == LifecycleMode::Manual && values.idleUnloadMinutes == 1440);
+        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"0", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"1441", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"abc", LifecycleMode::Eco, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"0.2", L"1.5", LifecycleMode::Eco, &values, &error));
     }
 
     // --- config parsing / serialisation ---
@@ -79,7 +90,8 @@ int main() {
 
         Config parsed = parseConfigJson(
             "{\"hotkey\":\"ctrl+shift+f5\",\"temperature\":0.35,\"engine\":\"E:/llama-server.exe\","
-            "\"vendor\":\"E:/vendor\",\"model\":\"E:/m.gguf\",\"prompts\":\"E:/prompts\"}",
+            "\"vendor\":\"E:/vendor\",\"model\":\"E:/m.gguf\",\"prompts\":\"E:/prompts\","
+            "\"lifecycle\":\"eco\",\"idle_unload_minutes\":15}",
             defaults);
         CHECK(parsed.hotkey == L"ctrl+shift+f5");
         CHECK(parsed.temperature == 0.35);
@@ -87,6 +99,7 @@ int main() {
         CHECK(parsed.runtime.vendor == L"E:/vendor");
         CHECK(parsed.runtime.model == L"E:/m.gguf");
         CHECK(parsed.promptsDir == L"E:/prompts");
+        CHECK(parsed.lifecycle == LifecycleMode::Eco && parsed.idleUnloadMinutes == 15);
 
         // Malformed / out-of-range / empty values keep the defaults.
         Config bad = parseConfigJson("{not json", defaults);
@@ -97,12 +110,29 @@ int main() {
         CHECK(ranged.runtime.engine == defaults.runtime.engine && ranged.promptsDir == defaults.promptsDir);
         Config negative = parseConfigJson("{\"temperature\":-0.5}", defaults);
         CHECK(negative.temperature == defaults.temperature);
+        Config badMode = parseConfigJson(
+            "{\"lifecycle\":\"turbo\",\"idle_unload_minutes\":0}", defaults);
+        CHECK(badMode.lifecycle == defaults.lifecycle &&
+              badMode.idleUnloadMinutes == defaults.idleUnloadMinutes);
+        Config badMode2 = parseConfigJson(
+            "{\"lifecycle\":\"manual\",\"idle_unload_minutes\":1441}", defaults);
+        CHECK(badMode2.lifecycle == LifecycleMode::Manual &&
+              badMode2.idleUnloadMinutes == defaults.idleUnloadMinutes);
+        CHECK(std::wstring(lifecycleModeKey(LifecycleMode::Eco)) == L"eco");
+        CHECK(lifecycleModeLabel(LifecycleMode::Manual) == L"手动");
+        LifecycleMode parsedMode{};
+        CHECK(parseLifecycleMode(L" Resident ", &parsedMode) && parsedMode == LifecycleMode::Resident);
+        CHECK(!parseLifecycleMode(L"nope", &parsedMode));
         CHECK(parseConfigJson("[1,2]", defaults).hotkey == defaults.hotkey);
 
         const std::string text = serializeConfig(parsed);
         CHECK(text.find("\"hotkey\": \"ctrl+shift+f5\"") != std::string::npos);
         CHECK(text.find("\"temperature\": 0.35") != std::string::npos);
-        CHECK(parseConfigJson(text, defaults).runtime.model == L"E:/m.gguf");
+        CHECK(text.find("\"lifecycle\": \"eco\"") != std::string::npos);
+        CHECK(text.find("\"idle_unload_minutes\": 15") != std::string::npos);
+        Config roundTrip = parseConfigJson(text, defaults);
+        CHECK(roundTrip.runtime.model == L"E:/m.gguf" &&
+              roundTrip.lifecycle == LifecycleMode::Eco && roundTrip.idleUnloadMinutes == 15);
     }
 
     // --- saveConfig / loadConfig under a temporary APPDATA ---
@@ -125,6 +155,8 @@ int main() {
         saved.runtime.vendor = L"C:/x/vendor";
         saved.runtime.model = L"C:/x/model.gguf";
         saved.promptsDir = L"C:/x/prompts";
+        saved.lifecycle = LifecycleMode::Manual;
+        saved.idleUnloadMinutes = 25;
         CHECK(saveConfig(saved));
         CHECK(std::filesystem::exists(configPath()));
 
@@ -134,6 +166,7 @@ int main() {
         CHECK(loaded.runtime.engine == L"C:/x/llama-server.exe");
         CHECK(loaded.runtime.model == L"C:/x/model.gguf");
         CHECK(loaded.promptsDir == L"C:/x/prompts");
+        CHECK(loaded.lifecycle == LifecycleMode::Manual && loaded.idleUnloadMinutes == 25);
 
         // A corrupt file falls back to defaults and is rewritten in normalised form.
         {
@@ -143,6 +176,7 @@ int main() {
         Config fallback = loadConfig();
         CHECK(fallback.hotkey == L"ctrl+alt+q");
         CHECK(fallback.temperature == 0.2);
+        CHECK(fallback.lifecycle == LifecycleMode::Resident && fallback.idleUnloadMinutes == 10);
         std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
         const std::string rewritten((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         CHECK(rewritten.find("\"hotkey\": \"ctrl+alt+q\"") != std::string::npos);
@@ -154,6 +188,21 @@ int main() {
             SetEnvironmentVariableW(L"APPDATA", nullptr);
         }
         std::filesystem::remove_all(tempDir, ec);
+    }
+
+    // --- resource monitor snapshot (own process + missing service + GPU best effort) ---
+    {
+        const ResourceSnapshot self = queryResources(GetCurrentProcessId());
+        CHECK(self.memoryOk);
+        CHECK(self.assistantWorkingSet > 0 && self.assistantPrivate > 0);
+        CHECK(self.runtimeOk);
+        const ResourceSnapshot none = queryResources(0);
+        CHECK(!none.runtimeOk);
+        const std::wstring summary = formatResourceSummary(self);
+        CHECK(summary.find(L"助手") != std::wstring::npos);
+        CHECK(summary.find(L"推理") != std::wstring::npos);
+        CHECK(formatBytes(1024ull * 1024ull) == L"1 MB");
+        CHECK(formatBytes(2ull * 1024ull * 1024ull * 1024ull) == L"2.0 GB");
     }
 
     std::cout << checks << " settings checks passed\n";
