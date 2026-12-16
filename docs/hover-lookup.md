@@ -22,7 +22,7 @@
 - `src/capture/hover.h`：`hoverWordAt` / `hoverLocate` 纯函数，以及 `captureHover` / `captureHoverAt` UIA 入口。
 - `src/capture/automation.cpp`：UIA `RangeFromPoint` 实现与 `capture()` 的无选区回退；沿用 WebView2 子进程窗口查找。
 - `src/core/selection.cpp`：`locate(..., surround)` 新增可选参数，默认 `false` 保持原有动态语境行为；悬停路径传 `true` 取前后邻句。
-- `tests/hover_tests.cpp`：42 项单元检查（单词边界/撇号/连字符、双侧邻句、重复词各自对齐、截断窗口、UTF-8 预算、非单词拒绝、空来源降级）。
+- `tests/hover_tests.cpp`：63 项单元检查（单词边界/撇号/连字符、双侧邻句、重复词各自对齐、截断窗口、UTF-8 预算、非单词拒绝、空来源降级、Chromium 冷启动一次重试判定）。
 
 ## 验证记录
 
@@ -40,9 +40,10 @@
 - 默认只用一个主取词快捷键，按同一个键完成三级取词：① 有选区先读选区；② 没有选区就悬停读取指针下的英文单词及前后句；③ 指针下也读不到（扫描件/图片/Drawboard 等无 TextPattern 的界面）时走现有提示或手动查询表单，后续接 OCR 兜底。
 - 可选第二快捷键 `hoverHotkey`（默认留空＝与主快捷键共用；设置页「快捷键」卡片可单独设置，不能与主快捷键相同）：单独设置后，该键只读指针下的词、不读选区。
 - 不做停顿自动弹窗，只有按下快捷键才读取一次。
-- 只走 UIA `RangeFromPoint`；页面需处于前台且焦点在文档内（Chromium 冷启动首次可能因无障碍树未就绪返回空/切换，重按一次即可）。
+- 只走 UIA `RangeFromPoint`；页面需处于前台且焦点在文档内。Chromium 冷启动首次可能因无障碍树未就绪返回空/切换：悬停路径会对 Chromium 根窗口的结果自动做一次 150 ms 重试（不常驻、不自动查询、指针未移动），其他应用不重试。
 - **短语识别**：悬停到单词后，若该词所在的 2–4 词连续窗口（只跨空格/制表符，遇标点或换行即断；连字符/撇号词算一个）在离线词典（JSON 词典或欧路索引）中命中，则自动扩成**最长命中短语**（如 `for granted`、`take for granted`），并强制按短语模式查询；未命中或词典缺失时回落为单词。不编造带省略号的短语，超过 4 词不扩。
 - 失败（指针下无词、焦点/前台切换、受保护区域等）复用现有 `UpdateKind::Capture` 提示或手动查询表单。
+- 边界实测（2026-12-16 晚，Edge/Chrome/Word/Firefox）：有选区时一律先读选区（指针在别的词上也不误取）；无选区悬停单词正常；指针在空白/图片不取词（issue=1）；密码框在读取前拦截（issue=3）；Edge/Chrome 独立输入框只取 `charge` 无语境；Firefox 的独立输入框悬停返回 issue=1 不取词；Firefox 单词悬停可取但 UIA 文本无段落分隔，语境为整页（已知限制）。焦点与剪贴板序号全部不变。详见 `docs/compatibility.md`。
 
 ## 使用与限制
 

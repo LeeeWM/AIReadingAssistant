@@ -107,5 +107,18 @@ int main() {
     CHECK(captureHover(nullptr).selection.issue == Issue::Switched);
     CHECK(captureHoverAt(nullptr, POINT{0, 0}).selection.issue == Issue::Switched);
 
+    // 悬停取词边界: only a Chromium cold start gets one short retry; every other app keeps
+    // its first result, and usable/blocked results are never retried.
+    CHECK(shouldRetryHover(Issue::Empty, true));
+    CHECK(shouldRetryHover(Issue::Unsupported, true));
+    CHECK(shouldRetryHover(Issue::Switched, true));
+    CHECK(!shouldRetryHover(Issue::Ok, true));
+    CHECK(!shouldRetryHover(Issue::Protected, true));
+    CHECK(!shouldRetryHover(Issue::UntrustedDocument, true));
+    CHECK(!shouldRetryHover(Issue::Multiple, true));
+    CHECK(!shouldRetryHover(Issue::Empty, false));
+    CHECK(!shouldRetryHover(Issue::Unsupported, false));
+    CHECK(!shouldRetryHover(Issue::Switched, false));
+
     std::cout << checks << " hover checks passed\n";
 }

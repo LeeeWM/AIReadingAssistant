@@ -355,3 +355,11 @@
 - **探针**：`build\Release\ReaderProbe.exe --fixture` 返回 `issue=0 / verified=true / rect=true / focus=true / clipboard_unchanged=true`，`selected="granted"`，span [62,69)，`level=Full`，context 为前/本/后三句（`She found his attitude rather trying.\nHe took her silence for granted.\nShe saw him duck as a duck flew past.`），35.79 ms。
 - **主程序端到端日志**：`hotkey fired` → `capture issue=0 ms=31` → `query tpl=phrase status=ok total_ms=361 first_ms=184 tokens=16`（第二次复跑 capture 30 ms / 358 ms）；截图核对浮窗标题为 `for granted`、模式选中「短语」、词典区显示 `phr.（认为是）理所当然`、整句 `He took her silence for granted.`、耗时 0.36 s。
 - **结论**：此前 P2 报告的 issue=5 是自动化窗口未完成前台/焦点切换时的竞态，不是短语扩展逻辑问题；真实 Edge + 真实模型下最长短语命中、强制短语模式、词典区与语境均正常。朗读听读结果仍需负责人人工确认（本机未做听读验收）。
+
+## 2026-12-16 晚 · 悬停取词边界加固（Chromium 冷启动重试 + 兼容矩阵补测）
+
+- **修复**：`src/capture/automation.cpp` 的 `captureHoverAt` 在 Chromium 根窗口（`Chrome_WidgetWin_1`）上遇到 `Issue::Empty / Unsupported / Switched` 时 Sleep 150 ms 后重试一次 `inspectHover`（不常驻、不自动查询、不移动指针）；新增纯函数 `shouldRetryHover(issue, chromiumSource)`，非 Chromium 不重试，`Ok/Protected/UntrustedDocument/Multiple` 不重试。
+- **复现与修后实测**：全新 Edge 测试配置不带 `--force-renderer-accessibility` 冷启动，第一次悬停 `granted` 修前 `issue=1` 74.82 ms、第二次 `issue=0` 41.33 ms；修后同条件第一次即 `issue=0 / verified=true / rect=true / selected="granted" / span [62,69)`，269.93 ms（含 150 ms 等待），后续 44.57/43.68 ms。
+- **边界矩阵**（探针均 `focus=true / clipboard_unchanged=true`）：Edge/Chrome 有选区 `for granted` + 指针在 `trying` → 读选区（31.70/35.09 ms）；无选区悬停 `granted` → issue=0 前后句完整；空白 → issue=1（224.64/250.46 ms 含重试）；独立输入框 `charge` → 仅 `charge` level=None（25.26/30.79 ms）；密码框 → issue=3 拦截（22.08/18.92 ms）；图片页 → issue=1（195.30/198.05 ms）。Word 16.0：无选区悬停 `granted` issue=0 verified=true（85.75 ms），选区 `trying` 优先（39.50 ms），空白 issue=1（46.76 ms）。Firefox 162：悬停可取词但 UIA 文本无段落换行导致语境含整页（记限制）；选区优先（31.77 ms）；输入框悬停 issue=1 不取词；密码框 issue=3；空白 issue=1。
+- **测试**：`hover_tests` 新增 12 项重试判定断言（53→63 项）；`.\scripts\build.ps1` CTest **12/12** 通过；Python unittest 65 条通过。
+- **未验证**：实体键盘按主热键、多显示器/125%/150% 缩放、Firefox 图片悬停、Word 输入框/密码框/图片（文档无此类对象）；Firefox 整页语境未改。

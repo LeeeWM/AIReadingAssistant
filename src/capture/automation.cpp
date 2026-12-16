@@ -459,6 +459,11 @@ bool unsafeDocument(const CaptureInfo& info) {
     return info.pdf || (info.focused == UIA_GroupControlTypeId && info.provider == UIA_DocumentControlTypeId);
 }
 
+bool shouldRetryHover(Issue issue, bool chromiumSource) {
+    if (!chromiumSource) return false;
+    return issue == Issue::Empty || issue == Issue::Unsupported || issue == Issue::Switched;
+}
+
 Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
@@ -472,6 +477,23 @@ Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics) {
     CaptureInfo local;
     auto result = inspectHover(automation.Get(), source, point, diagnostics ? *diagnostics : local);
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
+    wchar_t cls[64]{};
+    const bool chromium = GetClassNameW(source, cls, 64) > 0 &&
+                          std::wstring_view(cls) == L"Chrome_WidgetWin_1";
+    if (shouldRetryHover(result.selection.issue, chromium)) {
+        // One short retry only (no timer, no background polling): gives Chromium time to finish
+        // building the accessibility tree after the first UIA call; the pointer never moved.
+        Sleep(150);
+        if (GetForegroundWindow() != source) return {{Issue::Switched}};
+        CaptureInfo retryInfo;
+        auto retry = inspectHover(automation.Get(), source, point, retryInfo);
+        if (GetForegroundWindow() != source) return {{Issue::Switched}};
+        if (retry.selection.issue == Issue::Ok || retry.selection.issue == Issue::Protected ||
+            retry.selection.issue == Issue::UntrustedDocument) {
+            if (diagnostics) *diagnostics = retryInfo;
+            return retry;
+        }
+    }
     return result;
 }
 

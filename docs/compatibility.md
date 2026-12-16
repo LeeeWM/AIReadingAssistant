@@ -158,6 +158,28 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 
 在 Drawboard PDF 6.94.5.0（Appx）中打开文档、划词后按 `Ctrl+Alt+Q`：程序直接弹出「手动查询」表单，顶部提示「无法读取选区，请手动粘贴。暂不支持图片和扫描件。」，没有显示错误选区，也没有调用模型。结论：Drawboard 的 UIA 不提供可用的 TextPattern 选区，自动取词判为不可用，走现有 `Unsupported` → 手动粘贴降级路径；不属于选区错位，无需另加应用专属拦截规则，不计为自动取词通过。限制：未取到 Drawboard 的 UIA 诊断（`controls/ranges`）；手动表单粘贴查询未在本应用内单独记录耗时。
 
+
+## 悬停取词边界与冷启动重试（2026-12-16 晚）
+
+**冷启动第一次悬停失败已修**：独立测试配置、不带 `--force-renderer-accessibility` 的 Edge 冷启动后，第一次 `ReaderProbe.exe --fixture` 悬停在 `granted` 上返回 `issue=1`（74.82 ms），第二次起 `issue=0`（41.33 ms）。在悬停路径（`captureHoverAt`）对 Chromium 根窗口（`Chrome_WidgetWin_1`）的空/不支持/切换结果做**一次 150 ms 重试**，不常驻、不自动查询、指针未移动；其他应用不重试。修后全新配置复测：首次 `issue=0 / verified=true / rect=true / selected="granted" / span [62,69)`，269.93 ms（含 150 ms 重试等待），后续 44.57 ms、43.68 ms。新增 `shouldRetryHover` 单测 12 项（`hover_tests` 53→63 项）。
+
+**边界场景实测**（Edge 159 与 Chrome 159 独立测试配置打开 `tests/fixtures/reading.html`；指针由 CDP 页面坐标 + `SetCursorPos` 真实移动，窗口置前；探针均 `focus=true / clipboard_unchanged=true`，不读取剪贴板）：
+
+| 场景 | Edge 结果 | Chrome 结果 |
+|---|---|---|
+| 有选区 `for granted`，指针停在 `trying` 上 | 读选区 `for granted`，mode=Phrase，31.70 ms（选区优先，不误取指针词） | 同，35.09 ms |
+| 无选区，指针停在 `granted` | `granted` span [62,69)，level=Full，前后句完整，38.07 ms | 同，48.32 ms |
+| 无选区，指针停在页面空白边距 | `issue=1` 请先选中文字，不取词、不触发查询，224.64 ms（含 Chromium 150 ms 重试） | `issue=1`，250.46 ms |
+| 独立输入框 `charge`（聚焦） | `charge`，level=None，mode=Word，25.26 ms | 同，30.79 ms |
+| 密码框 | `issue=3` 受保护区域，读取前拦截，22.08 ms | `issue=3`，18.92 ms |
+| 图片（`build/hover-image.html` 指向构造扫描图） | `issue=1`，不取词，195.30 ms | `issue=1`，198.05 ms |
+
+**Microsoft Word 16.0**（`tests/fixtures/compat/reading.docx` 只读打开，COM `Range.Select()` 与 `Window.GetPoint` 定位真实指针）：无选区指针在 `granted` 上取到 `granted`（`verified=true / rect=true / clipboard_unchanged=true`，85.75 ms，前后句完整）；选中 `trying` 后指针移到 `granted` 仍读选区 `trying`（39.50 ms）；指针移到页面空白 `issue=1`（46.76 ms）。Word 文档无密码框/独立输入框/图片样本，这三类不适用。
+
+**Firefox 162.0.1**（独立临时配置，真实鼠标双击建立选区）：无选区悬停在 `He took her silence for granted.` 上取到 `for`（指针略偏左，`issue=0 / verified=true / rect=true`，93.69 ms），但 UIA 返回的文档文本段落间没有换行/空格，`locate()` 把整页当成一个句子，`context` 含整页文字（限制，不计为语境正确）；双击选中 `granted` 后指针移到 `trying` 仍读选区 `granted`（31.77 ms）；独立输入框悬停返回 `issue=1`（Firefox 不提供该 Edit 的 RangeFromPoint 文本，不误触发，回落手动）；密码框 `issue=3` 读取前拦截（30.99 ms）；空白 `issue=1`（35.55 ms）。所有样本 `focus=true / clipboard_unchanged=true`。
+
+**未验证/限制**：实体键盘在以上窗口按主热键（本测试用探针/测试钩子等价路径）；多显示器与 125%/150% 缩放；Firefox 图片悬停（空白已测，图片未单独测）；Word 的输入框/密码框/图片（文档无此类对象）；Firefox 悬停语境整页问题未改（只影响 Firefox 悬停语境粒度，不影响取词，不扩大改动面）。
+
 ## 本轮未测试项（需负责人手动）
 
 - **PDFgear**：本机未找到安装（卸载注册表项、Appx、Program Files、开始菜单均无），未测试。
@@ -181,7 +203,8 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 | Drawboard PDF 6.94.5.0（Appx） | PDF | UIA TextPattern | 部分验证：自动取词不可用，手动查询表单正常弹出 | 负责人手动实测 2026-12-16：划词按热键直接弹「手动查询」，提示无法读取选区；见「Drawboard PDF」 |
 | PDFgear | PDF | — | 未测试（本机未安装） | 卸载注册表、Appx、Program Files、开始菜单均未找到 |
 | 其他文本编辑器 / 原生阅读器 | TXT / 其他 | — | 未测试 | 无 TextPattern 时走「无法读取选区」与手动入口 |
-| 悬停取词（Edge 159 / Chrome 159 网页） | 指针停在 trying 上 | UIA RangeFromPoint | 部分验证：需无障碍文本树；冷启动首次可能为空，第二次起成功 | 带 `--force-renderer-accessibility` 首次即成功（38–49 ms）；Rodel 未测；见「悬停取词」 |
+| 悬停取词（Edge 159 / Chrome 159 网页） | 指针停在单词 / 空白 / 输入框 / 密码框 / 图片；有选区时指针在别处 | UIA RangeFromPoint（无选区回退） | 已验证：冷启动首次由 150 ms 重试兜底；有选区优先；密码框拦截；空白/图片不取词 | 独立测试配置 2026-12-16 晚：Edge/Chrome 6 场景全过；Rodel 未测；见「悬停取词边界与冷启动重试」 |
+| 悬停取词（Word 16.0 / Firefox 162 网页） | 指针停在 granted / 选区 trying 指针 granted / 空白；Firefox 另测输入框/密码框 | UIA RangeFromPoint | 部分验证：Word 正常；Firefox 单词悬停可取但语境为整页文本 | Word 未选区取 granted（85.75 ms，verified=true）、选区优先、空白空；Firefox 输入框悬停返回 issue=1（不取词）、密码框 issue=3、整页上下文为限制；见「悬停取词边界与冷启动重试」 |
 | 扫描 PDF（reading-scanned.pdf） | 整页图片 PDF | OCR（待第 3 步） | 未测试 | 夹具已备，按 ocr-support-plan 实施后再测 |
 | 多显示器 / 混合 DPI | 任意 | — | 未测试（需负责人手动） | 本机仅单屏 1920×1080 100%；不改系统缩放；浮窗定位夹取逻辑未做真实多屏回归 |
 | 真实键盘热键 | 全局 `Ctrl+Alt+Q` 及设置窗口改键 | RegisterHotKey | 未验证（设置窗口单元测试通过） | 本机合成键事件不进入前台窗口，真实按键需人工确认；见 decisions.md |
