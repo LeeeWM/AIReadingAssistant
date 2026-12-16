@@ -320,3 +320,7 @@
 - **同步的过时表述**：`docs/user-manual.md`（缓存已接入、量化不做、取词范围）、`docs/release.md`（已知限制 3/5）、`docs/hover-lookup.md`（悬停探针结果与 CTest 11/11）、`docs/验收单-给需求设计方.md`（提交号、Python 65 条、旧 dist 已清理、兼容性/OCR/文档漂移条目）、`docs/需求对照与剩余计划.md`（现状依据改为 CTest 11/11、Python 65 条）。
 - **保留**：`build\` 的 CMake/MSVC 增量构建产物与 `Release\`（当前运行版本）、`docs\design-brief\` 与 `docs\design-brief.zip`（设计评审材料）、`diagram\`（未跟踪，负责人内容）、`.alma-snapshots\`、全部源码/测试/夹具/脚本。
 - 验证：`python -m unittest discover -s tests` 65 条通过；无代码改动。
+
+## 2026-12-16 晚 · AGENTS.md 增加同步与清理约定
+
+- `AGENTS.md` 新增「同步与清理」两条：文档/配置/可运行产物随时与最新代码同步，过时包、临时产物、冲突旧文档直接清理或更新；本项目以纯 Agent 开发为主、人工只做最终体验审核，Git 可回滚，清理不必保守。
