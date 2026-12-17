@@ -7,9 +7,10 @@
 namespace reader {
 struct PromptSet {
     std::string common, word, phrase, sentence, nuance, academic, ambiguous, dialogue, idiom, repeated;
+    std::string chinese;       // 中文查外语：Chinese source -> English equivalent
 };
 
-// Loads the ten template files from <dir>/<name>.txt (UTF-8, whitespace trimmed).
+// Loads the eleven template files from <dir>/<name>.txt (UTF-8, whitespace trimmed).
 bool loadPrompts(const Text& dir, PromptSet* out, std::string* error = nullptr);
 // "<common>\n<template>", byte-identical to benchmarks/run.py prompt().
 std::string systemPrompt(const PromptSet& set, std::string_view templateName);
@@ -19,7 +20,7 @@ std::string promptVersion(const PromptSet& set);
 
 struct PromptRequest {
     std::string payload;       // UTF-8 user message content
-    std::string templateName;  // word, phrase, sentence, repeated, idiom, dialogue, ambiguous
+    std::string templateName;  // word, phrase, sentence, repeated, idiom, dialogue, ambiguous, chinese
     size_t start{}, end{};     // UTF-16 span of the target in the payload's original context
     Mode mode{Mode::Word};     // drives max_tokens
 };
@@ -37,6 +38,14 @@ struct ResultLabels {
     std::wstring focus;
 };
 ResultLabels resultLabels(Mode mode);
+// The label set of a Chinese→English lookup (the chinese template): 英文 / 释义 / 例句, with
+// 英文 as the focus row. Chosen by containsHan(selected), never by the mode.
+ResultLabels chineseResultLabels();
 // True when `text` (one template file) asks for every label of `mode` in "标签：" form.
 bool templateHasLabels(std::string_view text, Mode mode);
+// The English word of a chinese-template answer: the value of its 「英文：」 line. While the
+// answer is still streaming (`complete` false) only a finished line counts, so a half-written
+// word is never looked up or read aloud; notes in brackets after the word are cut off. Empty
+// when the answer has no usable 英文 line.
+std::wstring chineseAnswerEnglish(View body, bool complete);
 } // namespace reader

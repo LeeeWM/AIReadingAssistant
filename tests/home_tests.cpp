@@ -384,6 +384,19 @@ int main() {
         // A colon that is not one of the mode's labels never eats the line.
         const auto colon = answerRows(L"注意：这不是标签", Mode::Word);
         CHECK(colon.size() == 1 && colon[0].label.empty());
+
+        // 中文查外语: 英文 / 释义 / 例句 whatever the query mode says, with 英文 as the focus.
+        const auto reversed = answerRows(
+            L"英文：Neoplatonism\n释义：新柏拉图主义\n"
+            L"例句：Plotinus founded Neoplatonism.（普罗提诺创立了新柏拉图主义。）",
+            Mode::Word, true);
+        CHECK(reversed.size() == 3);
+        CHECK(reversed[0].label == L"英文：" && reversed[0].text == L"Neoplatonism" && reversed[0].focus);
+        CHECK(reversed[1].label == L"释义：" && !reversed[1].focus);
+        CHECK(reversed[2].label == L"例句：" && !reversed[2].focus);
+        // Without the flag the same text is not parsed with these labels.
+        const auto notReversed = answerRows(L"英文：Neoplatonism\n释义：x", Mode::Word);
+        CHECK(notReversed.size() == 1 && notReversed[0].label.empty());
     }
 
     // --- 查词 page: the phase line and the timing hint of the 详解 card ---
@@ -417,6 +430,11 @@ int main() {
         CHECK(sentence.find(L"整句不查词典") != std::wstring::npos);
         CHECK(sentence != miss);
         CHECK(dictionaryEmptyNote(L"for granted", Mode::Phrase) != sentence);
+        // 中文查外语: wait for the 英文 row first, then the same miss line names the English word.
+        CHECK(reverseDictionaryNote(L"").find(L"英文") != std::wstring::npos);
+        const std::wstring reverseMiss = reverseDictionaryNote(L"Neoplatonism");
+        CHECK(reverseMiss.find(L"Neoplatonism") != std::wstring::npos);
+        CHECK(reverseMiss.find(L"离线词典里没有") != std::wstring::npos);
     }
 
     // --- 查词 page: 网页搜索 / 百科 URLs. Stage 4 moved the URL builder into app/weblink.h

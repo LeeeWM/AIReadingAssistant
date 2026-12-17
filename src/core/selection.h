@@ -56,6 +56,11 @@ std::string utf8(View text);
 Text fromUtf8(std::string_view text);
 View trim(View text);
 Mode classify(View selected);
+// True when `text` holds at least one Han (CJK ideograph) character. The reader's native
+// language is Chinese: such a selection is a Chinese source term looked up the other way
+// round (it asks for the English equivalent instead of an English-in-context explanation),
+// so every downstream step — template, labels, reading — branches on this one predicate.
+bool containsHan(View text);
 View describe(Issue issue);
 View label(Level level);
 View label(Mode mode);

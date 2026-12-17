@@ -169,6 +169,11 @@ private:
     // 英 / 美 音标 of the searched word: the phonetics table first, then the comprehensive
     // book / dictionary.json (same rules as the popup's pronunciation row).
     void refreshSearchPhonetics();
+    // 中文查外语: the query is Chinese, so the answer's 「英文：」 row names the English word the
+    // IPA, the reading and the 词典 card follow; the Chinese text is never read aloud.
+    bool searchChineseLookup() const;
+    std::wstring searchEnglishTerm() const;
+    void syncReverseSearch();
     // 收藏 / 朗读 / 复制 / 网页搜索 / 重新查询 of the 查词 page.
     void saveSearchWord();
     void speakSearchWord(speech::Accent accent);
@@ -296,6 +301,7 @@ private:
     bool searchCacheHit_{};
     bool searchSaved_{};               // already in the 生词本
     std::wstring searchIpa_[2];        // 英 / 美 音标 of the headword
+    std::wstring searchReverseTerm_;   // 中文查外语: the English word of the answer
     // 高级 group of the settings page (sampling temperature), collapsed until opened.
     home::SettingsView settingsView_{};
     // A lookup has finished successfully at least once: the 怎么用 card folds away.

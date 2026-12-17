@@ -206,6 +206,21 @@ bool Snapshot::aligned() const {
            View(context).substr(span.start, span.end - span.start) == selected;
 }
 
+bool containsHan(View text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t c = text[i];
+        // CJK Unified Ideographs (+ Extension A, Compatibility Ideographs); supplementary
+        // planes (Extension B and later) arrive as a surrogate pair.
+        if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) ||
+            (c >= 0xF900 && c <= 0xFAFF))
+            return true;
+        if (c >= 0xD840 && c <= 0xD87F && i + 1 < text.size() && text[i + 1] >= 0xDC00 &&
+            text[i + 1] <= 0xDFFF)
+            return true;
+    }
+    return false;
+}
+
 Mode classify(View s) {
     s = trim(s);
     while (!s.empty() && closing(s.back())) s.remove_suffix(1);

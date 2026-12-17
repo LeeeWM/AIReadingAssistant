@@ -38,6 +38,12 @@ constexpr wchar_t kMiniPrompt[] = L"输入单词、短语或句子";
 constexpr wchar_t kMiniContextLabel[] = L"原句 / 上下文";
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// The label set the answer is rendered with: 中文查外语 answers carry 英文 / 释义 / 例句 whatever
+// the mode chips say, every English reading answer keeps the labels of its mode.
+ResultLabels labelsFor(const Snapshot& snapshot) {
+    return containsHan(snapshot.selected) ? chineseResultLabels() : resultLabels(snapshot.mode);
+}
 // True while an input method owns the keyboard in `edit`: the IME turns every key into
 // VK_PROCESSKEY while it is composing, and a composition that is still open (GCS_COMPSTR) means
 // Enter belongs to the candidate list, not to the lookup.
@@ -389,7 +395,7 @@ std::wstring Popup::contextPreview() const {
 void Popup::parseRows() {
     rows_.clear();
     if (body_.empty()) return;
-    const ResultLabels known = resultLabels(snapshot_.mode);
+    const ResultLabels known = labelsFor(snapshot_);
     if (known.labels.empty()) {
         rows_.push_back({RowPlain, {}, body_});
         return;
@@ -689,7 +695,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         // label of the mode, so every value starts at the same x and streaming never shifts it.
         labelIndent_ = 0;
         if (!rows_.empty() && rows_.front().style != RowPlain) {
-            for (const auto& label : resultLabels(snapshot_.mode).labels)
+            for (const auto& label : labelsFor(snapshot_).labels)
                 labelIndent_ = std::max(labelIndent_, textWidth(dc, fontBody_, label + L"："));
             labelIndent_ = std::min(labelIndent_ + sc(2), content / 2);
         }
@@ -1816,24 +1822,36 @@ void Popup::execute(int cmd) {
     }
 }
 
+bool Popup::chineseLookup() const {
+    return haveSnapshot_ && containsHan(snapshot_.selected);
+}
+
 void Popup::refreshDictionary() {
     lookup_ = {};
     dictLine_.clear();
     ipaUk_.clear();
     ipaUs_.clear();
     dictView_.clear();                 // the wrapped lines of the last word are stale now
+    reverseTerm_.clear();
     if (!haveSnapshot_) return;
-    if (lexicon_) {
-        lookup_ = lexicon_->lookup(snapshot_.selected);
+    // 中文查外语: the English word this lookup is really about is the 英文 row of the answer,
+    // not the Chinese selection (which no English dictionary or voice can read).
+    if (chineseLookup()) {
+        const bool complete = phase_ != Phase::Querying && phase_ != Phase::LoadingModel;
+        reverseTerm_ = chineseAnswerEnglish(body_, complete);
+    }
+    const std::wstring word = chineseLookup() ? reverseTerm_ : trimBlanks(snapshot_.selected);
+    if (!word.empty() && lexicon_) {
+        lookup_ = lexicon_->lookup(word);
         if (lookup_.found) dictLine_ = dictionary::formatBrief(lookup_);
     }
     // The 词典 area belongs to the word / phrase modes: a sentence has no headword to look up.
     // dictionary.json stays the IPA fallback when the 欧路 books (or their index) say nothing.
     if (canSpeak()) {
-        dictView_.setWord(snapshot_.selected);
+        dictView_.setWord(word);
         // 英式 / 美式 音标: the phonetics table (OALD-style book) first; otherwise split the
         // single IPA the comprehensive book / dictionary.json prints ("/ɡrɑːnt; ɡrænt/").
-        dictionary::PhoneticPair pair = dictView_.index().phonetics(snapshot_.selected);
+        dictionary::PhoneticPair pair = dictView_.index().phonetics(word);
         if (!pair.found) {
             std::string single;
             const std::vector<std::string> ipa = dictView_.entries().ipa();
@@ -1848,15 +1866,31 @@ void Popup::refreshDictionary() {
     }
 }
 
+void Popup::syncChineseTerm(bool allowAutoSpeak) {
+    if (!chineseLookup()) return;
+    const bool complete = phase_ != Phase::Querying && phase_ != Phase::LoadingModel;
+    const std::wstring term = chineseAnswerEnglish(body_, complete);
+    if (term == reverseTerm_) return;
+    const bool fresh = reverseTerm_.empty() && !term.empty();
+    refreshDictionary();
+    // 一查词就朗读: the Chinese selection cannot be read by the English voices, so the reading
+    // waits for the English word and starts once it is known (never the Chinese text).
+    if (allowAutoSpeak && fresh && !reverseTerm_.empty()) maybeAutoSpeak();
+}
+
 // ---------- 朗读 ----------
 
 bool Popup::canSpeak() const {
-    return haveSnapshot_ && !trimBlanks(snapshot_.selected).empty() &&
-           (snapshot_.mode == Mode::Word || snapshot_.mode == Mode::Phrase);
+    if (!haveSnapshot_ || (snapshot_.mode != Mode::Word && snapshot_.mode != Mode::Phrase))
+        return false;
+    // 中文查外语 reads the English equivalent the answer gives, never the Chinese selection.
+    if (containsHan(snapshot_.selected)) return !reverseTerm_.empty();
+    return !trimBlanks(snapshot_.selected).empty();
 }
 
 std::wstring Popup::spokenText() const {
-    return canSpeak() ? trimBlanks(snapshot_.selected) : std::wstring();
+    if (!canSpeak()) return {};
+    return containsHan(snapshot_.selected) ? reverseTerm_ : trimBlanks(snapshot_.selected);
 }
 
 bool Popup::speaking() const { return speech_ && speech_->speaking(); }
@@ -2226,13 +2260,13 @@ void Popup::onUpdate(const Update& u) {
         setMiniMode(mini);
         snapshot_ = u.snapshot;
         haveSnapshot_ = true;
-        refreshDictionary();
         lastRecordedKey_.clear();
         body_.clear(); error_.clear(); notice_.clear();
         totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
         scrollY_ = 0; contextOpen_ = false;
         saved_ = false; cacheHit_ = false; menuOpen_ = false; hintCmd_ = CmdNone;
         phase_ = Phase::Querying;
+        refreshDictionary();
         screen_ = Screen::Result;
         // A new result window starts with "the cursor has not been inside yet", so it never
         // closes on its own while the cursor is still sitting on the selected text.
@@ -2284,6 +2318,7 @@ void Popup::onUpdate(const Update& u) {
         if (phase_ == Phase::LoadingModel) phase_ = Phase::Querying;
         notice_.clear();
         body_ += u.text;
+        syncChineseTerm(true);
         refresh();
         return;
     case UpdateKind::Phase:
@@ -2293,6 +2328,7 @@ void Popup::onUpdate(const Update& u) {
             return;
         }
         phase_ = u.phase;
+        syncChineseTerm(true);
         totalMs_ = u.totalMs; firstMs_ = u.firstMs; tokens_ = u.outputTokens;
         if (u.phase == Phase::Error || u.phase == Phase::NeedsLoad) error_ = u.message;
         if (u.phase == Phase::Done) cacheHit_ = u.cacheHit;
@@ -2461,6 +2497,13 @@ void Popup::testInject(int scenario) {
                 L"整句：他研究的是马克思死后产生的影响。";
         totalMs_ = 780;
         break;
+    case 14:  // 中文查外语: the Chinese query, the English word in the answer's 英文 row
+        pick = manual(L"贡献", L"");
+        body_ = L"英文：contribution\n"
+                L"释义：贡献；捐款\n"
+                L"例句：Every resident made a contribution to the fund.（每个居民都为此项基金捐了款。）";
+        totalMs_ = 640;
+        break;
     default:
         return;
     }
@@ -2523,6 +2566,7 @@ void Popup::testSetAnswer(const std::wstring& body) {
         haveSnapshot_ = true;
         saved_ = false;
     }
+    syncChineseTerm(false);
     if (hwnd_) refresh();
 }
 

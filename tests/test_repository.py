@@ -196,7 +196,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("setHomeNotify(nullptr)", home)
         # 收藏 / 朗读 / 复制 / 重新查询 go through the same store and speech backend.
         self.assertIn("addVocabulary", home)
-        self.assertIn("speech_->speak(searchText_", home)
+        self.assertIn("speech_->speak(word, settingsCurrent_.voice, accent)", home)
         self.assertIn("SetClipboardData", home)
         self.assertIn("beginHomeSnapshot(searchSnapshot_)", home)
         self.assertIn("manual(query, L\"\", {})", home)
@@ -402,6 +402,42 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("已复制解释", popup)
         self.assertIn("复制失败", popup)
         self.assertIn("kNoticeTimer", popup)
+
+    def test_chinese_lookup_wiring(self):
+        # 中文查外语: a Chinese selection asks the chinese template for its English equivalent,
+        # reads/looks up the 英文 row instead of the Chinese text, and labels 英文 / 释义 / 例句.
+        zh = (ROOT / "prompts/chinese.txt").read_text(encoding="utf-8")
+        for label in ["英文：", "释义：", "例句：", "待查内容", "母语是中文"]:
+            self.assertIn(label, zh)
+        english_common = (ROOT / "prompts/common.txt").read_text(encoding="utf-8")
+        self.assertNotIn("中文：", english_common)   # the reading prompts keep their hash
+        prompts = (ROOT / "src/query/prompt.cpp").read_text(encoding="utf-8")
+        for needle in ["containsHan(snapshot.selected)", 'out.templateName = "chinese"',
+                       'out.payload = "中文：【" + escapePayload(snapshot.selected) + "】"',
+                       "ResultLabels chineseResultLabels()",
+                       'templateName == "chinese") return set.chinese',
+                       "std::wstring chineseAnswerEnglish(View body, bool complete)",
+                       "add(set.chinese)"]:
+            self.assertIn(needle, prompts)
+        selection_h = (ROOT / "src/core/selection.h").read_text(encoding="utf-8")
+        selection = (ROOT / "src/core/selection.cpp").read_text(encoding="utf-8")
+        self.assertIn("bool containsHan(View text)", selection_h)
+        self.assertIn("bool containsHan(View text)", selection)
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        for needle in ["bool Popup::chineseLookup() const", "void Popup::syncChineseTerm",
+                       "chineseAnswerEnglish(body_, complete)", "labelsFor(snapshot_)",
+                       "containsHan(snapshot_.selected) ? reverseTerm_ : trimBlanks(snapshot_.selected)"]:
+            self.assertIn(needle, popup)
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        for needle in ["bool HomeWindow::searchChineseLookup() const",
+                       "void HomeWindow::syncReverseSearch()", "chineseAnswerEnglish(searchBody_",
+                       "home::answerRows(searchBody_, searchSnapshot_.mode, chineseAnswer)",
+                       "home::reverseDictionaryNote(searchReverseTerm_)"]:
+            self.assertIn(needle, home)
+        home_model = (ROOT / "src/app/home_model.cpp").read_text(encoding="utf-8")
+        self.assertIn("std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode, bool chinese)",
+                      home_model)
+        self.assertIn("std::wstring reverseDictionaryNote(const std::wstring& englishTerm)", home_model)
 
     def test_resume_and_unload_wiring(self):
         main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")

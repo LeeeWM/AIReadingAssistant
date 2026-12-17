@@ -109,7 +109,11 @@ struct AnswerRow {
     std::wstring text;
     bool focus{};
 };
-std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode);
+// `chinese` selects the label set of a Chinese→English lookup (英文 / 释义 / 例句, 英文 focused).
+std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode, bool chinese = false);
+// 词典 card of a Chinese→English lookup: waiting for the 英文 row while `englishTerm` is still
+// empty, otherwise the same "not in the offline dictionary" line for the English word.
+std::wstring reverseDictionaryNote(const std::wstring& englishTerm);
 // Phase line of the AI 详解 card: 查询中… / 正在加载模型… / 已停止 / the error text. Empty while
 // an answer streams in, because the stream speaks for itself.
 std::wstring answerStatusText(Phase phase, bool hasBody, const std::wstring& error);

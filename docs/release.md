@@ -26,7 +26,7 @@
 | 路径 | 说明 |
 |---|---|
 | `ReadingAssistant.exe` / `ReaderAsk.exe` / `ReaderProbe.exe` | MSVC Release x64 静态运行库构建 |
-| `prompts\*.txt`（10 个） | Word/Phrase/Sentence/Nuance/Concept 等提示词模板，版本 `f8e8e678f2a5`，不要删除 |
+| `prompts\*.txt`（11 个） | Word/Phrase/Sentence/Nuance/Concept 等英文阅读提示词模板（10 个，benchmark 修订号 `f8e8e678f2a5` 未变）+ `chinese.txt` 中文查外语模板（独立 system prompt），不要删除 |
 | `runtime\llama-server.exe`、`runtime\vendor\` | 可选：llama.cpp CUDA12 `llama-server.exe` 及配套 DLL、NVIDIA CUDA12 运行库（仅在打包时从本机复制，不入库）；程序启动时优先自动发现包内该布局 |
 | `runtime\piper\` | 可选（默认随包）：Piper 离线神经网络语音 `piper.exe` + 依赖 DLL + `espeak-ng-data\` + `voices\en_GB-cori-high.onnx`（英式）/ `voices\en_US-lessac-high.onnx`（美式）及各自 `.onnx.json`（本机 `runtime\piper\` 存在时复制，不入库）；缺失时朗读回落到 Windows SAPI |
 | `models\` | 可选：仅在指定 `-ModelPath` 时复制 GGUF，不入库 |

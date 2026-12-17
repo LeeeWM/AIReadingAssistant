@@ -166,6 +166,66 @@ int main() {
         edited = set;
         edited.common += "（新增一行）";
         CHECK(promptVersion(edited) != before);
+        edited = set;
+        edited.chinese += "（新增一行）";
+        CHECK(promptVersion(edited) != before);
+
+        // 中文查外语 template: its own complete system prompt (not common + part — common.txt
+        // is written for the English reading templates) and the three fixed labels.
+        CHECK(!set.chinese.empty());
+        CHECK(systemPrompt(set, "chinese") == set.chinese);
+        CHECK(set.chinese.find("【】") != std::string::npos);
+        for (const char* label : {"英文：", "释义：", "例句："})
+            CHECK(set.chinese.find(label) != std::string::npos);
+        CHECK(set.chinese.find("不要写音标") != std::string::npos);
+    }
+
+    // --- 中文查外语 (Chinese source -> English equivalent) ---
+    {
+        CHECK(containsHan(L"新柏拉图主义"));
+        CHECK(containsHan(L"「漢」"));
+        CHECK(!containsHan(L"trying"));
+        CHECK(!containsHan(L"“quoted” — naïve café"));
+        CHECK(!containsHan(L""));
+
+        // A Chinese word / phrase / sentence takes the chinese template whatever the mode,
+        // with or without context: it is never sent to the English reading templates.
+        auto s = bare(L"新柏拉图主义");
+        CHECK(s.issue == Issue::Ok);
+        auto req = buildPayload(s.snapshot);
+        CHECK(req.templateName == "chinese");
+        CHECK(req.payload == "中文：【新柏拉图主义】");
+        CHECK(req.start == 0 && req.end == 6);
+        auto inContext = manual(L"新柏拉图主义", L"他研究新柏拉图主义。");
+        CHECK(inContext.snapshot.level != Level::None);
+        CHECK(payloadOf(inContext.snapshot) == "chinese|中文：【新柏拉图主义】");
+        auto chineseSentence = bare(L"他今天没来，因为下雨了。");
+        req = buildPayload(chineseSentence.snapshot);
+        CHECK(req.templateName == "chinese" && req.payload == "中文：【他今天没来，因为下雨了。】");
+        CHECK(req.mode == Mode::Sentence);      // the sentence-sized token budget
+        CHECK(buildPayload(bare(L"新柏拉图主义").snapshot).mode == Mode::Sentence);
+        // Angle brackets are neutralised like every other payload.
+        req = buildPayload(bare(L"a<b> 中文").snapshot);
+        CHECK(req.payload == "中文：【a＜b＞ 中文】");
+        // Ordinary English / punctuation is not a Chinese lookup.
+        CHECK(buildPayload(bare(L"trying").snapshot).templateName == "ambiguous");
+
+        const ResultLabels cn = chineseResultLabels();
+        CHECK(cn.labels == std::vector<std::wstring>({L"英文", L"释义", L"例句"}));
+        CHECK(cn.focus == L"英文");
+
+        // The 英文 row of a chinese answer: only a finished line while streaming, bracket notes
+        // cut off, and nothing when there is no usable English word.
+        CHECK(chineseAnswerEnglish(L"英文：Neoplatonism\n释义：新柏拉图主义", true) == L"Neoplatonism");
+        CHECK(chineseAnswerEnglish(L"英文：Neoplatonism\n释义：新柏拉图主义", false) == L"Neoplatonism");
+        CHECK(chineseAnswerEnglish(L"英文：Neoplato", false).empty());     // still being written
+        CHECK(chineseAnswerEnglish(L"英文：Neoplato", true) == L"Neoplato");
+        CHECK(chineseAnswerEnglish(L"英文：Neoplatonism（新柏拉图主义）\n释义：x", true) == L"Neoplatonism");
+        CHECK(chineseAnswerEnglish(L"英文：**take ... for granted**\n", true) == L"take ... for granted");
+        CHECK(chineseAnswerEnglish(L"英文: Neoplatonism.\r\n", true) == L"Neoplatonism");
+        CHECK(chineseAnswerEnglish(L"英文：新柏拉图主义\n", true).empty());
+        CHECK(chineseAnswerEnglish(L"释义：只有释义没有英文", true).empty());
+        CHECK(chineseAnswerEnglish(L"", true).empty());
     }
 
     // --- SSE splitting ---

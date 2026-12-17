@@ -84,7 +84,7 @@ bool loadPrompts(const Text& dir, PromptSet* out, std::string* error) {
         {L"common", &out->common}, {L"word", &out->word}, {L"phrase", &out->phrase},
         {L"sentence", &out->sentence}, {L"nuance", &out->nuance}, {L"concept", &out->academic},
         {L"ambiguous", &out->ambiguous}, {L"dialogue", &out->dialogue}, {L"idiom", &out->idiom},
-        {L"repeated", &out->repeated}};
+        {L"repeated", &out->repeated}, {L"chinese", &out->chinese}};
     for (const auto& [name, slot] : fields) {
         bool ok = true;
         *slot = readTrimmed(root / (std::wstring(name) + L".txt"), ok);
@@ -97,6 +97,9 @@ bool loadPrompts(const Text& dir, PromptSet* out, std::string* error) {
 }
 
 std::string systemPrompt(const PromptSet& set, std::string_view templateName) {
+    // 中文查外语 is its own task, not an English reading task: its template carries the whole
+    // system prompt (common.txt speaks about 原句/整句 and the English context rules).
+    if (templateName == "chinese") return set.chinese;
     const std::string* part = nullptr;
     if (templateName == "word") part = &set.word;
     else if (templateName == "phrase") part = &set.phrase;
@@ -149,6 +152,20 @@ PromptRequest buildPayload(const Snapshot& snapshot) {
     out.mode = snapshot.mode;
     out.start = snapshot.span.start;
     out.end = snapshot.span.end;
+    // 中文查外语: the reader's native language is Chinese, so a Chinese selection is a source
+    // term looking for its English equivalent — never an English reading task. It skips the
+    // context rules entirely: the chinese template wants just the 中文：【…】 line.
+    if (containsHan(snapshot.selected)) {
+        out.templateName = "chinese";
+        // The sentence-sized token budget: the English equivalent, 释义 and 例句 do not fit the
+        // 96-token word cap once the Chinese is more than a term (classify() reads a Chinese
+        // sentence without spaces as one word, so the mode alone cannot size this budget).
+        out.mode = Mode::Sentence;
+        out.start = 0;
+        out.end = snapshot.selected.size();
+        out.payload = "中文：【" + escapePayload(snapshot.selected) + "】";
+        return out;
+    }
     if (!snapshot.aligned()) {
         out.payload = "无语境，选中内容：" + escapePayload(snapshot.selected);
         if (snapshot.mode == Mode::Word || snapshot.mode == Mode::Phrase) out.templateName = "ambiguous";
@@ -208,6 +225,51 @@ ResultLabels resultLabels(Mode mode) {
     return {};
 }
 
+ResultLabels chineseResultLabels() {
+    return {{L"英文", L"释义", L"例句"}, L"英文"};
+}
+
+std::wstring chineseAnswerEnglish(View body, bool complete) {
+    size_t pos = 0;
+    while (pos < body.size()) {
+        const size_t eol = body.find(L'\n', pos);
+        const bool last = eol == View::npos;
+        const View raw = body.substr(pos, last ? View::npos : eol - pos);
+        if (last && !complete) return {};     // the 英文 line is still being written
+        pos = last ? body.size() : eol + 1;
+        View line = trim(raw);
+        if (!line.starts_with(L"英文：") && !line.starts_with(L"英文:")) continue;
+        line.remove_prefix(3);
+        line = trim(line);
+        // Only an English word / phrase is usable: keep ASCII letters, digits, blanks, the
+        // hyphen, an apostrophe and the inner dot ("take ... for granted") and stop at the
+        // first thing that is not — brackets, Chinese notes, slashes, quotes, emphasis marks.
+        const wchar_t* marks = L"*`";
+        while (!line.empty() && (line.front() == marks[0] || line.front() == marks[1] ||
+                                 line.front() == L' ' || line.front() == L'\t'))
+            line.remove_prefix(1);
+        std::wstring term;
+        for (wchar_t c : line) {
+            const bool asciiLetter = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+            const bool ok = asciiLetter || (c >= L'0' && c <= L'9') || c == L' ' || c == L'\t' ||
+                            c == L'-' || c == L'\'' || c == 0x2019 || c == L'.' || c == L',';
+            if (!ok) break;
+            term += c;
+        }
+        while (!term.empty() && (term.back() == L' ' || term.back() == L'\t' || term.back() == L'.' ||
+                                 term.back() == L'-' || term.back() == L',' ||
+                                 term.back() == L'\'' || term.back() == 0x2019))
+            term.pop_back();
+        bool letter = false;
+        for (wchar_t c : term) {
+            if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) { letter = true; break; }
+        }
+        if (letter) return term;
+        return {};
+    }
+    return {};
+}
+
 bool templateHasLabels(std::string_view text, Mode mode) {
     const ResultLabels known = resultLabels(mode);
     if (known.labels.empty()) return false;
@@ -229,6 +291,7 @@ std::string promptVersion(const PromptSet& set) {
     };
     add(set.common); add(set.word); add(set.phrase); add(set.sentence); add(set.nuance);
     add(set.academic); add(set.ambiguous); add(set.dialogue); add(set.idiom); add(set.repeated);
+    add(set.chinese);
     char buf[13];
     std::snprintf(buf, sizeof buf, "%012llx", static_cast<unsigned long long>(h));
     return buf;

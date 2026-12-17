@@ -1,5 +1,6 @@
 #include "app/home_model.h"
 #include "core/selection.h"
+#include "query/prompt.h"
 #include <algorithm>
 #include <cwctype>
 #include <cstdio>
@@ -315,10 +316,10 @@ bool searchLooksUpDictionary(const std::wstring& query) {
     return mode == Mode::Word || mode == Mode::Phrase;
 }
 
-std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode) {
+std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode, bool chinese) {
     std::vector<AnswerRow> rows;
     if (body.empty()) return rows;
-    const ResultLabels known = resultLabels(mode);
+    const ResultLabels known = chinese ? chineseResultLabels() : resultLabels(mode);
     if (known.labels.empty()) {
         rows.push_back({{}, body, false});
         return rows;
@@ -389,6 +390,11 @@ std::wstring dictionaryEmptyNote(const std::wstring& query, Mode mode) {
     if (mode != Mode::Word && mode != Mode::Phrase)
         return L"整句不查词典，看上面的 AI 详解；也可以选中一个词再查";
     return L"离线词典里没有「" + text + L"」：看 AI 详解，或到网页查一查";
+}
+
+std::wstring reverseDictionaryNote(const std::wstring& englishTerm) {
+    if (englishTerm.empty()) return L"AI 给出英文对应词后，这里显示它的词典释义";
+    return L"离线词典里没有「" + englishTerm + L"」：看 AI 详解，或到网页查一查";
 }
 
 const wchar_t* webGroupLabel(web::Group group) {

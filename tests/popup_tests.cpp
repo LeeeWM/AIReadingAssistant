@@ -1168,6 +1168,57 @@ int main() {
         popup.setReadAloud(ReadAloud::Click, L"");
     }
 
+    // ---- 中文查外语: 英文 / 释义 / 例句 rows; IPA, 词典 and 朗读 follow the English word ----
+    {
+        popup.testInject(14);                      // 贡献 -> contribution (in the eudic fixture)
+        auto l = popup.testLayout();
+        CHECK(l.rows.size() == 3);
+        CHECK(l.rows[0].label == L"英文：" && l.rows[0].text == L"contribution" &&
+              l.rows[0].style == 2);               // the focus row
+        CHECK(l.rows[1].label == L"释义：" && l.rows[1].style == 1);
+        CHECK(l.rows[2].label == L"例句：" && l.rows[2].style == 1);
+        CHECK(!l.dict.empty());                    // the English word's entry, not 贡献's
+        CHECK(l.ipa[0].right > l.ipa[0].left);     // /ˌkɒntrɪˈbjuːʃən/ from the English word
+        CHECK(find(l, cmd::kSpeakUk) != nullptr && find(l, cmd::kSpeakUs) != nullptr);
+        CHECK(popup.spokenText() == L"contribution");   // never the Chinese text
+        speechFake->spoken.clear();
+        speechFake->reading = false;
+        popup.testCommand(cmd::kSpeakUs);
+        CHECK(speechFake->spoken.size() == 1 && speechFake->spoken[0] == L"contribution");
+        popup.hide();
+        popup.setReadAloud(ReadAloud::Click, L"");
+
+        // Until the answer has a 英文 row there is nothing to read, look up or pronounce —
+        // and the Chinese text itself is never handed to the English voices.
+        popup.testInject(14);
+        popup.testSetAnswer(L"释义：贡献；捐款");
+        auto pending = popup.testLayout();
+        CHECK(pending.rows.size() == 1 && pending.rows[0].label == L"释义：");
+        CHECK(find(pending, cmd::kSpeakUk) == nullptr);
+        CHECK(pending.phonRow.bottom == pending.phonRow.top);
+        CHECK(pending.dict.empty());
+        CHECK(popup.spokenText().empty());
+        speechFake->spoken.clear();
+        popup.setReadAloud(ReadAloud::Auto, L"");
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.empty());
+
+        // Once the word is there, 一查词就朗读 reads the English word, not the Chinese query.
+        popup.testInject(14);
+        popup.testAutoSpeak();
+        CHECK(speechFake->spoken.size() == 1 && speechFake->spoken[0] == L"contribution");
+        popup.hide();
+        popup.setReadAloud(ReadAloud::Click, L"");
+
+        // Bracket notes after the word are cut off before the word is looked up.
+        popup.testInject(14);
+        popup.testSetAnswer(L"英文：contribution（贡献）\n释义：贡献");
+        CHECK(popup.spokenText() == L"contribution");
+        auto again = popup.testLayout();
+        CHECK(again.rows.size() == 2 && again.rows[0].text == L"contribution（贡献）");
+        CHECK(!again.dict.empty());
+    }
+
     std::cout << checks << " popup checks passed\n";
     return 0;
 }

@@ -1724,8 +1724,11 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
         const int btnH = sc(32);
         const int btnGap = sc(8);
         // A passage is never read out: only 单词 / 短语 get the two accent chips, the same rule
-        // the popup's pronunciation row follows.
-        const bool spoken = searchSnapshot_.mode == Mode::Word || searchSnapshot_.mode == Mode::Phrase;
+        // the popup's pronunciation row follows. 中文查外语 reads the English equivalent from
+        // the answer, so the chips appear once that word is known (never for the Chinese text).
+        const bool spoken = (searchSnapshot_.mode == Mode::Word ||
+                             searchSnapshot_.mode == Mode::Phrase) &&
+                            (!searchChineseLookup() || !searchReverseTerm_.empty());
         const wchar_t* accentLabels[2] = {L"英", L"美"};
         int chipTotal = spoken ? sc(14) : 0;
         if (spoken) {
@@ -1800,12 +1803,15 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
         const Phase phase = searchPhaseNow();
         const bool busy = phase == Phase::Querying || phase == Phase::LoadingModel;
         const std::wstring status = home::answerStatusText(phase, !searchBody_.empty(), searchError_);
-        const auto rows = home::answerRows(searchBody_, searchSnapshot_.mode);
+        const bool chineseAnswer = searchChineseLookup();
+        const auto rows = home::answerRows(searchBody_, searchSnapshot_.mode, chineseAnswer);
         // The label column is as wide as the widest label of the mode, so every value starts at
         // the same x and the stream never makes the text jump sideways.
         int labelIndent = 0;
         if (!rows.empty() && !rows.front().label.empty()) {
-            for (const auto& label : resultLabels(searchSnapshot_.mode).labels)
+            const ResultLabels known =
+                chineseAnswer ? chineseResultLabels() : resultLabels(searchSnapshot_.mode);
+            for (const auto& label : known.labels)
                 labelIndent = std::max(labelIndent, textWidth(dc, fontBody_, label + L"："));
             labelIndent = std::min(labelIndent + sc(6), innerW / 3);
         }
@@ -1882,10 +1888,18 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
         const int cardPad = sc(20);
         const int innerX = x + cardPad, innerR = right - cardPad, innerW = innerR - innerX;
         const int headLineH = sc(22);
-        const bool word = home::searchLooksUpDictionary(searchText_);
+        // 中文查外语: the 词典 card shows the English counterpart from the answer's 英文 row,
+        // not the Chinese query; until that row arrives it carries the one-line hint.
+        const bool chinese = searchChineseLookup();
+        const bool dictMode = searchSnapshot_.mode == Mode::Word ||
+                              searchSnapshot_.mode == Mode::Phrase;
+        const bool word = dictMode &&
+                          (chinese ? !searchReverseTerm_.empty()
+                                   : home::searchLooksUpDictionary(searchText_));
         const DictArea& dictArea = dictView_.layout(dc, innerW);
         const bool haveDict = word && !dictArea.blocks.empty();
-        const std::wstring note = home::dictionaryEmptyNote(searchText_, searchSnapshot_.mode);
+        const std::wstring note = chinese ? home::reverseDictionaryNote(searchReverseTerm_)
+                                          : home::dictionaryEmptyNote(searchText_, searchSnapshot_.mode);
         const int noteH = haveDict ? 0 : wrappedHeight(dc, fontBody_, note, innerW);
         const int bodyH = haveDict ? dictArea.height : std::max(noteH, lineHeight(dc, fontBody_));
         const int dictH = cardPad + headLineH + sc(10) + bodyH + cardPad;
@@ -1988,8 +2002,11 @@ void HomeWindow::prepareSearch(const Snapshot& snapshot) {
     searchError_.clear();
     searchTotalMs_ = -1;
     searchCacheHit_ = false;
+    searchReverseTerm_.clear();
     // 词典 card: word / phrase only (a sentence has no headword), same rule as the popup.
-    const bool word = searchSnapshot_.mode == Mode::Word || searchSnapshot_.mode == Mode::Phrase;
+    // 中文查外语 fills the card once the answer's 英文 row names the English word.
+    const bool word = (searchSnapshot_.mode == Mode::Word || searchSnapshot_.mode == Mode::Phrase) &&
+                      !containsHan(searchSnapshot_.selected);
     if (word) dictView_.setWord(searchText_);
     else dictView_.clear();
     refreshSearchPhonetics();
@@ -2001,20 +2018,45 @@ void HomeWindow::prepareSearch(const Snapshot& snapshot) {
     }
 }
 
+bool HomeWindow::searchChineseLookup() const {
+    return searchStarted_ && containsHan(searchText_);
+}
+
+std::wstring HomeWindow::searchEnglishTerm() const {
+    if (!searchChineseLookup()) return {};
+    const Phase phase = searchPhaseNow();
+    return chineseAnswerEnglish(searchBody_, phase != Phase::Querying && phase != Phase::LoadingModel);
+}
+
+void HomeWindow::syncReverseSearch() {
+    if (!searchChineseLookup()) return;
+    const std::wstring term = searchEnglishTerm();
+    if (term == searchReverseTerm_) return;
+    searchReverseTerm_ = term;
+    const bool wordMode = searchSnapshot_.mode == Mode::Word ||
+                          searchSnapshot_.mode == Mode::Phrase;
+    if (wordMode && !term.empty()) dictView_.setWord(term);
+    else dictView_.clear();
+    refreshSearchPhonetics();
+}
+
 void HomeWindow::refreshSearchPhonetics() {
     searchIpa_[0].clear();
     searchIpa_[1].clear();
     if (searchText_.empty()) return;
     if (searchSnapshot_.mode != Mode::Word && searchSnapshot_.mode != Mode::Phrase) return;
+    // 中文查外语: the IPA belongs to the English word of the answer, not the Chinese query.
+    const std::wstring word = searchChineseLookup() ? searchReverseTerm_ : searchText_;
+    if (word.empty()) return;
     // 英式 / 美式 音标: the phonetics table first, then the single IPA the comprehensive book
     // (or dictionary.json) prints, split on ';' — the same fallback chain the popup uses.
-    dictionary::PhoneticPair pair = dictView_.index().phonetics(searchText_);
+    dictionary::PhoneticPair pair = dictView_.index().phonetics(word);
     if (!pair.found) {
         std::string single;
         const std::vector<std::string> ipa = dictView_.entries().ipa();
         if (!ipa.empty()) single = ipa.front();
         if (single.empty() && lexicon_.size() > 0) {
-            const dictionary::Lookup lookup = lexicon_.lookup(searchText_);
+            const dictionary::Lookup lookup = lexicon_.lookup(word);
             if (!lookup.ipa.empty()) single = lookup.ipa.front();
         }
         pair = dictionary::splitIpaPair(single);
@@ -2048,6 +2090,7 @@ void HomeWindow::onUpdate(const Update& update) {
         searchBody_ += update.text;
         if (searchPhase_ == Phase::LoadingModel || searchPhase_ == Phase::Querying)
             searchPhase_ = Phase::Querying;
+        syncReverseSearch();
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
     case UpdateKind::Phase:
@@ -2058,6 +2101,7 @@ void HomeWindow::onUpdate(const Update& update) {
             searchError_.clear();
         searchTotalMs_ = update.totalMs;
         searchCacheHit_ = update.cacheHit;
+        syncReverseSearch();
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
     default: break;   // Capture / MiniPrefill belong to the popup and never come here
@@ -2084,10 +2128,11 @@ void HomeWindow::saveSearchWord() {
     if (searchSnapshot_.level != Level::None)
         entry.sentence = narrowText(std::wstring(sentenceView(searchSnapshot_)));
     // 词性 / 释义 come from dictionary.json when it knows the word, so the 生词本 detail page
-    // shows the same brief the popup saves.
+    // shows the same brief the popup saves. 中文查外语 looks the English counterpart up.
     std::vector<std::string> parts, defs;
-    if (lexicon_.size() > 0) {
-        const dictionary::Lookup lookup = lexicon_.lookup(searchText_);
+    const std::wstring lookupWord = searchChineseLookup() ? searchReverseTerm_ : searchText_;
+    if (lexicon_.size() > 0 && !lookupWord.empty()) {
+        const dictionary::Lookup lookup = lexicon_.lookup(lookupWord);
         for (const auto& sense : lookup.senses) {
             if (!sense.partOfSpeech.empty()) parts.push_back(sense.partOfSpeech);
             const std::string& value = !sense.chinese.empty() ? sense.chinese : sense.definition;
@@ -2117,9 +2162,11 @@ void HomeWindow::speakSearchWord(speech::Accent accent) {
         speech_->stop();                 // clicking the reading accent again stops it
         return;
     }
-    if (searchText_.empty()) return;
+    // 中文查外语 reads the English word of the answer, never the Chinese query.
+    const std::wstring word = searchChineseLookup() ? searchReverseTerm_ : searchText_;
+    if (word.empty()) return;
     vocabActiveAccent_ = accent;
-    speech_->speak(searchText_, settingsCurrent_.voice, accent);
+    speech_->speak(word, settingsCurrent_.voice, accent);
 }
 
 void HomeWindow::copySearchAnswer() {

@@ -368,6 +368,13 @@ private:
     void openLearning();
     void openSettings();
     void refreshDictionary();
+    // 中文查外语: the selection is Chinese, so the answer's 「英文：」 row names the English word
+    // this lookup is really about — it owns the 英/美 chips, the IPA, the 词典 area and the
+    // reading; the Chinese text itself is never handed to the English voices.
+    bool chineseLookup() const;
+    // Re-reads the 英文 row while the answer streams and refreshes the pronunciation / 词典
+    // area when it changed; in 一查词就朗读 mode the new word is read out once it is known.
+    void syncChineseTerm(bool allowAutoSpeak);
     // 朗读 (英/美 chips + 一查词就朗读): the two actions behind spokenText().
     bool canSpeak() const;                    // the modes that own a word to read out
     void speakWord(speech::Accent accent);
@@ -395,6 +402,7 @@ private:
     dictionary::Lookup lookup_{};
     std::wstring dictLine_{};
     std::wstring ipaUk_{}, ipaUs_{};               // 英 / 美 IPA shown on the pronunciation row
+    std::wstring reverseTerm_;                     // 中文查外语: the English word of the answer
     ReadAloud readAloud_{ReadAloud::Click};
     std::wstring voice_;
     speech::Accent accent_{speech::Accent::Us};    // 一查词就朗读 speaks this one
