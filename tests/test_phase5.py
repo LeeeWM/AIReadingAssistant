@@ -25,7 +25,7 @@ class Phase5Tests(unittest.TestCase):
         self.assertNotIn("文学细读", popup)
         self.assertNotIn("学术概念", popup)
         # Single-row footer: the saved state, the "…" menu and the primary button.
-        for needle in ["已收藏 ✓", "查看原句", "手动查询", "打开生词本", "CmdMore", "accentFill"]:
+        for needle in ["已收藏 ✓", "查看原句", "迷你查词", "打开生词本", "CmdMore", "accentFill"]:
             self.assertIn(needle, popup)
         # Answer rows: the label column and the focus row (本句义 / 译文).
         for needle in ["parseRows", "resultLabels", "RowFocus", "fontFocus_", "labelIndent_"]:

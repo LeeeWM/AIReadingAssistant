@@ -81,7 +81,7 @@ try {
     @(3, 'popup-generating'),
     @(4, 'popup-error'),
     @(5, 'popup-saved'),
-    @(10, 'popup-manual')
+    @(10, 'popup-mini-input')
   )
   if ($ResizeOnly) { $shots = @() }
   if (-not $ResizeOnly -and $Scenarios -ne '') {
@@ -112,20 +112,19 @@ try {
       $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
       $midX = [int]($w / 2)
       if ($scenario -eq 10) {
-        # Manual form: the fields are painted #0F1614 (not white) and 查询 is the accent
-        # primary button (#7FD9BD in the dark theme).
-        $field = 0; $accent = 0
+        # 迷你查词 input state: the input row is painted #0F1614 (not the white system field)
+        # and the head carries five drawn tool glyphs.
+        $field = 0
         for ($y = 0; $y -lt $h; $y += 2) {
           for ($x = 0; $x -lt $w; $x += 2) {
             $c = $bmp.GetPixel($x, $y)
             if ($c.R -eq 0x0F -and $c.G -eq 0x16 -and $c.B -eq 0x14) { $field++ }
-            elseif ($c.R -eq 0x7F -and $c.G -eq 0xD9 -and $c.B -eq 0xBD) { $accent++ }
           }
         }
         $ruleY = -1
-        if ($field -gt 200 -and $accent -gt 20) { break }
+        if ($field -gt 200) { break }
         $bmp.Dispose()
-        if ($attempt -eq 4) { throw "manual form not painted in $name (field=$field accent=$accent)" }
+        if ($attempt -eq 4) { throw "mini input row not painted in $name (field=$field)" }
         continue
       }
       # Footer rule: the lowest full-width 1px line below the body (theme line #3A4B46).

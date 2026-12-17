@@ -178,6 +178,23 @@ uint64_t Controller::beginSnapshot(const Snapshot& snapshot) {
     return id;
 }
 
+uint64_t Controller::beginMiniPrefill(HWND source) {
+    const uint64_t id = generation_.fetch_add(1) + 1;
+    abort_.store(true);
+    loadAbort_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        pendingLoadSnapshot_.reset();
+        Job job;
+        job.type = Job::Type::MiniPrefill;
+        job.id = id;
+        job.source = source;
+        pending_ = job;
+    }
+    cv_.notify_one();
+    return id;
+}
+
 void Controller::warmup() {
     if (lifecycle_.load() == LifecycleMode::Manual) return;
     std::lock_guard lock(mutex_);
@@ -634,6 +651,27 @@ void Controller::worker() {
         }
         if (job.id != generation_.load()) continue;
         abort_.store(false);
+        if (job.type == Job::Type::MiniPrefill) {
+            // 迷你查词 划词带入: read the selection of the window that had the focus when the
+            // hotkey was pressed. Nothing is queried, OCR is not involved and the pointer is
+            // never consulted. The outcome is always posted back (with its issue), because the
+            // mini window waits for it before it takes the keyboard: an empty read simply
+            // leaves the input row empty.
+            const auto start = Clock::now();
+            CaptureInfo info;
+            Capture capture_result = captureSelection(job.source, &info);
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+            if (job.id != generation_.load()) continue;
+            logEvent(L"mini prefill issue=" + std::to_wstring(int(capture_result.selection.issue)) +
+                     L" ms=" + std::to_wstring(ms));
+            Update u;
+            u.kind = UpdateKind::MiniPrefill;
+            u.id = job.id;
+            u.issue = capture_result.selection.issue;
+            u.snapshot = capture_result.selection.snapshot;
+            post(new Update(u));
+            continue;
+        }
         if (job.type == Job::Type::Capture) {
             const auto start = Clock::now();
             CaptureInfo info;

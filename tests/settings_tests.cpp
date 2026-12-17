@@ -421,6 +421,106 @@ int main() {
         std::filesystem::remove_all(tempDir, ec);
     }
 
+    // --- 迷你查词 size keys (miniWidth / miniHeight) never overwrite the popup pair ---
+    {
+        wchar_t oldAppData[2048]{};
+        const DWORD oldLen = GetEnvironmentVariableW(L"APPDATA", oldAppData, 2048);
+        wchar_t tempRoot[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tempRoot);
+        const std::filesystem::path tempDir =
+            std::filesystem::path(tempRoot) / (L"ReadingAssistantMiniSizeTest-" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(tempDir, ec);
+        std::filesystem::create_directories(tempDir, ec);
+        SetEnvironmentVariableW(L"APPDATA", tempDir.c_str());
+
+        // No file yet: the mini defaults come back and reading creates nothing.
+        int width = 0, height = 0;
+        loadMiniSize(&width, &height);
+        CHECK(width == kMiniWidthDefault && height == kMiniHeightDefault);
+        CHECK(!std::filesystem::exists(configPath()));
+        // Writing creates the file with both pairs: the popup keeps its own numbers.
+        CHECK(savePopupSize(640, 460));
+        CHECK(saveMiniSize(560, 520));
+        loadPopupSize(&width, &height);
+        CHECK(width == 640 && height == 460);              // untouched by the mini write
+        loadMiniSize(&width, &height);
+        CHECK(width == 560 && height == 520);
+        {
+            std::ifstream in(std::filesystem::path(configPath()), std::ios::binary);
+            const std::string written((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(written.find("\"miniWidth\": 560") != std::string::npos);
+            CHECK(written.find("\"miniHeight\": 520") != std::string::npos);
+            CHECK(written.find("\"popupWidth\": 640") != std::string::npos);
+            CHECK(written.find("\"popupHeight\": 460") != std::string::npos);
+        }
+        // …and the other way round: a popup resize leaves the mini size alone.
+        CHECK(savePopupSize(700, 500));
+        loadMiniSize(&width, &height);
+        CHECK(width == 560 && height == 520);
+        loadPopupSize(&width, &height);
+        CHECK(width == 700 && height == 500);
+        // A size below the mini minimum is refused rather than stored (and never falls back to
+        // the popup's keys).
+        CHECK(saveMiniSize(100, 100));
+        loadMiniSize(&width, &height);
+        CHECK(width == 560 && height == 520);
+        CHECK(saveMiniSize(339, 379));
+        loadMiniSize(&width, &height);
+        CHECK(width == 560 && height == 520);
+        // A settings save adopts both pairs, so the sizes a drag already changed survive it.
+        {
+            Config stale;                                   // what the app read at startup
+            stale.miniWidth = kMiniWidthDefault;
+            stale.miniHeight = kMiniHeightDefault;
+            stale.popupWidth = kPopupWidthDefault;
+            stale.popupHeight = kPopupHeightDefault;
+            Config next = stale;
+            adoptPopupSize(&next);
+            CHECK(next.miniWidth == 560 && next.miniHeight == 520);
+            CHECK(next.popupWidth == 700 && next.popupHeight == 500);
+            next.temperature = 0.4;
+            CHECK(saveConfig(next));
+            const Config after = loadConfig();
+            CHECK(after.miniWidth == 560 && after.miniHeight == 520);
+            CHECK(after.popupWidth == 700 && after.popupHeight == 500);
+            CHECK(after.temperature == 0.4);
+        }
+        // A file written by an older build (no size keys at all) keeps both defaults.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"hotkey\":\"ctrl+q\"}";
+        }
+        loadMiniSize(&width, &height);
+        CHECK(width == kMiniWidthDefault && height == kMiniHeightDefault);
+        loadPopupSize(&width, &height);
+        CHECK(width == kPopupWidthDefault && height == kPopupHeightDefault);
+        {
+            Config stale;
+            stale.miniWidth = 900;
+            stale.miniHeight = 700;
+            adoptPopupSize(&stale);
+            CHECK(stale.miniWidth == kMiniWidthDefault && stale.miniHeight == kMiniHeightDefault);
+        }
+        // An invalid mini size in the file is ignored, not written back over the popup pair.
+        {
+            std::ofstream out(std::filesystem::path(configPath()), std::ios::binary | std::ios::trunc);
+            out << "{\"popupWidth\":600,\"popupHeight\":440,\"miniWidth\":10,\"miniHeight\":99999}";
+        }
+        loadMiniSize(&width, &height);
+        CHECK(width == kMiniWidthDefault && height == kMiniHeightDefault);
+        loadPopupSize(&width, &height);
+        CHECK(width == 600 && height == 440);
+
+        if (oldLen) {
+            std::wstring old(oldAppData, oldLen);
+            SetEnvironmentVariableW(L"APPDATA", old.c_str());
+        } else {
+            SetEnvironmentVariableW(L"APPDATA", nullptr);
+        }
+        std::filesystem::remove_all(tempDir, ec);
+    }
+
     // --- 朗读: readAloud (click / auto) + voice in config.json ---
     {
         Config defaults;
@@ -592,8 +692,13 @@ int main() {
         CHECK(sizeBack.miniWidth == 620 && sizeBack.miniHeight == 520);
         // Exactly the bounds is accepted; anything outside, fractional or wrong-typed keeps the
         // default, so a hand-edited file can never squeeze the mini window below its rows.
-        CHECK(parseConfigJson("{\"miniWidth\":320,\"miniHeight\":200}", defaults).miniWidth == 320);
-        CHECK(parseConfigJson("{\"miniWidth\":320,\"miniHeight\":200}", defaults).miniHeight == 200);
+        // 340 = the floating window's minimum width (five mode chips + footer still fit) and
+        // 380 = the head (title row, input row, 原句 toggle) plus a word result's fixed rows.
+        CHECK(kMiniWidthMin == 340 && kMiniHeightMin == 380);
+        CHECK(parseConfigJson("{\"miniWidth\":340,\"miniHeight\":380}", defaults).miniWidth == 340);
+        CHECK(parseConfigJson("{\"miniWidth\":340,\"miniHeight\":380}", defaults).miniHeight == 380);
+        CHECK(parseConfigJson("{\"miniWidth\":339}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniHeight\":379}", defaults).miniHeight == 460);
         CHECK(parseConfigJson("{\"miniWidth\":4000,\"miniHeight\":3000}", defaults).miniWidth == 4000);
         CHECK(parseConfigJson("{\"miniWidth\":4000,\"miniHeight\":3000}", defaults).miniHeight == 3000);
         CHECK(parseConfigJson("{\"miniWidth\":100}", defaults).miniWidth == 470);

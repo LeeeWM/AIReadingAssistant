@@ -150,11 +150,25 @@ void triggerHoverCapture(App& app) {
     logEvent(L"hover hotkey fired");
     app.controller->beginHoverCapture(foreground, pt);
 }
-// 迷你查词: opens the lookup box. It never touches the capture pipeline, so it keeps working
-// while 取词 is paused.
+// 迷你查词: opens the lookup box; pressing the same key again closes it (toggle), the way the
+// window's own Esc / ✕ do. It never touches the capture pipeline, so it keeps working while 取词
+// is paused. If the window that had the focus has a selection, the selection and its sentence
+// are read into the input row, so Enter alone already looks it up.
 void triggerMiniLookup(App& app) {
     logEvent(L"mini hotkey fired");
-    if (app.popup) app.popup->openMini();
+    if (!app.popup) return;
+    if (app.popup->miniVisible()) {
+        app.popup->hide();
+        logEvent(L"mini hotkey closed");
+        return;
+    }
+    const HWND foreground = GetForegroundWindow();
+    const bool prefill = foreground && !app.popup->owns(foreground);
+    // The window appears without taking the keyboard while the selection is being read: the
+    // read needs the focus to still be in the window that owns it. It is taken back as soon
+    // as the read answers (see Popup::openMini).
+    app.popup->openMini(prefill);
+    if (prefill) app.controller->beginMiniPrefill(foreground);
 }
 void CALLBACK foregroundProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject == OBJID_WINDOW && g_app && g_app->popup) g_app->popup->onForegroundChanged(hwnd);
@@ -712,6 +726,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     app.controller->setNotify(app.popup->hwnd());
     app.popup->setLibraryOpener([&app]() { if (app.home) app.home->show(HomeSection::Vocabulary); });
+    // ⚙ of the 迷你查词 title row opens the hub window on its 设置 section.
+    app.popup->setSettingsOpener([&app]() { if (app.home) app.home->show(HomeSection::Settings); });
     app.popup->setDataChanged([&app]() { if (app.home) app.home->refreshData(); });
 
     app.nid.cbSize = sizeof(NOTIFYICONDATAW);

@@ -28,10 +28,14 @@ constexpr int kPopupHeightMax = 3000;
 // 迷你查词 window geometry, logical px at 96 dpi. The mini window has an input row plus the
 // result area in the same window and remembers the size the user dragged it to (miniWidth /
 // miniHeight). A config.json written by an older build has neither key: the defaults below.
+// The minimum width is the same 340 the floating window needs (five mode chips and the footer
+// still fit); the minimum height is the head (title row, input row, 原句 toggle) plus the fixed
+// rows of the result area with the smallest usable body viewport — measured at 369 logical px,
+// rounded up so a word result never needs more than the floor the window clamps to.
 constexpr int kMiniWidthDefault = 470;
 constexpr int kMiniHeightDefault = 460;
-constexpr int kMiniWidthMin = 320;    // input row + the smallest result area that still works
-constexpr int kMiniHeightMin = 200;
+constexpr int kMiniWidthMin = 340;
+constexpr int kMiniHeightMin = 380;
 constexpr int kMiniWidthMax = 4000;
 constexpr int kMiniHeightMax = 3000;
 
@@ -95,11 +99,17 @@ bool saveConfig(const Config& config);
 // stored value as it is. Missing or invalid keys fall back to the popup defaults.
 void loadPopupSize(int* width, int* height);
 bool savePopupSize(int width, int height);
+// 迷你查词 window geometry (miniWidth / miniHeight), the same treatment: the two pairs are
+// independent keys, so a mini resize never rewrites the floating window size and the other
+// way round. Missing or invalid keys fall back to the mini defaults.
+void loadMiniSize(int* width, int* height);
+bool saveMiniSize(int width, int height);
 // 朗读 fallback for a config.json written by an older build (no readAloud / voice key).
 void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent = nullptr);
-// The popup owns those two keys: it writes them on every resize. A save that starts from a
-// Config read at startup would put the size the user had then back on disk, so every writer
-// that is not the popup calls this first and lets the file supply the two numbers.
+// The popup owns the four size keys: it writes them on every resize. A save that starts from
+// a Config read at startup would put the sizes the user had then back on disk, so every writer
+// that is not the popup calls this first and lets the file supply the numbers (both the
+// floating window pair and the mini window pair).
 void adoptPopupSize(Config* config);
 // Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" / "ctrl+mbutton" (middle mouse button,
 // alias "middle") style text (at least one modifier).

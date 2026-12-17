@@ -77,6 +77,52 @@ class RepositoryTests(unittest.TestCase):
         # 单词 / 短语 / 句子 apart in app.log.
         self.assertIn("capture path=", controller)
 
+    def test_mini_window_stage2_wiring(self):
+        # 阶段 2: 迷你查词窗口. The mini form, its five tool buttons, the input row, the
+        # collapsible 原句 box, 最近查词 and the 划词带入 prefill job all have to be wired.
+        popup_h = (ROOT / "src/app/popup.h").read_text(encoding="utf-8")
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        controller = (ROOT / "src/app/controller.cpp").read_text(encoding="utf-8")
+        controller_h = (ROOT / "src/app/controller.h").read_text(encoding="utf-8")
+        automation = (ROOT / "src/capture/automation.cpp").read_text(encoding="utf-8")
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
+        config_h = (ROOT / "src/app/config.h").read_text(encoding="utf-8")
+        self.assertIn("miniMode_", popup_h)
+        self.assertIn("miniVisible", popup_h)
+        self.assertIn("miniSubmitKey", popup_h)
+        self.assertIn("CmdMiniSettings", popup_h)
+        self.assertIn("CmdMiniPaste", popup_h)
+        self.assertIn("CmdMiniSave", popup_h)
+        self.assertIn("CmdRecent0", popup_h)
+        self.assertIn("layoutMiniHead", popup)
+        self.assertIn("drawMiniHead", popup)
+        self.assertIn("迷你查词", popup)
+        self.assertIn("输入单词、短语或句子", popup)
+        self.assertIn("imeComposing", popup)
+        self.assertIn("ImmGetCompositionStringW", popup)
+        self.assertIn("kMiniRecents", popup)
+        # The old two-field manual form is gone.
+        self.assertNotIn("手动查询", popup)
+        self.assertNotIn("Screen::Manual", popup)
+        # 划词带入: the prefill job reads the selection only and never queries.
+        self.assertIn("MiniPrefill", controller_h)
+        self.assertIn("beginMiniPrefill", controller_h)
+        self.assertIn("Job::Type::MiniPrefill", controller)
+        self.assertIn("captureSelection", controller)
+        self.assertIn("captureSelection", automation)
+        self.assertIn("mini prefill issue=", controller)
+        self.assertIn("beginMiniPrefill", main)
+        self.assertIn("mini hotkey closed", main)
+        self.assertIn("setSettingsOpener", main)
+        # Mini size persistence keeps the popup pair untouched.
+        self.assertIn("loadMiniSize", config)
+        self.assertIn("saveMiniSize", config)
+        self.assertIn("kMiniWidthMin = 340", config_h)
+        self.assertIn("kMiniHeightMin = 380", config_h)
+        self.assertIn("loadMiniSize(&otherSizeW_, &otherSizeH_)", popup)
+        self.assertIn("saveMiniSize(sizeW_, sizeH_)", popup)
+
     def test_popup_copy_feedback(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
         self.assertIn("已复制解释", popup)

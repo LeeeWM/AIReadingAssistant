@@ -30,7 +30,14 @@ namespace reader::app {
 // The 英 / 美 chips on the pronunciation row read the word in British / American English
 // (Piper neural voices when runtime\piper is present, else Windows SAPI); 一查词就朗读
 // additionally starts the configured accent on every new word / phrase answer.
-// Also hosts the manual query form (two EDIT children) and one-line toasts.
+// Also hosts the 迷你查词 window and one-line toasts.
+// 迷你查词 (Ctrl+M) is the same window in its mini form (`miniMode_`): a title row with five
+// drawn tool buttons (设置 / 粘贴 / 收藏 / 固定 / 关闭), the single-line input row with a
+// magnifier, a collapsible 原句 / 上下文 box and — once something was submitted — the very same
+// result area the floating window draws (pronunciation row, mode chips, AI answer + 词典 area,
+// meta line, copy / save / read / mode footer). The input row stays at the top, so the next
+// word is one Enter away: a lookup never closes or reopens the window. Before the first
+// submission the window shows one line of help and the lookups of this run (at most 5).
 class Popup {
 public:
     Popup(HINSTANCE instance, Controller* controller);
@@ -39,18 +46,27 @@ public:
     HWND hwnd() const { return hwnd_; }
     void onUpdate(const Update& update);   // takes ownership-free copy; caller deletes
     void onForegroundChanged(HWND foreground);
+    // 迷你查词 entry: opens the mini window with the given input row / context / notice
+    // (划词带入, capture issues, 「手动查询」). openManual() is kept as the entry point and
+    // behaves exactly like openMini() with the given fields.
+    // `prefillPending` means a MiniPrefill read is on its way for the window that had the
+    // focus: the mini window then appears without taking the keyboard, and takes it as soon as
+    // the read answers (or after a short fallback delay), because the read needs the focus to
+    // still be in that window — taking it any earlier loses the selection.
     void openManual(const std::wstring& selected, const std::wstring& context, const std::wstring& hint);
-    // 迷你查词 (Ctrl+M): opens the mini lookup box. Stage 1 reuses the manual query form, so
-    // the entry point already exists for the hotkey, the tray menu and the hub window; the
-    // mini window (one input line with the result in the same window) replaces this body.
-    void openMini();
+    void openMini(bool prefillPending = false);
     void hide();
     bool visible() const { return screen_ != Screen::Hidden; }
+    // True while the 迷你查词 window (input state or result) is the form on screen: the hotkey
+    // toggles it, and it is never closed by the mouse, by losing focus or by another window
+    // coming to the front.
+    bool miniVisible() const { return visible() && miniMode_; }
     // True when the given window belongs to this popup (main window or edit child).
     bool owns(HWND window) const;
     void enableTestHook() { testHook_ = true; }
     // Hub window hooks: "生词本" opens the library section, saved words refresh it.
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
+    void setSettingsOpener(std::function<void()> open) { openSettings_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
     // 朗读: 点击朗读 / 一查词就朗读 (`voice` names an installed SAPI voice, empty = best
     // English one; `accent` is what 一查词就朗读 starts on its own). Applied immediately when
@@ -63,13 +79,17 @@ public:
     std::wstring spokenText() const;
     bool speaking() const;
 
-    // Palette of the two manual-query input fields, painted by the popup itself because the
-    // EDIT children carry no border. Pure so both themes can be asserted without a window.
+    // Palette of the two input fields, painted by the popup itself because the EDIT children
+    // carry no border. Pure so both themes can be asserted without a window.
     struct ManualPalette { COLORREF fill, ink, border, focus; };
     static ManualPalette manualPalette(bool dark);
     // Manual form keyboard handling: Ctrl+Enter submits from either field, plain Enter only
     // from the one-line field (the context box keeps its newline).
     static bool manualSubmitKey(UINT vk, bool ctrlDown, bool oneLineField);
+    // 迷你查词 submission key: the same rule, except that an input method composing a word
+    // owns Enter — `composing` is true while the IME holds a composition (VK_PROCESSKEY or a
+    // non-empty GCS_COMPSTR), so 拼音组词 + Enter picks the candidate instead of submitting.
+    static bool miniSubmitKey(UINT vk, bool ctrlDown, bool oneLineField, bool composing);
 
     // ---- floating window: resize + "hide when the mouse leaves" (欧路 style) ----
     // Result screen only. The window is resized by dragging its right edge, its bottom edge or
@@ -120,22 +140,29 @@ public:
     struct ProbeLayout {
         int width{}, height{};                 // device px of the probed window
         RECT titleRow{}, chipRow{}, body{}, meta{}, footer{}, divider{};
-        RECT editTarget{}, editContext{};      // manual form: where the two EDIT children sit
+        RECT editTarget{}, editContext{};      // where the two EDIT children sit
         RECT title{}, phonRow{};               // word text; the 英/美 pronunciation row
         RECT accent[2]{};                      // the two accent chips (0 = 英, 1 = 美), whole hit rect
         RECT ipa[2]{};                         // IPA text inside each chip (empty when unknown)
         std::vector<ProbeHit> hits;
         std::vector<ProbeRow> rows;            // BlockBody rows, top to bottom
         std::vector<ProbeDict> dict;           // 词典 area below the answer, top to bottom
-        std::wstring hint;                     // manual form: the one-line notice above the fields
+        std::wstring hint;                     // 迷你查词: the one-line notice under the input row
+        // 迷你查词: the head (title row with the five tool buttons, input row), the magnifier
+        // button, the empty-state prompt line and whether the mini form is on screen.
+        RECT miniRow{}, miniSearch{}, miniPrompt{};
+        std::wstring prompt;                   // 空输入态: 「输入单词、短语或句子」 (empty otherwise)
+        bool mini{};
     };
-    void testInject(int scenario);         // representative Result state, 1..9
+    void testInject(int scenario);         // representative Result state, 1..12 + 13 (迷你查词 input)
     void testSetAnswer(const std::wstring& body);   // replaces the streamed answer
     void testSetMode(Mode mode);
     void testOpenMenu(bool open);
-    // Manual query form (Screen::Manual) with the given fields and optional notice.
+    // 迷你查词 input state with the given fields and optional notice.
     void testOpenManual(const std::wstring& selected, const std::wstring& context,
                         const std::wstring& hint);
+    // Appends one word to the 最近查词 list exactly like a submitted lookup does.
+    void testRememberLookup(const std::wstring& word);
     // Layout at the current size, or at the given logical size (96 dpi) without keeping it.
     ProbeLayout testLayout(int logicalWidth = 0, int logicalHeight = 0);
     // Resize through the very clamp the mouse drag uses; the applied size is what
@@ -152,14 +179,22 @@ public:
     void testCommand(int cmd);
 
 private:
-    enum class Screen { Hidden, Result, Manual, Toast };
+    // Mini = the 迷你查词 input state (input row + prompt + recent lookups); Result with
+    // miniMode_ set = the same window showing a 迷你查词 answer below the input row.
+    enum class Screen { Hidden, Result, Mini, Toast };
     enum Cmd {
         CmdNone = 0, CmdWord = 1, CmdPhrase = 2, CmdSentence = 3, CmdNuance = 4,
         CmdConcept = 5, CmdContext = 6, CmdCopy = 7, CmdStop = 8, CmdRetry = 9,
         CmdSave = 10, CmdLearning = 11, CmdPin = 12, CmdClose = 13, CmdManual = 14,
-        CmdRun = 15, CmdManualClose = 16, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19,
-        CmdSpeakUk = 20, CmdSpeakUs = 21
+        CmdRun = 15, CmdLoad = 17, CmdMore = 18, CmdResetSize = 19,
+        CmdSpeakUk = 20, CmdSpeakUs = 21,
+        // 迷你查词 title row + input row + recent lookups. The five tool buttons have their
+        // own commands, so painting and behaviour never mix with the footer's slots.
+        CmdMiniSettings = 22, CmdMiniPaste = 23, CmdContextToggle = 24,
+        CmdRecent0 = 25,                 // .. CmdRecent0 + kMiniRecents - 1
+        CmdMiniSave = 30, CmdMiniPin = 31, CmdMiniClose = 32
     };
+    static constexpr int kMiniRecents = 5;   // 最近查词 kept in memory for this run
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
     // A block of text inside the body viewport, positioned in content coordinates.
     enum BlockKind {
@@ -208,8 +243,12 @@ private:
         RECT footerDivider{}, footer{};
         RECT menu{};
         RECT hint{};
-        std::wstring manualHint{};      // manual form: notice text shown above the fields
+        std::wstring manualHint{};      // 迷你查词: notice text shown under the input row
         RECT editTarget{}, editContext{};
+        // 迷你查词: the title row (迷你查词 + 5 tool buttons), the magnifier button, the
+        // notice line and the empty-state prompt line (the recent lookups are hits).
+        RECT miniRow{}, miniSearch{}, miniHint{}, miniPrompt{};
+        std::wstring prompt{};
         std::vector<Hit> hits;
     };
     // Footer slot: cmd + label + whether it accepts clicks (greyed otherwise).
@@ -257,6 +296,30 @@ private:
     void applySize(int logicalWidth, int logicalHeight); // clamp to min / work area, store
     void fitToWorkArea(const RECT& work, int* width, int* height);   // shrink + remember
     int resizeEdgeAt(POINT client) const;                // 0, or kEdgeRight | kEdgeBottom
+    // Size floors / ceilings of the form that is on screen (floating window or 迷你查词).
+    void sizeLimits(int* minW, int* minH, int* maxW, int* maxH) const;
+    // Switches between the floating window's size (popupWidth / popupHeight) and the mini
+    // window's (miniWidth / miniHeight); the pair of the form that is not on screen is kept,
+    // so one drag never overwrites the other size.
+    void setMiniMode(bool mini);
+    bool miniForm() const { return miniMode_ || screen_ == Screen::Mini; }
+    void saveCurrentSize();
+    // ---- 迷你查词 ----
+    // Head of the mini window in both states: title row (迷你查词 + 设置 / 粘贴 / 收藏 / 固定 /
+    // 关闭) and the input row (single-line EDIT + magnifier) plus the collapsible 原句 / 上下文
+    // box and the notice line. Returns the y where what follows starts.
+    int layoutMiniHead(HDC dc, Layout* L, int top);
+    void drawMiniHead(HDC dc, const Layout& L) const;
+    bool miniToolEnabled(int cmd) const;
+    std::wstring inputText() const;          // text of the single-line input row
+    std::wstring contextText() const;        // text of the 原句 / 上下文 box
+    bool inputEmpty() const;
+    void fillInput(const std::wstring& selected, const std::wstring& context);
+    void rememberLookup(const std::wstring& word);
+    // Opens (or refills) the mini window; `deferFocus` shows it without taking the keyboard.
+    void openMiniWindow(const std::wstring& selected, const std::wstring& context,
+                        const std::wstring& hint, bool deferFocus);
+    void takeMiniFocus();                    // 迷你查词 takes the keyboard for its input row
     void beginResize(int edge, POINT client);
     void updateResize();
     void endResize();
@@ -270,13 +333,21 @@ private:
     void paintResult(HDC dc, const Layout& layout, const RECT& client);
     Theme theme() const;
     void drawText(HDC dc, HFONT font, const std::wstring& text, RECT rect, COLORREF color, UINT flags) const;
-    void drawButton(HDC dc, const Hit& hit, const std::wstring& label, bool active) const;
     void fillRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
     void strokeRound(HDC dc, const RECT& r, int radius, COLORREF color) const;
     void drawCross(HDC dc, const RECT& r, COLORREF color) const;
     // Speaker glyph of the 朗读 button; a small filled square while it is reading.
     void drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const;
     void drawEllipsis(HDC dc, const RECT& r, COLORREF color) const;
+    // 迷你查词 tool glyphs, drawn instead of typed so no font fallback is involved:
+    // 设置 (gear), 粘贴 (pencil), 收藏 (star, filled once saved), 固定 (pin), 搜索 (magnifier)
+    // and the caret of the 原句 / 上下文 toggle.
+    void drawGear(HDC dc, const RECT& r, COLORREF color) const;
+    void drawPencil(HDC dc, const RECT& r, COLORREF color) const;
+    void drawStar(HDC dc, const RECT& r, COLORREF color, bool filled) const;
+    void drawPin(HDC dc, const RECT& r, COLORREF color, bool active) const;
+    void drawSearch(HDC dc, const RECT& r, COLORREF color) const;
+    void drawCaret(HDC dc, const RECT& r, bool open, COLORREF color) const;
     void drawCheck(HDC dc, int left, int centerY, COLORREF color) const;
     void drawPill(HDC dc, const Hit& hit, bool primary);
     // Hand-drawn frame of a manual input field (the EDIT child itself has no border).
@@ -299,6 +370,7 @@ private:
     void switchMode(Mode mode);
     void saveVocabulary();
     void openLearning();
+    void openSettings();
     void refreshDictionary();
     // 朗读 (英/美 chips + 一查词就朗读): the two actions behind spokenText().
     bool canSpeak() const;                    // the modes that own a word to read out
@@ -318,6 +390,7 @@ private:
     std::unique_ptr<dictionary::Lexicon> lexicon_;
     dictionary::EudicIndex eudic_;                 // offline 欧路 index (词源 + 综合)
     std::function<void()> openLibrary_;
+    std::function<void()> openSettings_;
     std::function<void()> dataChanged_;
     dictionary::Lookup lookup_{};
     dictionary::EudicLookup eudicLookup_{};
@@ -362,6 +435,13 @@ private:
     bool saved_{};          // the current answer is already in the vocabulary book
     bool cacheHit_{};       // the current answer came from the result cache
     bool menuOpen_{};       // the "…" menu is expanded
+    // 迷你查词: the window is in its mini form (input row on top, result below), the 原句 /
+    // 上下文 box is expanded, and the lookups of this run (newest first, at most 5, memory only).
+    bool miniMode_{};
+    bool miniContextOpen_{};
+    std::vector<std::wstring> recent_;
+    // Probe-only popups have no EDIT child; this is the text the test put in the input row.
+    std::wstring probeInput_;
     int scrollY_{};
     int hoverCmd_{};
     int pressedCmd_{};
@@ -374,8 +454,11 @@ private:
     RECT titleRow_{};
     std::vector<Hit> hits_;
     bool trackingMouse_{};
-    // User chosen window size in logical px at 96 dpi; 0 means the default 420x304.
+    // User chosen window size in logical px at 96 dpi; 0 means the default 420x336. sizeW_ /
+    // sizeH_ belong to the form that is on screen (floating window or 迷你查词); the pair of the
+    // other form is parked in otherSizeW_ / otherSizeH_ by setMiniMode().
     int sizeW_{}, sizeH_{};
+    int otherSizeW_{}, otherSizeH_{};
     bool resizing_{};                  // an edge drag is in progress (SetCapture held)
     int resizeEdge_{};                 // kEdgeRight / kEdgeBottom bit mask of that drag
     POINT resizeStartCursor_{};

@@ -111,6 +111,19 @@ int wmain(int argc, wchar_t** argv) {
 
     clearFakeEnv();
 
+    // 迷你查词 划词带入: the prefill job reads a selection and reports it back, and it never
+    // starts a query. A window with nothing selected answers with its issue, which is what
+    // tells the mini window it may take the keyboard now.
+    {
+        Controller controller(config, prompts, nullptr);
+        const size_t offset = fileSize(log);
+        controller.beginMiniPrefill(nullptr);
+        CHECK(waitLog(log, offset, "mini prefill issue="));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(readFromOffset(log, offset).find("query tpl=") == std::string::npos);
+        CHECK(controller.modelState() == ModelState::Stopped);   // no model was touched
+    }
+
     // Manual unload cancels/unloads, survives resume without reloading, and only an explicit
     // query starts the service again.
     {

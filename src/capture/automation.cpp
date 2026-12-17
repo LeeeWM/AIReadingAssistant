@@ -508,7 +508,10 @@ Capture captureHover(HWND source, CaptureInfo* diagnostics) {
     return result;
 }
 
-Capture capture(HWND source, CaptureInfo* diagnostics) {
+namespace {
+// One implementation behind capture() and captureSelection(): the selection read is the same,
+// only the "no selection → read the word under the pointer" fallback is optional.
+Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
@@ -524,7 +527,8 @@ Capture capture(HWND source, CaptureInfo* diagnostics) {
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
     // Hotkey-triggered hover fallback: only when there is no usable selection, read the word
     // under the mouse pointer with its surrounding sentence context. Never runs on its own.
-    if (result.selection.issue == Issue::Empty || result.selection.issue == Issue::Unsupported) {
+    if (hoverFallback &&
+        (result.selection.issue == Issue::Empty || result.selection.issue == Issue::Unsupported)) {
         POINT point{};
         if (GetCursorPos(&point)) {
             CaptureInfo hoverInfo;
@@ -544,6 +548,15 @@ Capture capture(HWND source, CaptureInfo* diagnostics) {
         }
     }
     return result;
+}
+} // namespace
+
+Capture capture(HWND source, CaptureInfo* diagnostics) {
+    return captureWith(source, diagnostics, true);
+}
+
+Capture captureSelection(HWND source, CaptureInfo* diagnostics) {
+    return captureWith(source, diagnostics, false);
 }
 std::optional<Span> hoverWordAt(View text, size_t offset) {
     auto wordChar = [](wchar_t c) {

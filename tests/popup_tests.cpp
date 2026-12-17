@@ -13,9 +13,12 @@ using namespace reader::app;
 namespace cmd {
 constexpr int kWord = 1, kPhrase = 2, kSentence = 3, kNuance = 4, kConcept = 5;
 constexpr int kContext = 6, kCopy = 7, kStop = 8, kRetry = 9, kSave = 10, kLearning = 11;
-constexpr int kPin = 12, kClose = 13, kManual = 14, kRun = 15, kManualClose = 16;
+constexpr int kPin = 12, kClose = 13, kManual = 14, kRun = 15;
 constexpr int kLoad = 17, kMore = 18;
 constexpr int kSpeakUk = 20, kSpeakUs = 21;
+// 迷你查词: title row tools, the 原句 toggle, 最近查词 rows.
+constexpr int kMiniSettings = 22, kMiniPaste = 23, kContextToggle = 24, kRecent0 = 25;
+constexpr int kMiniSave = 30, kMiniPin = 31, kMiniClose = 32;
 } // namespace cmd
 
 namespace {
@@ -62,6 +65,13 @@ const Popup::ProbeHit* findLabel(const Popup::ProbeLayout& l, const std::wstring
     for (const auto& hit : l.hits)
         if (hit.label == label) return &hit;
     return nullptr;
+}
+// 最近查词 rows are hits CmdRecent0..CmdRecent0+4 (the next ids belong to other tools).
+int countRecents(const Popup::ProbeLayout& l) {
+    int n = 0;
+    for (const auto& hit : l.hits)
+        if (hit.cmd >= cmd::kRecent0 && hit.cmd < cmd::kRecent0 + 5) ++n;
+    return n;
 }
 } // namespace
 
@@ -167,14 +177,14 @@ int main() {
     CHECK(find(needsLoad, cmd::kLoad)->label == L"加载模型");
     CHECK(same(find(needsLoad, cmd::kLoad)->rect, footerBase[3].rect));
 
-    // ---- "…" menu holds 查看原句 / 手动查询 / 打开生词本, 32px tall, no resize ----
+    // ---- "…" menu holds 查看原句 / 迷你查词 / 打开生词本, 32px tall, no resize ----
     popup.testInject(1);
     popup.testOpenMenu(true);
     auto opened = popup.testLayout();
     popup.testOpenMenu(false);
     CHECK(opened.height == base.height);
     CHECK(same(opened.footer, base.footer));
-    const wchar_t* items[3] = {L"查看原句", L"手动查询", L"打开生词本"};
+    const wchar_t* items[3] = {L"查看原句", L"迷你查词", L"打开生词本"};
     const int itemCmds[3] = {cmd::kContext, cmd::kManual, cmd::kLearning};
     for (int i = 0; i < 3; ++i) {
         const Popup::ProbeHit* item = findLabel(opened, items[i]);
@@ -201,7 +211,7 @@ int main() {
     auto sentenceMenu = popup.testLayout();
     popup.testOpenMenu(false);
     CHECK(!findLabel(sentenceMenu, L"查看原句")->enabled);
-    CHECK(findLabel(sentenceMenu, L"手动查询")->enabled);
+    CHECK(findLabel(sentenceMenu, L"迷你查词")->enabled);
 
     // ---- context preview opens inside the fixed viewport: still no resize ----
     popup.testInject(8);
@@ -355,36 +365,127 @@ int main() {
     quiet.testInject(1);
     CHECK(quiet.testLayout().hits.empty());
 
-    // ---- manual query form: dark fields, one primary button, no wall of instructions ----
+    // ---- 迷你查词 input state replaces the old 手动查询 form ----
     {
-        popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
-        auto manual = popup.testLayout();
-        CHECK(manual.width == 430);
-        CHECK(manual.hint.empty());                 // nothing repeated under or above the fields
-        const Popup::ProbeHit* run = find(manual, cmd::kRun);
-        const Popup::ProbeHit* close = find(manual, cmd::kManualClose);
-        CHECK(run != nullptr && close != nullptr);
-        CHECK(run->label == L"查询" && close->label == L"关闭");
-        CHECK(run->primary);                        // 查询 is the primary button
-        CHECK(!close->primary);
-        CHECK(run->enabled && close->enabled);
-        CHECK(run->rect.bottom - run->rect.top >= 32);
-        CHECK(run->rect.right <= close->rect.left);
-        CHECK(close->rect.right == manual.width - 14);
-        // Exactly the two buttons: no third control and no hint row collapsed under them.
-        CHECK(manual.hits.size() == 2);
+        popup.testOpenManual(L"trying", L"", L"");
+        auto mini = popup.testLayout();
+        CHECK(mini.mini);                            // the window really is the mini form
+        CHECK(mini.width == 470 && mini.height == 460);   // miniWidth / miniHeight defaults
+        CHECK(mini.hint.empty());                    // nothing repeated under the input row
+        // The head: 迷你查词 title row with the five tool buttons plus the 原句 toggle.
+        CHECK(mini.miniRow.bottom > mini.miniRow.top);
+        const Popup::ProbeHit* tools[5] = {find(mini, cmd::kMiniSettings),
+                                           find(mini, cmd::kMiniPaste),
+                                           find(mini, cmd::kMiniSave),
+                                           find(mini, cmd::kMiniPin),
+                                           find(mini, cmd::kMiniClose)};
+        for (int i = 0; i < 5; ++i) {
+            CHECK(tools[i] != nullptr);
+            CHECK(tools[i]->rect.top >= mini.miniRow.top);
+            CHECK(tools[i]->rect.bottom <= mini.miniRow.bottom);
+            CHECK(tools[i]->rect.right <= mini.width - 14);
+            CHECK(tools[i]->rect.bottom - tools[i]->rect.top >= 28);
+            if (i) CHECK(tools[i]->rect.left >= tools[i - 1]->rect.right);   // left to right
+        }
+        // The star is greyed until there is an answer to save; the rest is always live.
+        CHECK(!tools[2]->enabled);
+        CHECK(tools[0]->enabled && tools[1]->enabled && tools[3]->enabled && tools[4]->enabled);
+        CHECK(find(mini, cmd::kContextToggle) != nullptr);
+        // The input row: the single-line field plus the magnifier that submits it.
+        const Popup::ProbeHit* search = find(mini, cmd::kRun);
+        CHECK(search != nullptr);
+        CHECK(search->enabled && search->primary);
+        CHECK(search->rect.bottom - search->rect.top >= 32);
+        CHECK(search->rect.left >= mini.editTarget.right);
+        CHECK(search->rect.right == mini.width - 14);
+        CHECK(mini.editTarget.top >= mini.miniRow.bottom);
+        CHECK(mini.miniSearch.bottom == mini.editTarget.bottom);
+        // 原句 / 上下文 is collapsed: no second field until the toggle (or a sentence) opens it.
+        CHECK(mini.editContext.right == mini.editContext.left);
+        // The one line of help belongs to the empty input state: with a word already in the
+        // input row (划词带入 / typed) it is gone, and the row keeps its place.
+        CHECK(mini.prompt.empty());
+        popup.testOpenManual(L"", L"", L"");
+        auto blank = popup.testLayout();
+        CHECK(blank.prompt == L"输入单词、短语或句子");
+        CHECK(same(blank.editTarget, mini.editTarget));
+        CHECK(same(blank.miniPrompt, mini.miniPrompt));
 
-        // A real notice (capture issue / validation error) still has its own line above the
-        // fields and pushes the form down without moving the buttons out of the window.
+        // A real notice (capture issue / validation error) has its own line under the head and
+        // pushes what follows down without moving the input row up.
         popup.testOpenManual(L"trying", L"She found his attitude rather trying.",
                              L"原句里有多处匹配，请在原句中划选目标");
         auto noticed = popup.testLayout();
         CHECK(noticed.hint == L"原句里有多处匹配，请在原句中划选目标");
-        CHECK(noticed.hits.size() == 2);
-        CHECK(noticed.height > manual.height);
-        CHECK(find(noticed, cmd::kRun)->primary);
-        CHECK(find(noticed, cmd::kRun)->rect.top > find(manual, cmd::kRun)->rect.top);
-        CHECK(find(noticed, cmd::kRun)->rect.right == find(manual, cmd::kRun)->rect.right);
+        CHECK(same(noticed.editTarget, mini.editTarget));
+        CHECK(same(noticed.miniRow, mini.miniRow));
+        CHECK(same(find(noticed, cmd::kRun)->rect, search->rect));
+        CHECK(noticed.miniPrompt.top > mini.miniPrompt.top);
+        // A context that came with the lookup opens the box on its own.
+        CHECK(noticed.editContext.bottom > noticed.editContext.top);
+        CHECK(noticed.editContext.top >= noticed.editTarget.bottom);
+    }
+
+    // ---- 迷你查词: 空输入态 + 最近查词, submit keeps the input row and the result area ----
+    {
+        popup.testInject(13);                        // empty input state, five recent lookups
+        auto empty = popup.testLayout();
+        CHECK(empty.mini);
+        CHECK(empty.width == 470 && empty.height == 460);
+        CHECK(empty.prompt == L"输入单词、短语或句子");
+        CHECK(empty.miniPrompt.bottom > empty.miniRow.bottom);
+        CHECK(empty.rows.empty());                   // no answer, no answer rows
+        CHECK(!find(empty, cmd::kWord));             // …and no mode chips either
+        CHECK(find(empty, cmd::kSave) == nullptr);
+        // The head (title row + input row) is on top of the empty state, unchanged.
+        CHECK(find(empty, cmd::kRun) != nullptr);
+        CHECK(find(empty, cmd::kMiniSave) != nullptr);
+        CHECK(!find(empty, cmd::kMiniSave)->enabled);
+        const wchar_t* recents[5] = {L"trying", L"posthumous", L"for granted", L"contribution",
+                                     L"granted"};
+        for (int i = 0; i < 5; ++i) {
+            const Popup::ProbeHit* row = find(empty, cmd::kRecent0 + i);
+            CHECK(row != nullptr);
+            CHECK(row->label == recents[i]);         // newest first
+            CHECK(row->rect.top >= empty.miniPrompt.bottom);
+            CHECK(row->rect.bottom - row->rect.top >= 28);
+            if (i) CHECK(row->rect.top >= find(empty, cmd::kRecent0 + i - 1)->rect.bottom);
+        }
+        CHECK(countRecents(empty) == 5);
+
+        // 最近查词 keeps five: the sixth push drops the oldest, a repeat moves to the front.
+        popup.testRememberLookup(L"duck");
+        popup.testRememberLookup(L"trying");
+        auto afterPush = popup.testLayout();
+        CHECK(find(afterPush, cmd::kRecent0)->label == L"trying");      // the repeat came first
+        CHECK(find(afterPush, cmd::kRecent0 + 1)->label == L"duck");    // the new word second
+        CHECK(find(afterPush, cmd::kRecent0 + 4)->label == L"contribution");
+        CHECK(countRecents(afterPush) == 5);
+
+        // A result in the mini window: the input row stays on top and the very same result
+        // area (chips, pronunciation row, footer) lives below it.
+        popup.testInject(13);
+        popup.testSetMode(Mode::Word);
+        popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的");
+        auto result = popup.testLayout();
+        CHECK(result.mini);                          // still the mini window, not the float one
+        CHECK(same(result.miniRow, empty.miniRow));
+        CHECK(same(result.editTarget, empty.editTarget));
+        CHECK(same(find(result, cmd::kRun)->rect, find(empty, cmd::kRun)->rect));
+        CHECK(result.titleRow.top > result.editTarget.bottom);   // word title below the input
+        for (int i = 0; i < 5; ++i) CHECK(find(result, cmd::kWord + i) != nullptr);
+        auto miniFooter = footerOf(result);
+        CHECK(miniFooter.size() == 4);
+        CHECK(miniFooter[0].cmd == cmd::kPin && miniFooter[3].cmd == cmd::kSave);
+        CHECK(miniFooter[3].rect.right == result.footer.right);
+        // …and no second ✕ inside the word title row: the mini head already carries one.
+        int closes = 0;
+        for (const auto& hit : result.hits)
+            if (hit.cmd == cmd::kClose) ++closes;
+        CHECK(closes == 0);
+        const Popup::ProbeHit* star = find(result, cmd::kMiniSave);
+        CHECK(star != nullptr);
+        CHECK(star->rect.bottom <= result.miniRow.bottom);       // still the head's star
     }
 
     // ---- manual field palette: dark fields on the dark popup, a light pair for the light one ----
@@ -413,6 +514,17 @@ int main() {
         CHECK(!Popup::manualSubmitKey(VK_RETURN, false, false));   // newline in 原句 stays one
         CHECK(!Popup::manualSubmitKey('A', true, true));
         CHECK(!Popup::manualSubmitKey(VK_ESCAPE, true, true));
+        // 迷你查词: the same keys, except that an input method composing a word owns Enter
+        // (VK_PROCESSKEY never submits either, whatever the modifiers are).
+        CHECK(Popup::miniSubmitKey(VK_RETURN, false, true, false));
+        CHECK(Popup::miniSubmitKey(VK_RETURN, true, true, false));
+        CHECK(Popup::miniSubmitKey(VK_RETURN, true, false, false));
+        CHECK(!Popup::miniSubmitKey(VK_RETURN, false, false, false));   // newline in 原句
+        CHECK(!Popup::miniSubmitKey(VK_RETURN, false, true, true));     // 组词中 → IME
+        CHECK(!Popup::miniSubmitKey(VK_RETURN, true, true, true));      // Ctrl+Enter 也一样
+        CHECK(!Popup::miniSubmitKey(VK_PROCESSKEY, false, true, false));
+        CHECK(!Popup::miniSubmitKey(VK_PROCESSKEY, true, true, true));
+        CHECK(!Popup::miniSubmitKey(VK_ESCAPE, false, true, false));
     }
 
     // ---- resizing: only the body viewport follows the window, the chrome stays put ----
@@ -535,7 +647,7 @@ int main() {
         CHECK(reset->rect.bottom - reset->rect.top >= 32);
         CHECK(reset->rect.bottom <= custom.divider.top);       // never covers the footer
         CHECK(reset->rect.top >= 0);
-        const wchar_t* resizedItems[3] = {L"查看原句", L"手动查询", L"打开生词本"};
+        const wchar_t* resizedItems[3] = {L"查看原句", L"迷你查词", L"打开生词本"};
         for (int i = 0; i < 3; ++i) {
             const Popup::ProbeHit* item = findLabel(custom, resizedItems[i]);
             CHECK(item != nullptr);
@@ -550,26 +662,71 @@ int main() {
         CHECK(findLabel(standard, L"重置窗口大小") == nullptr);
     }
 
-    // ---- the manual form keeps its own size, whatever the result window was dragged to ----
+    // ---- 迷你查词 keeps its own size, whatever the floating window was dragged to ----
     {
         popup.testResize(700, 500);
+        popup.testInject(13);                        // floating window: 700x500
         popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
         auto resized = popup.testLayout();
         popup.testResize(0, 0);
         popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
         auto plain = popup.testLayout();
-        CHECK(resized.width == 430 && resized.height == plain.height);
+        CHECK(resized.width == 470 && resized.height == 460);       // its own defaults
+        CHECK(plain.width == resized.width && plain.height == resized.height);
         // The two EDIT children are laid out in the same place: syncEditVisibility() moves
         // them from these very rectangles on every refresh.
         CHECK(same(resized.editTarget, plain.editTarget));
         CHECK(same(resized.editContext, plain.editContext));
-        CHECK(resized.editTarget.right == 430 - 14);
-        CHECK(resized.editContext.bottom <= find(resized, cmd::kRun)->rect.top);
-        CHECK(find(resized, cmd::kRun)->rect.bottom == resized.height - 14);
-        // A result window that comes back after the manual form still remembers its size.
-        popup.testResize(600, 400);
+        CHECK(resized.editTarget.right == resized.miniSearch.left - 6);
+        CHECK(resized.editContext.bottom <= resized.miniPrompt.top + 200);   // inside the window
+        CHECK(find(resized, cmd::kRun)->rect.bottom == resized.editTarget.bottom);
+        // A size dragged in the mini window never leaks into the floating result window.
+        popup.testResize(640, 560);
         popup.testInject(1);
-        CHECK(popup.testLayout().width == 600 && popup.testLayout().height == 400);
+        CHECK(popup.testLayout().width == 700 && popup.testLayout().height == 500);
+        // …and the other way round: the floating window size never shrinks the mini one.
+        popup.testOpenManual(L"", L"", L"");
+        CHECK(popup.testLayout().width == 640 && popup.testLayout().height == 560);
+        popup.testResize(0, 0);
+        CHECK(popup.testLayout().width == kMiniWidthDefault && popup.testLayout().height == kMiniHeightDefault);
+        popup.testInject(1);
+        popup.testResize(0, 0);
+    }
+
+    // ---- 迷你查词 minimum size: the input row plus the rows of a result still fit ----
+    {
+        popup.testInject(13);
+        popup.testResize(100, 50);                   // far below the mini minimum
+        auto tiny = popup.testLayout();
+        CHECK(tiny.width == kMiniWidthMin && tiny.height == kMiniHeightMin);
+        // The head still fits: five tool buttons, the input row and the magnifier.
+        const int toolCmds[5] = {cmd::kMiniSettings, cmd::kMiniPaste, cmd::kMiniSave,
+                                 cmd::kMiniPin, cmd::kMiniClose};
+        for (int i = 0; i < 5; ++i) {
+            const Popup::ProbeHit* tool = find(tiny, toolCmds[i]);
+            CHECK(tool != nullptr);
+            CHECK(tool->rect.right <= kMiniWidthMin - 14);
+            CHECK(tool->rect.left >= tiny.miniRow.left);
+        }
+        CHECK(find(tiny, cmd::kRun) != nullptr);
+        CHECK(tiny.editTarget.right > tiny.editTarget.left);
+        // A word result laid out at the minimum height never overflows the window.
+        popup.testOpenManual(L"trying", L"", L"");
+        popup.testSetMode(Mode::Word);
+        popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的");
+        auto atMin = popup.testLayout(kMiniWidthMin, kMiniHeightMin);
+        CHECK(atMin.mini);
+        CHECK(atMin.height <= kMiniHeightMin);
+        CHECK(atMin.footer.bottom == atMin.height - 14);
+        CHECK(atMin.body.bottom > atMin.body.top);
+        popup.testResize(5000, 5000);                // a size larger than the screen is clamped
+        auto huge = popup.testLayout();
+        CHECK(huge.width <= GetSystemMetrics(SM_CXSCREEN));
+        CHECK(huge.height <= GetSystemMetrics(SM_CYSCREEN));
+        CHECK(huge.width >= kMiniWidthMin && huge.height >= kMiniHeightMin);
+        CHECK(huge.width >= kMiniWidthMin && huge.width <= kMiniWidthMax);
+        popup.testResize(0, 0);
+        popup.testInject(1);
         popup.testResize(0, 0);
     }
 
@@ -703,12 +860,24 @@ int main() {
         CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveHide);
         CHECK(!popup.visible());
 
-        // The manual form is left alone: it closes on focus loss, not on mouse leave.
+        // The manual form and toasts are never closed by the mouse.
         popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
         CHECK(popup.testLeave(E::LeaveEnter) == Popup::LeaveIdle);
         CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveIdle);
         CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
         CHECK(popup.visible());
+        // 迷你查词 with a result in the window is not closed by the mouse either: only Esc, ✕
+        // and the hotkey close it.
+        CHECK(popup.miniVisible());
+        popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的");
+        CHECK(popup.testLeave(E::LeaveEnter) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveLeave) == Popup::LeaveIdle);
+        CHECK(popup.testLeave(E::LeaveGrace) == Popup::LeaveIdle);
+        CHECK(popup.visible() && popup.miniVisible());
+        popup.hide();
+        CHECK(!popup.visible());
+        popup.testResize(0, 0);
+        popup.testInject(1);
         popup.testResize(0, 0);
     }
 

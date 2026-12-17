@@ -19,14 +19,15 @@ struct Capture; // capture/automation.h
 }
 
 namespace reader::app {
-enum class UpdateKind { Capture, Begin, Delta, Phase };
+enum class UpdateKind { Capture, Begin, Delta, Phase, MiniPrefill };
 enum class Phase { LoadingModel, Querying, Done, Cancelled, Truncated, Error, NeedsLoad };
 
 // Heap-allocated and posted to the UI window with WM_APP_UPDATE; the UI deletes it.
 struct Update {
     UpdateKind kind{};
     uint64_t id{};
-    // Capture: capture ended without a usable selection.
+    // Capture: capture ended without a usable selection. MiniPrefill: the selection read for
+    // the 迷你查词 input row (snapshot.selected / snapshot.context only, no query on its way).
     Issue issue{Issue::Ok};
     Snapshot snapshot{};
     // Begin: where the window should appear (hotkey capture only).
@@ -59,6 +60,10 @@ public:
     // It never touches the current selection, so an existing selection cannot leak into the result.
     uint64_t beginHoverCapture(HWND source, POINT point);
     uint64_t beginSnapshot(const Snapshot& snapshot);
+    // 迷你查词 划词带入: reads the current selection of `source` and posts it back as
+    // UpdateKind::MiniPrefill. It never starts a query, never reads the word under the pointer
+    // and never runs OCR; an empty selection simply posts nothing at all.
+    uint64_t beginMiniPrefill(HWND source);
     void warmup();
     void cancel();
     void requestLoad();
@@ -80,7 +85,7 @@ public:
 
 private:
     struct Job {
-        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture } type{};
+        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture, MiniPrefill } type{};
         uint64_t id{};
         HWND source{};
         POINT point{}; // HoverCapture: screen coordinates of the pointer under the hotkey.

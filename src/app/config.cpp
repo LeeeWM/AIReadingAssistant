@@ -293,6 +293,25 @@ bool savePopupSize(int width, int height) {
     return saveConfig(config);
 }
 
+// 迷你查词 geometry: the very same "only my two keys" write, so a mini resize keeps the
+// floating window size (and every other stored key) exactly as the file has it.
+void loadMiniSize(int* width, int* height) {
+    Config config;
+    mergeStoredConfig(&config);
+    if (width) *width = config.miniWidth;
+    if (height) *height = config.miniHeight;
+}
+
+bool saveMiniSize(int width, int height) {
+    Config config;
+    config.runtime = rt::defaultConfig();
+    config.promptsDir = defaultPromptsDir();
+    mergeStoredConfig(&config);
+    if (width >= kMiniWidthMin && width <= kMiniWidthMax) config.miniWidth = width;
+    if (height >= kMiniHeightMin && height <= kMiniHeightMax) config.miniHeight = height;
+    return saveConfig(config);
+}
+
 void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent) {
     Config config;
     mergeStoredConfig(&config);
@@ -307,6 +326,10 @@ void adoptPopupSize(Config* config) {
     mergeStoredConfig(&onDisk);
     config->popupWidth = onDisk.popupWidth;
     config->popupHeight = onDisk.popupHeight;
+    // Both pairs belong to the popup, so a settings save must not put the mini window size a
+    // drag has already changed back to the value the app read at startup.
+    config->miniWidth = onDisk.miniWidth;
+    config->miniHeight = onDisk.miniHeight;
 }
 
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
