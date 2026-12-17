@@ -127,6 +127,11 @@ int main() {
     CHECK(classify(L"can't") == Mode::Word);
     CHECK(classify(L"self-aware") == Mode::Word);
     CHECK(classify(L"U.S.") == Mode::Word);
+    CHECK(classify(L"新柏拉图主义") == Mode::Word);
+    CHECK(classify(L"他今天没来，因为下雨了。") == Mode::Sentence);
+    CHECK(classify(L"“真的？”") == Mode::Sentence);
+    CHECK(classify(L"加油！") == Mode::Sentence);
+    CHECK(classify(L"Really?") == Mode::Word);
     CHECK(classify(L"for granted") == Mode::Phrase);
     CHECK(classify(L"“How thoughtful,”") == Mode::Phrase);
     CHECK(classify(L"She saw him duck") == Mode::Sentence);

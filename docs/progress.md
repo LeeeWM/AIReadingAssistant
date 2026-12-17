@@ -533,3 +533,9 @@
   - 主界面查词输入「新柏拉图主义」→ `query tpl=chinese status=ok total_ms=668 tokens=44`；截图 `docs\design-brief\images\round5\home-search-zh.png`：大词头 + 英/美音标 + AI 详解三行 + 词典卡显示英汉大词典 Neoplatonism 条目；点英音 chip 生成 `c2e337aae56f9605.wav`（= gb + "Neoplatonism"）；收藏写入 `新柏拉图主义`，`ipa/ipaUk/ipaUs = /ˌniːəʊˈpleɪtənɪzəm/`；随后同页查英文整句回归 `query tpl=sentence status=ok`，英文路径未变。
 - **已知限制 / 未验证**：真实中文输入法下的候选框与 Enter 行为仍是纯函数 + 代码层验证（与之前相同，测试机没驱动微软拼音）；词典区里 Neoplatonism 的英/美两条音标相同，因为牛津音标表没收录该词、回落英汉大词典单条 IPA；中文句子的模式标签仍显示「单词」（`classify()` 按空格分词，中文整句没有空格），只影响标签文字，模板与 token 预算不受影响；划词浮窗里直接选中中文走同一代码路径，但本轮只实测了迷你查词与主界面查词；`build\zh-*` 沙盒目录与一次性调试脚本不入库。
 - **提交与便携包**：代码 + 测试 + 文档提交 `cf421d7`；`scripts\package.ps1 -Config Release -SkipBuild -Zip` 重打 `dist\ReadingAssistant-0.1.0-win-x64`（413 个文件，1212.5 MB，已含 `prompts\chinese.txt`，manifest SHA-256 校验 OK）与 `dist\ReadingAssistant-0.1.0-win-x64.zip`（zip SHA-256 `90749ea1221c95af876c0a153806431b4c4f4c41f7798af8a4e373ac9dad6f29`）。
+
+## 2026-12-17 · 中文整句模式回归
+
+- 原先按空格计词时先返回单词。现在先检查含汉字且以 。！？!? 结尾的输入。无标点暂不猜测，明确选择的模式仍优先。
+- 用 scripts/mini_shots.ps1 的 -Query 在隔离配置运行真实模型，查看结果截图与日志。「他今天没来，因为下雨了。」高亮句子，译为 He didn't come today because it rained.（962 ms），因果与时态正确。「新柏拉图主义」仍高亮单词，返回 Neoplatonism（1427 ms）。两次后续英文请求均成功。
+- 本轮未重测真实阅读器选区、输入法候选、音质或全量语义集。模板未改。

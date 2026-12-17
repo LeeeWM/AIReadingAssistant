@@ -224,6 +224,9 @@ bool containsHan(View text) {
 Mode classify(View s) {
     s = trim(s);
     while (!s.empty() && closing(s.back())) s.remove_suffix(1);
+    // Chinese sentences often contain no whitespace. Preserve English abbreviations.
+    if (!s.empty() && contains(L"。！？!?", s.back()) && containsHan(s))
+        return Mode::Sentence;
     size_t words = 0;
     bool inWord = false;
     Text lower;

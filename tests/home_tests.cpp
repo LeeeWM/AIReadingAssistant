@@ -334,6 +334,8 @@ int main() {
         CHECK(searchModeKey(L"For granted") == "phrase");
         CHECK(searchModeKey(L"She found his attitude rather trying.") == "sentence");
         CHECK(searchModeLabel(L"trying") == L"单词");
+        CHECK(searchModeLabel(L"他今天没来，因为下雨了。") == L"句子");
+        CHECK(searchModeLabel(L"新柏拉图主义") == L"单词");
         CHECK(searchModeLabel(L"for granted") == L"短语");
         CHECK(searchModeLabel(L"She found his attitude rather trying.") == L"句子");
 
