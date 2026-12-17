@@ -3,13 +3,20 @@
 Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看与选中位置对应的中文释义。推理全部在本机，按次查询；默认不保存阅读历史或结果缓存，生词本只在主动收藏时写入。
 
 - [产品需求与实施指南](docs/产品需求与实施指南.md)
-- [开发进度与验证入口](docs/progress.md)
+- [当前状态与验收清单](docs/status.md) · [历次开发与验证记录](docs/progress.md)
 - [使用手册](docs/user-manual.md) · [发布说明](docs/release.md) · [离线验收](docs/offline-acceptance.md)
 - [兼容性矩阵](docs/compatibility.md) · [基准结果](docs/benchmark-results.md) · [实施决策](docs/decisions.md)
 - [验收单（给需求设计方）](docs/验收单-给需求设计方.md) · [需求对照与剩余计划](docs/需求对照与剩余计划.md) · [扫描 PDF OCR 方案](docs/ocr-support-plan.md)
 - [第三方许可说明](THIRD-PARTY-NOTICES.md) · [开发约定](AGENTS.md)
 
-## 试用（Phase 1 原型）
+## 启动与快速验收
+
+本机日常使用请打开 `build/Release/ReadingAssistant.exe`。更新后从托盘退出旧实例，再打开新版。分发时使用整个便携目录，模型配置见发布说明。
+
+- 按 `Ctrl+M`，输入「新柏拉图主义」，检查英文结果和朗读对象。再查「他今天没来，因为下雨了。」，确认显示句子并返回整句译文。
+- 回到英文阅读场景，按下文步骤检查选区和悬停取词。
+
+## 构建与打包
 
 ```powershell
 .\scripts\build.ps1                              # Release 编译 + CTest

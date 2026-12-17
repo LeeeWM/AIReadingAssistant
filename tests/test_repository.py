@@ -16,6 +16,14 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("### 11.1", baseline)
         self.assertIn("## 12.", baseline)
 
+    def test_handoff_navigation(self):
+        for name in ("README.md", "AGENTS.md"):
+            self.assertIn("](docs/status.md)", (ROOT / name).read_text(encoding="utf-8"))
+        status = (ROOT / "docs/status.md").read_text(encoding="utf-8")
+        for path in ("scripts/build.ps1", "scripts/package.ps1", "tests/fixtures/reading.html"):
+            self.assertIn(path, status)
+            self.assertTrue((ROOT / path).is_file())
+
     def test_mini_screenshot_global_keys_are_opt_in(self):
         script = (ROOT / "scripts/mini_shots.ps1").read_text(encoding="utf-8")
         self.assertIn("[switch]$TestCtrlM,", script)
