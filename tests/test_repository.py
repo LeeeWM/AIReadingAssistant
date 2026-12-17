@@ -16,6 +16,14 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("### 11.1", baseline)
         self.assertIn("## 12.", baseline)
 
+    def test_mini_screenshot_global_keys_are_opt_in(self):
+        script = (ROOT / "scripts/mini_shots.ps1").read_text(encoding="utf-8")
+        self.assertIn("[switch]$TestCtrlM,", script)
+        before, guarded = script.split("if ($TestCtrlM -and $logNowOpen", 1)
+        self.assertNotIn("[Mini]::keybd_event(0x4D", before)
+        self.assertIn("$config.miniHotkey -eq 'ctrl+m'", guarded)
+        self.assertNotIn("[Mini]::keybd_event(0x4D", guarded.split("} else {", 1)[1])
+
     def test_local_markdown_links(self):
         for md in [*ROOT.glob("*.md"), *ROOT.glob("docs/*.md")]:
             for target in re.findall(r"\]\(([^)]+)\)", md.read_text(encoding="utf-8")):

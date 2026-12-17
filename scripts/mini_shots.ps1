@@ -5,6 +5,7 @@ param(
   [string]$Query = 'trying',
   [switch]$NoModel,
   [switch]$Prefill,
+  [switch]$TestCtrlM,
   [switch]$KeepRunning
 )
 # 迷你查词 (Ctrl+M) end-to-end evidence: opens the real window through the app's own hotkey
@@ -131,6 +132,7 @@ try {
   Write-Output ("open: visible={0} {1}x{2} at ({3},{4})" -f $visible, ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top), $rect.Left, $rect.Top)
   Save-Shot 'mini-empty'
   $logNow = Log-Since $mark
+  $logNowOpen = $logNow -match "mini hotkey fired"
   Write-Output ("log: mini hotkey fired={0} prefill={1}" -f ($logNow -match 'mini hotkey fired'), ([regex]::Match($logNow, 'mini prefill issue=\d+ ms=\d+').Value))
 
   # ---- 2. type the word into the input row and submit with Enter ----
@@ -183,17 +185,21 @@ try {
   Write-Output ("reopen: visible={0}" -f [Mini]::IsWindowVisible($popup))
 
   # ---- 6. real Ctrl+M with injected keyboard input (RegisterHotKey path) ----
-  $keyMark = Log-Size
-  [void][Mini]::SetCursorPos(720, 420)
-  [Mini]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)                    # Ctrl down
-  Start-Sleep -Milliseconds 60
-  [Mini]::keybd_event(0x4D, 0, 0, [UIntPtr]::Zero)                    # M down
-  Start-Sleep -Milliseconds 60
-  [Mini]::keybd_event(0x4D, 0, 2, [UIntPtr]::Zero)                    # M up
-  [Mini]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)                    # Ctrl up
-  Start-Sleep -Milliseconds 1200
-  $afterKey = Log-Since $keyMark
-  Write-Output ("real ctrl+m: fired={0} closed={1} visible={2}" -f ($afterKey -match 'mini hotkey fired'), ($afterKey -match 'mini hotkey closed'), [Mini]::IsWindowVisible($popup))
+  if ($TestCtrlM -and $logNowOpen -and (!$config.miniHotkey -or $config.miniHotkey -eq 'ctrl+m')) {
+    $keyMark = Log-Size
+    [void][Mini]::SetCursorPos(720, 420)
+    [Mini]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)                    # Ctrl down
+    Start-Sleep -Milliseconds 60
+    [Mini]::keybd_event(0x4D, 0, 0, [UIntPtr]::Zero)                    # M down
+    Start-Sleep -Milliseconds 60
+    [Mini]::keybd_event(0x4D, 0, 2, [UIntPtr]::Zero)                    # M up
+    [Mini]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)                    # Ctrl up
+    Start-Sleep -Milliseconds 1200
+    $afterKey = Log-Since $keyMark
+    Write-Output ("real ctrl+m: fired={0} closed={1} visible={2}" -f ($afterKey -match 'mini hotkey fired'), ($afterKey -match 'mini hotkey closed'), [Mini]::IsWindowVisible($popup))
+  } else {
+    Write-Output 'real ctrl+m: skipped (requires -TestCtrlM and active sandbox Ctrl+M)'
+  }
 
   # ---- 7. config.json: the mini size keys exist next to the popup ones ----
   $saved = Get-Content (Join-Path $sandboxAppData 'config.json') -Raw | ConvertFrom-Json
