@@ -87,9 +87,14 @@ Controller::~Controller() {
 
 void Controller::setNotify(HWND hwnd) { notify_ = hwnd; }
 
-void Controller::post(Update* update) {
-    const HWND target = notify_;
-    if (!target || !PostMessageW(target, WM_APP_UPDATE, 0, reinterpret_cast<LPARAM>(update))) delete update;
+void Controller::setHomeNotify(HWND hwnd) {
+    std::lock_guard lock(mutex_);
+    homeNotify_ = hwnd;
+}
+
+void Controller::post(Update* update, HWND target) {
+    const HWND to = target ? target : notify_;
+    if (!to || !PostMessageW(to, WM_APP_UPDATE, 0, reinterpret_cast<LPARAM>(update))) delete update;
 }
 
 std::wstring Controller::lastError() {
@@ -133,6 +138,7 @@ uint64_t Controller::beginCapture(HWND source) {
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        currentTarget_ = nullptr;                 // the popup owns the capture answers
         Job job;
         job.type = Job::Type::Capture;
         job.id = id;
@@ -150,6 +156,7 @@ uint64_t Controller::beginHoverCapture(HWND source, POINT point) {
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        currentTarget_ = nullptr;
         Job job;
         job.type = Job::Type::HoverCapture;
         job.id = id;
@@ -168,10 +175,32 @@ uint64_t Controller::beginSnapshot(const Snapshot& snapshot) {
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        currentTarget_ = nullptr;                 // 迷你查词 / 浮窗: answers go to the popup
         Job job;
         job.type = Job::Type::Snapshot;
         job.id = id;
         job.snapshot = snapshot;
+        pending_ = job;
+    }
+    cv_.notify_one();
+    return id;
+}
+
+uint64_t Controller::beginHomeSnapshot(const Snapshot& snapshot) {
+    const uint64_t id = generation_.fetch_add(1) + 1;
+    abort_.store(true);
+    loadAbort_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        pendingLoadSnapshot_.reset();
+        // The hub window may not have been created yet: without an observer the updates are
+        // simply dropped by post(), the query itself still runs (cache, history, log).
+        currentTarget_ = homeNotify_;
+        Job job;
+        job.type = Job::Type::Snapshot;
+        job.id = id;
+        job.snapshot = snapshot;
+        job.target = homeNotify_;
         pending_ = job;
     }
     cv_.notify_one();
@@ -185,6 +214,7 @@ uint64_t Controller::beginMiniPrefill(HWND source) {
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        currentTarget_ = nullptr;
         Job job;
         job.type = Job::Type::MiniPrefill;
         job.id = id;
@@ -212,6 +242,7 @@ void Controller::cancel() {
     loadAbort_.store(true);
     std::lock_guard lock(mutex_);
     pendingLoadSnapshot_.reset();
+    pendingLoadTarget_ = nullptr;
 }
 
 void Controller::requestLoad() {
@@ -227,7 +258,11 @@ void Controller::requestLoad() {
             job.snapshot = *pendingLoadSnapshot_;
             job.hasSnapshot = true;
             pendingLoadSnapshot_.reset();
+            // 加载模型 continues the query that was waiting, in the window that asked for it.
+            job.target = pendingLoadTarget_;
+            pendingLoadTarget_ = nullptr;
         }
+        currentTarget_ = job.target;
         pending_ = job;
     }
     cv_.notify_one();
@@ -238,9 +273,12 @@ void Controller::requestUnload() {
     abort_.store(true);
     loadAbort_.store(true);
     modelState_.store(ModelState::Stopped);
+    HWND target{};
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        pendingLoadTarget_ = nullptr;
+        target = currentTarget_;
         Job job;
         job.type = Job::Type::Unload;
         pending_ = job;
@@ -250,7 +288,7 @@ void Controller::requestUnload() {
     u.kind = UpdateKind::Phase;
     u.id = id;
     u.phase = Phase::Cancelled;
-    post(new Update(u));
+    post(new Update(u), target);
 }
 
 void Controller::onResume() {
@@ -260,6 +298,7 @@ void Controller::onResume() {
     {
         std::lock_guard lock(mutex_);
         pendingLoadSnapshot_.reset();
+        pendingLoadTarget_ = nullptr;
         Job job;
         job.type = Job::Type::Resume;
         pending_ = job;
@@ -399,7 +438,7 @@ bool Controller::warm() {
     }
 }
 
-void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
+void Controller::runQuery(uint64_t id, const Snapshot& snapshot, HWND target) {
     if (id != generation_.load() || abort_.load()) return;
     const storage::CacheFields fields = cacheFields(snapshot);
     std::string cached;
@@ -409,7 +448,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         delta.kind = UpdateKind::Delta;
         delta.id = id;
         try { delta.text = fromUtf8(cached); } catch (...) { delta.text.clear(); }
-        if (!delta.text.empty()) post(new Update(delta));
+        if (!delta.text.empty()) post(new Update(delta), target);
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             Clock::now() - start).count();
         Update done;
@@ -420,7 +459,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         done.firstMs = ms;
         done.outputTokens = 0;
         done.cacheHit = true;
-        post(new Update(done));
+        post(new Update(done), target);
         logEvent(L"query cache=hit total_ms=" + std::to_wstring(ms));
         return;
     }
@@ -437,6 +476,8 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
             {
                 std::lock_guard lock(mutex_);
                 pendingLoadSnapshot_ = snapshot;
+                // 加载模型 replays this very query, and it answers to the same window again.
+                pendingLoadTarget_ = target;
             }
             Update u;
             u.kind = UpdateKind::Phase;
@@ -445,7 +486,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
             u.message = mode == LifecycleMode::Manual
                 ? L"手动模式：模型未加载，点击「加载模型」后继续。"
                 : L"节能在空闲后已卸载模型，点击「加载模型」后继续。";
-            post(new Update(u));
+            post(new Update(u), target);
             logEvent(std::wstring(L"query needs_load mode=") +
                      (mode == LifecycleMode::Manual ? L"manual" : L"eco"));
             return;
@@ -455,7 +496,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
             u.kind = UpdateKind::Phase;
             u.id = id;
             u.phase = Phase::LoadingModel;
-            post(new Update(u));
+            post(new Update(u), target);
         }
         warm();
         if (modelState_.load() == ModelState::Failed) {
@@ -465,7 +506,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
                 u.id = id;
                 u.phase = Phase::Error;
                 u.message = lastError();
-                post(new Update(u));
+                post(new Update(u), target);
             }
             return;
         }
@@ -477,7 +518,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         u.kind = UpdateKind::Phase;
         u.id = id;
         u.phase = Phase::Querying;
-        post(new Update(u));
+        post(new Update(u), target);
     }
     const auto request = buildPayload(snapshot);
     const auto body = buildChatRequest(request, prompts_, {.temperature = temperature_.load()});
@@ -496,7 +537,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         u.kind = UpdateKind::Delta;
         u.id = id;
         try { u.text = fromUtf8(piece); } catch (...) { return; }
-        post(new Update(u));
+        post(new Update(u), target);
     };
     const ChatOutcome outcome = chatStream(runtime_.port(), runtime_.token(), body, abort_, callbacks);
     const long long total = elapsed();
@@ -547,7 +588,7 @@ void Controller::runQuery(uint64_t id, const Snapshot& snapshot) {
         status = L"network";
         break;
     }
-    post(new Update(u));
+    post(new Update(u), target);
     logEvent(L"query tpl=" + std::wstring(request.templateName.begin(), request.templateName.end()) +
              L" status=" + status + L" total_ms=" + std::to_wstring(total) +
              L" first_ms=" + std::to_wstring(firstMs) + L" tokens=" + std::to_wstring(outcome.outputTokens));
@@ -594,14 +635,15 @@ void Controller::worker() {
             abort_.store(false);
             loadAbort_.store(false);
             if (warm()) {
-                if (job.hasSnapshot && job.id == generation_.load()) runQuery(job.id, job.snapshot);
+                if (job.hasSnapshot && job.id == generation_.load())
+                    runQuery(job.id, job.snapshot, job.target);
             } else if (job.id == generation_.load()) {
                 Update u;
                 u.kind = UpdateKind::Phase;
                 u.id = job.id;
                 u.phase = Phase::Error;
                 u.message = lastError();
-                post(new Update(u));
+                post(new Update(u), job.target);
             }
             continue;
         }
@@ -711,7 +753,7 @@ void Controller::worker() {
                 u.anchor = capture_result.rect;
                 post(new Update(u));
             }
-            runQuery(job.id, capture_result.selection.snapshot);
+            runQuery(job.id, capture_result.selection.snapshot, nullptr);
         } else if (job.type == Job::Type::HoverCapture) {
             // Hover hotkey: RangeFromPoint only. No selection path and no selection fallback,
             // so a highlighted passage on the page never contaminates the word lookup.
@@ -746,14 +788,16 @@ void Controller::worker() {
                 u.anchor = capture_result.rect;
                 post(new Update(u));
             }
-            runQuery(job.id, capture_result.selection.snapshot);
+            runQuery(job.id, capture_result.selection.snapshot, nullptr);
         } else {
+            // Snapshot job: a 迷你查词 / 浮窗 lookup answers to the popup, a hub-window lookup
+            // answers to the hub window (job.target). Each observer sees only its own query.
             Update u;
             u.kind = UpdateKind::Begin;
             u.id = job.id;
             u.snapshot = job.snapshot;
-            post(new Update(u));
-            runQuery(job.id, job.snapshot);
+            post(new Update(u), job.target);
+            runQuery(job.id, job.snapshot, job.target);
         }
     }
     CoUninitialize();

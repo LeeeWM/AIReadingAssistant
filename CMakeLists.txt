@@ -27,6 +27,7 @@ add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
 add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
                src/app/popup.cpp src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
+               src/app/dict_view.cpp
                src/app/speech.cpp src/app/log.cpp src/app/resources.cpp src/app/app.rc)
 # rc.exe resolves "app.ico" next to app.rc, not next to the build directory.
 set_source_files_properties(src/app/app.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
@@ -82,8 +83,8 @@ if(BUILD_TESTING)
   add_test(NAME home COMMAND home_tests)
   set_tests_properties(home PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
-  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/speech.cpp src/app/controller.cpp
-                 src/app/config.cpp src/app/log.cpp)
+  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/dict_view.cpp
+                 src/app/speech.cpp src/app/controller.cpp src/app/config.cpp src/app/log.cpp)
   target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi winmm imm32)
   add_test(NAME popup COMMAND popup_tests)
   # The test reads tests/fixtures/eudic-sample.db by relative path.

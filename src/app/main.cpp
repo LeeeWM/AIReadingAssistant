@@ -61,6 +61,7 @@ App* g_app{};
 bool g_testHook{};
 UINT g_hookMessage{};
 UINT g_homeMessage{};
+UINT g_homeCmdMessage{};   // 查词 page: wParam = the command id (收藏 / 音标 / 重新查询 …)
 
 // Loads the embedded application icon (src/app/app.rc) at an exact pixel size.
 // app.ico ships 16..256px frames, so Windows can hand out a native size for the
@@ -412,6 +413,12 @@ void showHome(App& app, HomeSection section = HomeSection::Overview) {
     if (app.home) app.home->show(section);
 }
 
+// Opens a URL in the default browser (the app itself never goes online).
+void openInBrowser(HWND owner, const std::wstring& url) {
+    if (url.empty()) return;
+    ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 void toggleHotkey(App& app) {
     if (app.hotkeyActive) {
         unregisterHotkey(app);
@@ -524,7 +531,16 @@ void showTrayMenu(App& app) {
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     App& app = *g_app;
     if (g_testHook && g_hookMessage && msg == g_hookMessage) { triggerCapture(app); return 0; }
-    if (g_testHook && g_homeMessage && msg == g_homeMessage) { showHome(app, HomeSection(w & 3)); return 0; }
+    if (g_testHook && g_homeMessage && msg == g_homeMessage) {
+        // Sections 0..4 (概览 / 生词本 / 历史 / 设置 / 查词) are what the screenshots open.
+        const int section = int(w & 7);
+        showHome(app, HomeSection(section <= int(HomeSection::Search) ? section : 0));
+        return 0;
+    }
+    if (g_testHook && g_homeCmdMessage && msg == g_homeCmdMessage) {
+        if (app.home) app.home->testCommand(int(w));
+        return 0;
+    }
     switch (msg) {
     case WM_HOTKEY:
     case kMouseHotkeyMessage:
@@ -717,6 +733,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     hooks.openManual = [&app]() { if (app.popup) app.popup->openMini(); };
     hooks.hotkeyActive = [&app]() { return app.hotkeyActive; };
     hooks.toggleHotkey = [&app]() { toggleHotkey(app); };
+    // 查词 page: 网页搜索 / 百科 open the default browser. The switchable engine list and the
+    // custom template arrive with stage 4 (app/weblink.h); until then the two defaults are used.
+    hooks.openWebSearch = [&app](const std::wstring& query) {
+        openInBrowser(app.home ? app.home->hwnd() : nullptr, home::webSearchUrl(query));
+    };
+    hooks.openEncyclopedia = [&app](const std::wstring& query) {
+        openInBrowser(app.home ? app.home->hwnd() : nullptr, home::webEncyclopediaUrl(query));
+    };
     app.popup = new Popup(instance, app.controller);
     app.home = new HomeWindow(instance, app.controller, std::move(hooks));
     if (!app.popup->create()) {
@@ -759,7 +783,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_testHook = testHook;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
     g_homeMessage = RegisterWindowMessageW(L"ReadingAssistant.Home");
-    if (g_testHook) { app.popup->enableTestHook(); logEvent(L"test hook enabled"); }
+    g_homeCmdMessage = RegisterWindowMessageW(L"ReadingAssistant.HomeCmd");
+    if (g_testHook) {
+        app.popup->enableTestHook();
+        if (app.home) app.home->enableTestHook();
+        logEvent(L"test hook enabled");
+    }
     const HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
         foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     app.controller->warmup();

@@ -1,5 +1,6 @@
 #pragma once
 #include "app/controller.h"
+#include "app/dict_view.h"
 #include "app/home_model.h"
 #include "app/settings.h"
 #include "app/speech.h"
@@ -12,7 +13,10 @@
 #include <vector>
 
 namespace reader::app {
-enum class HomeSection { Overview = 0, Vocabulary = 1, History = 2, Settings = 3 };
+// Overview first (service state + what to do next), then 查词 — the page a learning app opens
+// on. The numeric values are the sections the ReadingAssistant.Home test hook can open, so
+// 查词 was appended instead of renumbering the four original ones.
+enum class HomeSection { Overview = 0, Vocabulary = 1, History = 2, Settings = 3, Search = 4 };
 
 // Callbacks into the tray host; keeps the window free of hotkey/menu logic.
 struct HomeHooks {
@@ -21,11 +25,15 @@ struct HomeHooks {
     std::function<void()> openManual;
     std::function<bool()> hotkeyActive;
     std::function<void()> toggleHotkey;
+    // 网页搜索 / 百科 of the 查词 page: opens the query in the default browser.
+    std::function<void(const std::wstring&)> openWebSearch;
+    std::function<void(const std::wstring&)> openEncyclopedia;
     HICON icon{};
 };
 
-// Main window of the assistant: a custom-drawn, DPI-aware hub with four sections
-// (overview, vocabulary, history, settings). Opened from the tray icon and menu.
+// Main window of the assistant: a custom-drawn, DPI-aware hub with five sections (overview,
+// 查词, vocabulary, history, settings) and a permanent search box in the header. Opened from
+// the tray icon and menu.
 class HomeWindow {
 public:
     HomeWindow(HINSTANCE instance, Controller* controller, HomeHooks hooks);
@@ -36,8 +44,15 @@ public:
     void refreshData();
     bool visible() const;
     HWND hwnd() const { return hwnd_; }
+    // One Controller update addressed to this window (the 查词 answer streams in here).
+    void onUpdate(const Update& update);
     // Swaps the text-to-speech backend (tests inject a recorder, the app uses bestBackend()).
     void setSpeechBackend(std::shared_ptr<speech::Backend> backend);
+    // Test hook: the hub answers RegisterWindowMessage("ReadingAssistant.HomeCmd") with the
+    // command id in wParam, so an automated run can press 收藏 / a 音标 chip / 重新查询 without
+    // guessing at pixel coordinates. Only active with READING_ASSISTANT_TEST_HOOK=1.
+    void enableTestHook() { testHook_ = true; }
+    void testCommand(int cmd);
 
 private:
     struct Theme {
@@ -46,6 +61,7 @@ private:
         COLORREF accent, accentSoft, onAccent;
         COLORREF field, fieldBorder;
         COLORREF danger, dangerSoft, warn, ok;
+        COLORREF dictPos;      // 词典 card: part of speech and sense numbers (same tone as the popup)
     };
     enum Cmd {
         CmdNone = 0,
@@ -59,10 +75,16 @@ private:
         CmdReadAloudClick, CmdReadAloudAuto,
         CmdSaveSettings, CmdOpenFolder,
         CmdVocabItem, CmdHistoryItem,
-        CmdSpeakVocabUk, CmdSpeakVocabUs
+        CmdSpeakVocabUk, CmdSpeakVocabUs,
+        // 查词 page: the nav entry, the header search box, the headword's actions and the
+        // AI 详解 card's primary button.
+        CmdNavSearch, CmdSearchSubmit, CmdSearchFocus,
+        CmdSearchSpeakUk, CmdSearchSpeakUs,
+        CmdSearchSave, CmdSearchCopy, CmdSearchWeb, CmdSearchWiki,
+        CmdSearchRetry, CmdSearchStop, CmdSearchLoad
     };
     enum ButtonKind { BtnPrimary, BtnSecondary, BtnGhost, BtnDanger };
-    enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollSettings, ScrollAreaCount };
+    enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollSettings, ScrollSearch, ScrollAreaCount };
     struct Hit { RECT r; int cmd; int data; };
 
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -86,6 +108,7 @@ private:
     void line(HDC dc, int x1, int y1, int x2, int y2, COLORREF color, int width) const;
     void text(HDC dc, HFONT font, const std::wstring& value, const RECT& r, COLORREF color, UINT flags) const;
     int textWidth(HDC dc, HFONT font, const std::wstring& value) const;
+    int lineHeight(HDC dc, HFONT font) const;
     int wrappedHeight(HDC dc, HFONT font, const std::wstring& value, int width) const;
     int drawWrapped(HDC dc, HFONT font, const std::wstring& value, int x, int top, int width, COLORREF color) const;
     void card(HDC dc, const RECT& r) const;
@@ -95,6 +118,11 @@ private:
     void drawEmptyState(HDC dc, const RECT& view, const std::wstring& title, const std::wstring& hint) const;
     // Speaker glyph of the 生词本 pronunciation chips (stop square while that accent reads).
     void drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const;
+    // Magnifier glyph of the header search box (drawn, not typed: no font fallback involved).
+    void drawMagnifier(HDC dc, const RECT& r, COLORREF color) const;
+    // The one search prompt: a big drawn box that only focuses the real EDIT in the header
+    // (there is exactly one input field in the window, so the two can never fight).
+    void drawSearchPrompt(HDC dc, const RECT& r);
 
     // custom controls
     void addHit(const RECT& r, int cmd, int data = -1);
@@ -113,7 +141,29 @@ private:
     void drawVocabulary(HDC dc, const RECT& area);
     void drawHistory(HDC dc, const RECT& area);
     void drawSettings(HDC dc, const RECT& area);
+    void drawSearch(HDC dc, const RECT& area);
     void syncEdits();
+
+    // ---- 查词 page ----
+    // Runs a lookup on the text of the header box (trimmed, classified, handed to the
+    // Controller addressed to this window). Nothing happens on empty / too long input.
+    void submitSearch();
+    void startSearch(const std::wstring& raw);
+    // Puts the page in the state a fresh answer starts in: snapshot, dictionary books, 音标,
+    // 收藏 flag, empty body.
+    void prepareSearch(const Snapshot& snapshot);
+    // 英 / 美 音标 of the searched word: the phonetics table first, then the comprehensive
+    // book / dictionary.json (same rules as the popup's pronunciation row).
+    void refreshSearchPhonetics();
+    // 收藏 / 朗读 / 复制 / 网页搜索 / 重新查询 of the 查词 page.
+    void saveSearchWord();
+    void speakSearchWord(speech::Accent accent);
+    bool searchSpeaking(speech::Accent accent) const;
+    void copySearchAnswer();
+    void openSearchUrl(bool encyclopedia);
+    // The phase the page shows: a query that another lookup pushed off the worker is told as
+    // 已停止 instead of staying on 查询中 forever.
+    Phase searchPhaseNow() const;
 
     // interaction
     void goTo(HomeSection section);
@@ -149,9 +199,11 @@ private:
     Controller* controller_{};
     HomeHooks hooks_;
     dictionary::Lexicon lexicon_;
+    // 词典 card of the 查词 page: the same renderer the popup's 词典 area uses.
+    DictView dictView_;
 
     UINT dpi_{96};
-    HFONT fontBrand_{}, fontTitle_{}, fontHero_{}, fontCard_{}, fontBold_{}, fontBody_{}, fontSmall_{}, fontTiny_{};
+    HFONT fontBrand_{}, fontTitle_{}, fontHero_{}, fontCard_{}, fontLead_{}, fontBold_{}, fontBody_{}, fontSmall_{}, fontTiny_{};
     HBRUSH fieldBrush_{};
     COLORREF fieldBrushColor_{};
     Theme theme_{};
@@ -159,8 +211,11 @@ private:
 
     // child edits (real controls so IME / selection / clipboard behave natively)
     HWND editSearch_{}, editNote_{}, editSource_{}, editHotkey_{}, editHover_{}, editMini_{}, editTemp_{}, editIdle_{};
-    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rMini_{}, rTemp_{}, rIdle_{};
+    // 查词: the header search box, on screen in every section (the window's only lookup input).
+    HWND editQuery_{};
+    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rMini_{}, rTemp_{}, rIdle_{}, rQuery_{};
     bool showSearch_{}, showNote_{}, showSource_{}, showHotkey_{}, showHover_{}, showMini_{}, showTemp_{}, showIdle_{};
+    bool showQuery_{};
     bool idleEnabled_{};
     int focusedEdit_{};
 
@@ -199,12 +254,24 @@ private:
     ReadAloud pendingReadAloud_{ReadAloud::Click};
     std::wstring settingsError_;
     // 欧路词典 index (词源 + 综合): entry counts, only for the status line of the settings card.
-    dictionary::EudicIndex eudic_;
     int eudicEtymology_{};
     int eudicComprehensive_{};
     // 生词本详情 pronunciation: shared backend (Piper when bundled, else SAPI).
     std::shared_ptr<speech::Backend> speech_;
     speech::Accent vocabActiveAccent_{speech::Accent::Us};
+
+    // 查词 page. Kept across section switches: leaving the page and coming back shows the
+    // very same answer, and the stream keeps arriving while another section is on screen.
+    std::wstring searchText_;          // the query as it was cleaned and submitted
+    Snapshot searchSnapshot_{};
+    uint64_t searchId_{};              // generation of the query this page is showing
+    bool searchStarted_{};
+    Phase searchPhase_{Phase::Querying};
+    std::wstring searchBody_, searchError_;
+    long long searchTotalMs_{-1};
+    bool searchCacheHit_{};
+    bool searchSaved_{};               // already in the 生词本
+    std::wstring searchIpa_[2];        // 英 / 美 音标 of the headword
     // 高级 group of the settings page (sampling temperature), collapsed until opened.
     home::SettingsView settingsView_{};
     // A lookup has finished successfully at least once: the 怎么用 card folds away.
@@ -214,5 +281,6 @@ private:
     std::wstring flash_;
     bool flashError_{};
     ULONGLONG flashUntil_{};
+    bool testHook_{};
 };
 } // namespace reader::app

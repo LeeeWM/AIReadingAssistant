@@ -123,6 +123,115 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("loadMiniSize(&otherSizeW_, &otherSizeH_)", popup)
         self.assertIn("saveMiniSize(sizeW_, sizeH_)", popup)
 
+    def test_search_page_stage3_wiring(self):
+        # 阶段 3: 共享词典渲染 + 主界面查词（欧路式）+ 主界面同屏流式 AI 详解.
+        dict_view = (ROOT / "src/app/dict_view.h").read_text(encoding="utf-8")
+        dict_view_cpp = (ROOT / "src/app/dict_view.cpp").read_text(encoding="utf-8")
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        popup_h = (ROOT / "src/app/popup.h").read_text(encoding="utf-8")
+        home_h = (ROOT / "src/app/home_window.h").read_text(encoding="utf-8")
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        home_model = (ROOT / "src/app/home_model.cpp").read_text(encoding="utf-8")
+        controller_h = (ROOT / "src/app/controller.h").read_text(encoding="utf-8")
+        controller = (ROOT / "src/app/controller.cpp").read_text(encoding="utf-8")
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        # 共享词典渲染: one renderer for the 词源 / 综合 books, used by both windows.
+        for needle in ["class DictView", "struct DictLine", "struct DictArea", "DictBlockRule",
+                       "DictBlockTitle", "DictBlockLine", "drawLine", "drawTitle", "setWord",
+                       "gapBefore"]:
+            self.assertIn(needle, dict_view)
+        for needle in ["parseRichBody", "wrapRich", "runColor", "RichTone::Pos"]:
+            self.assertIn(needle, dict_view_cpp)
+        self.assertIn("dictView_", popup_h)
+        self.assertIn("DictView dictView_", (ROOT / "src/app/home_window.h").read_text(encoding="utf-8"))
+        self.assertIn("dictView_.layout(", popup)
+        self.assertIn("dictView_.drawLine(", popup)
+        self.assertIn("dictView_.layout(", home)
+        self.assertIn("dictView_.drawLine(", home)
+        self.assertIn("dictView_.setWord(", home)
+        # The one-off copies are gone from the popup: one wrapping/measuring code path only.
+        for stale in ["layoutDictEntry", "dictGapBefore", "dictCache_", "dictBlocks_", "fontDict_"]:
+            self.assertNotIn(stale, popup)
+            self.assertNotIn(stale, popup_h)
+        self.assertIn("src/app/dict_view.cpp", cmake)
+        self.assertEqual(cmake.count("src/app/dict_view.cpp"), 2, "app + popup_tests")
+
+        # Controller: a second observer, addressed per query.
+        for needle in ["setHomeNotify", "beginHomeSnapshot"]:
+            self.assertIn(needle, controller_h)
+        self.assertIn("setHomeNotify", controller)
+        self.assertIn("beginHomeSnapshot", controller)
+        self.assertIn("homeNotify_", controller_h)
+        self.assertIn("job.target", controller)
+        self.assertIn("post(new Update(u), target)", controller)
+        self.assertIn("post(new Update(u), job.target)", controller)
+
+        # 查词 page in the hub window.
+        self.assertIn("HomeSection { Overview = 0, Vocabulary = 1, History = 2, Settings = 3, Search = 4 }",
+                      home_h)
+        self.assertIn("{HomeSection::Search, CmdNavSearch", home)
+        self.assertIn("case 4: { // 查词: magnifier", home)
+        for needle in ["CmdNavSearch", "CmdSearchSubmit", "CmdSearchFocus", "CmdSearchSpeakUk",
+                       "CmdSearchSave", "CmdSearchCopy", "CmdSearchWeb", "CmdSearchWiki",
+                       "CmdSearchRetry", "CmdSearchStop", "CmdSearchLoad"]:
+            self.assertIn(needle, home_h)
+            self.assertIn(needle, home)
+        # The command ids are what scripts/home_search_shots.ps1 posts: keep the enum order.
+        self.assertIn("CmdNavSearch, CmdSearchSubmit, CmdSearchFocus,\n"
+                      "        CmdSearchSpeakUk, CmdSearchSpeakUs,\n"
+                      "        CmdSearchSave, CmdSearchCopy, CmdSearchWeb, CmdSearchWiki,\n"
+                      "        CmdSearchRetry, CmdSearchStop, CmdSearchLoad", home_h)
+        self.assertIn("kEditQuery = 309", home)
+        self.assertIn("输入单词、短语或句子", home)
+        self.assertIn("editQuery_", home_h)
+        self.assertIn("void drawSearch(HDC dc, const RECT& area)", home_h)
+        self.assertIn("void HomeWindow::drawSearch(HDC dc, const RECT& area)", home)
+        self.assertIn("case HomeSection::Search: drawSearch(dc, content); break;", home)
+        self.assertIn("case WM_APP_UPDATE:", home)
+        self.assertIn("onUpdate(*update)", home)
+        self.assertIn("void HomeWindow::onUpdate(const Update& update)", home)
+        self.assertIn("controller_->setHomeNotify(hwnd_)", home)
+        self.assertIn("setHomeNotify(nullptr)", home)
+        # 收藏 / 朗读 / 复制 / 重新查询 go through the same store and speech backend.
+        self.assertIn("addVocabulary", home)
+        self.assertIn("speech_->speak(searchText_", home)
+        self.assertIn("SetClipboardData", home)
+        self.assertIn("beginHomeSnapshot(searchSnapshot_)", home)
+        self.assertIn("manual(query, L\"\", {})", home)
+        # The header search box is the only lookup input; the prompt only focuses it.
+        self.assertIn("CmdSearchFocus", home)
+        self.assertIn("SetFocus(editQuery_)", home)
+        self.assertIn("drawSearchPrompt", home)
+        # IME: an open composition owns Enter, exactly like 迷你查词.
+        self.assertIn("imeComposing(h)", home)
+        self.assertIn("ImmGetCompositionStringW", home)
+        # 网页搜索 / 百科 open the default browser through the host hooks.
+        for needle in ["openWebSearch", "openEncyclopedia"]:
+            self.assertIn(needle, home_h)
+            self.assertIn(needle, main)
+        self.assertIn("home::webSearchUrl", main)
+        self.assertIn("home::webEncyclopediaUrl", main)
+        self.assertIn("ShellExecuteW", main)
+
+        # Pure helpers of the page live in home_model (covered by home_tests).
+        for needle in ["std::wstring searchQuery", "std::string searchModeKey",
+                       "bool searchLooksUpDictionary", "std::vector<AnswerRow> answerRows",
+                       "answerStatusText", "answerMetaText", "dictionaryEmptyNote",
+                       "percentEncode", "webSearchUrl", "webEncyclopediaUrl"]:
+            self.assertIn(needle, home_model)
+        # Browser URLs never go online from the app itself: they are opened, not fetched.
+        self.assertNotIn("WinHttp", home)
+        self.assertNotIn("winhttp", home)
+
+        # The test hook command path and the docs of this stage exist.
+        self.assertIn("enableTestHook", home_h)
+        self.assertIn("ReadingAssistant.HomeCmd", main)
+        self.assertTrue((ROOT / "scripts/home_search_shots.ps1").exists())
+        manual = (ROOT / "docs/user-manual.md").read_text(encoding="utf-8")
+        self.assertIn("查词", manual)
+
     def test_popup_copy_feedback(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
         self.assertIn("已复制解释", popup)

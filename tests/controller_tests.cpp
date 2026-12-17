@@ -44,6 +44,75 @@ size_t fileSize(const std::filesystem::path& path) {
 bool waitLog(const std::filesystem::path& path, size_t offset, const std::string& text, int timeoutMs = 6000) {
     return waitFor([&] { return readFromOffset(path, offset).find(text) != std::string::npos; }, timeoutMs);
 }
+
+// The two observers of a Controller (the popup and the hub window's 查词 page) as plain
+// windows: each collects the updates addressed to it and deletes them, exactly like the UI.
+// Only the test thread's message pump touches the counters, so no lock is needed.
+struct Collector {
+    int begins{};
+    int deltas{};
+    int phases{};
+    Phase lastPhase{};
+    std::wstring text;
+    bool sawPhase() const { return phases > 0; }
+};
+
+Collector* collectorOf(HWND hwnd) {
+    return reinterpret_cast<Collector*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+LRESULT CALLBACK collectorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return 1;
+    }
+    if (msg == WM_APP_UPDATE) {
+        auto* update = reinterpret_cast<Update*>(l);
+        if (Collector* c = collectorOf(hwnd); c && update) {
+            switch (update->kind) {
+            case UpdateKind::Begin: ++c->begins; break;
+            case UpdateKind::Delta: ++c->deltas; c->text += update->text; break;
+            case UpdateKind::Phase: ++c->phases; c->lastPhase = update->phase; break;
+            default: break;
+            }
+        }
+        delete update;                      // the receiver owns the update
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, w, l);
+}
+
+HWND createCollectorWindow(Collector* collector) {
+    static const wchar_t kClass[] = L"ReadingAssistantControllerTestObserver";
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+        wc.lpfnWndProc = &collectorProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = kClass;
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    return CreateWindowExW(0, kClass, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
+                           GetModuleHandleW(nullptr), collector);
+}
+
+// Pumps this thread's queue until `predicate` holds: the Controller answers with posted
+// messages, so a wait without a message loop would never see them.
+bool pumpUntil(const std::function<bool()>& predicate, int timeoutMs = 8000) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (Clock::now() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (predicate()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    return predicate();
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -437,6 +506,77 @@ int wmain(int argc, wchar_t** argv) {
             controller.beginSnapshot(snapshot);
             CHECK(waitLog(log, second, "query cache=hit"));
         }
+    }
+
+    // 阶段 3: two observers. The popup (notify) and the hub window's 查词 page (setHomeNotify)
+    // each receive the updates of the query they asked for, and nothing of the other's.
+    {
+        Collector popupSide, homeSide;
+        const HWND popupWin = createCollectorWindow(&popupSide);
+        const HWND homeWin = createCollectorWindow(&homeSide);
+        CHECK(popupWin && homeWin);
+        Controller controller(config, prompts, popupWin);
+        controller.setHomeNotify(homeWin);
+        // No result cache here: every lookup must really run and stream, so the update counts
+        // below are the stream of this query and not a cached answer.
+        CHECK(controller.store() && controller.store()->setCacheEnabled(false));
+        controller.warmup();
+        CHECK(waitState(controller, ModelState::Ready));
+        // Drain whatever the warmup posted, so the counters start clean.
+        pumpUntil([] { return false; }, 120);
+
+        // A 查词 lookup answers to the hub window only.
+        const size_t homeMark = fileSize(log);
+        controller.beginHomeSnapshot(snapshot);
+        CHECK(pumpUntil([&] { return homeSide.sawPhase(); }));
+        CHECK(homeSide.lastPhase == Phase::Done);
+        CHECK(homeSide.begins == 1);
+        CHECK(homeSide.deltas >= 1);
+        CHECK(!homeSide.text.empty());
+        CHECK(waitLog(log, homeMark, "query tpl="));
+        CHECK(popupSide.begins == 0 && popupSide.deltas == 0 && popupSide.phases == 0);
+
+        // A popup lookup (迷你查词 / 浮窗) answers to the popup only, and the hub window's
+        // counters do not move: a page that is showing its own answer is never overwritten.
+        const int homeBegins = homeSide.begins, homeDeltas = homeSide.deltas,
+                  homePhases = homeSide.phases;
+        controller.beginSnapshot(snapshot);
+        CHECK(pumpUntil([&] { return popupSide.sawPhase(); }));
+        CHECK(popupSide.lastPhase == Phase::Done);
+        CHECK(popupSide.begins == 1 && popupSide.deltas >= 1);
+        CHECK(homeSide.begins == homeBegins);
+        CHECK(homeSide.deltas == homeDeltas);
+        CHECK(homeSide.phases == homePhases);
+
+        // An explicit unload tells the window that owned the last query (the popup here).
+        const int popupPhases = popupSide.phases;
+        controller.requestUnload();
+        CHECK(pumpUntil([&] { return popupSide.phases > popupPhases; }));
+        CHECK(popupSide.lastPhase == Phase::Cancelled);
+        CHECK(homeSide.phases == homePhases);
+        CHECK(waitState(controller, ModelState::Stopped, 3000));
+
+        // … and a hub-window lookup owns the next generation: an unload is addressed to it.
+        controller.beginHomeSnapshot(snapshot);
+        CHECK(pumpUntil([&] { return homeSide.sawPhase() && homeSide.lastPhase == Phase::Done; }));
+        const int homePhasesNow = homeSide.phases;
+        const int popupPhasesNow = popupSide.phases;
+        controller.requestUnload();
+        CHECK(pumpUntil([&] { return homeSide.phases > homePhasesNow; }));
+        CHECK(homeSide.lastPhase == Phase::Cancelled);
+        CHECK(popupSide.phases == popupPhasesNow);
+        CHECK(waitState(controller, ModelState::Stopped, 3000));
+    }
+    {
+        // A hub-window lookup without an observer (the window was never created) still runs:
+        // the updates are dropped instead of piling up.
+        Controller controller(config, prompts, nullptr);
+        CHECK(controller.store() && controller.store()->setCacheEnabled(false));
+        const size_t mark = fileSize(log);
+        controller.setHomeNotify(nullptr);
+        controller.beginHomeSnapshot(snapshot);
+        CHECK(waitLog(log, mark, "query tpl="));
+        CHECK(waitLog(log, mark, "status=ok"));
     }
 
     clearFakeEnv();

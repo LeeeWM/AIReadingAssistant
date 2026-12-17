@@ -1,13 +1,16 @@
 #include "app/home_window.h"
 #include "app/config.h"
+#include "app/log.h"
 #include "core/selection.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <string_view>
 
@@ -29,6 +32,9 @@ constexpr UINT kEditIdle = 305;
 constexpr UINT kEditHover = 306;
 constexpr UINT kEditSource = 307;
 constexpr UINT kEditMini = 308;
+// 查词: the header search box.
+constexpr UINT kEditQuery = 309;
+constexpr wchar_t kSearchPrompt[] = L"输入单词、短语或句子";
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 #endif
@@ -40,6 +46,40 @@ std::wstring wideText(const std::string& value) {
 }
 std::string narrowText(const std::wstring& value) {
     try { return utf8(value); } catch (...) { return {}; }
+}
+std::wstring trimBlanks(const std::wstring& value) {
+    size_t a = 0, b = value.size();
+    auto blank = [](wchar_t c) {
+        return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == 0x3000;
+    };
+    while (a < b && blank(value[a])) ++a;
+    while (b > a && blank(value[b - 1])) --b;
+    return value.substr(a, b - a);
+}
+// True while an input method owns the keyboard in `edit`: the IME turns every key into
+// VK_PROCESSKEY while it is composing, and a composition that is still open (GCS_COMPSTR) means
+// Enter belongs to the candidate list, not to the lookup.
+bool imeComposing(HWND edit) {
+    if (edit && GetKeyState(VK_PROCESSKEY) < 0) return true;
+    if (!edit) return false;
+    const HIMC context = ImmGetContext(edit);
+    if (!context) return false;
+    const LONG bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, nullptr, 0);
+    ImmReleaseContext(edit, context);
+    return bytes > 0;
+}
+bool readClipboard(HWND owner, std::wstring* out) {
+    if (!out || !OpenClipboard(owner)) return false;
+    bool ok = false;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(data))) {
+            *out = text;
+            GlobalUnlock(data);
+            ok = true;
+        }
+    }
+    CloseClipboard();
+    return ok;
 }
 } // namespace
 
@@ -124,15 +164,23 @@ void HomeWindow::createFonts() {
     fontTitle_ = makeFont(20, 600);
     fontHero_ = makeFont(22, 700);
     fontCard_ = makeFont(15, 600);
+    // One size up from the body, in body colour: the focus row (本句义 / 译文) of an answer,
+    // exactly like the popup's focus row.
+    fontLead_ = makeFont(15, 400);
     fontBold_ = makeFont(14, 600);
     fontBody_ = makeFont(14, 400);
     fontSmall_ = makeFont(12, 400);
     fontTiny_ = makeFont(11, 400);
-    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_,
+                      editTemp_, editIdle_, editQuery_})
         if (edit) SendMessageW(edit, WM_SETFONT, WPARAM(fontBody_), TRUE);
+    // 词典 card: the shared renderer measures and wraps the books with its own fonts, at the
+    // same dpi as the window.
+    dictView_.setDpi(int(dpi_ ? dpi_ : 96));
 }
 void HomeWindow::destroyFonts() {
-    for (HFONT* f : {&fontBrand_, &fontTitle_, &fontHero_, &fontCard_, &fontBold_, &fontBody_, &fontSmall_, &fontTiny_}) {
+    for (HFONT* f : {&fontBrand_, &fontTitle_, &fontHero_, &fontCard_, &fontLead_, &fontBold_,
+                     &fontBody_, &fontSmall_, &fontTiny_}) {
         if (*f) { DeleteObject(*f); *f = nullptr; }
     }
 }
@@ -147,14 +195,14 @@ HomeWindow::Theme HomeWindow::readTheme() {
                 RGB(0x63, 0x72, 0x6D), RGB(0x9A, 0xA8, 0xA3), RGB(0x0B, 0x6B, 0x54),
                 RGB(0xDF, 0xF0, 0xE9), RGB(0xFF, 0xFF, 0xFF), RGB(0xF4, 0xF1, 0xE8),
                 RGB(0xDC, 0xD7, 0xCA), RGB(0xB3, 0x26, 0x1E), RGB(0xF8, 0xE3, 0xE1),
-                RGB(0x8A, 0x5A, 0x00), RGB(0x0B, 0x6B, 0x54)};
+                RGB(0x8A, 0x5A, 0x00), RGB(0x0B, 0x6B, 0x54), RGB(0x8A, 0x53, 0x2A)};
     }
     return {true, RGB(0x14, 0x1B, 0x19), RGB(0x0F, 0x16, 0x14), RGB(0x1C, 0x26, 0x24),
             RGB(0x24, 0x31, 0x2D), RGB(0x2C, 0x3B, 0x36), RGB(0xE8, 0xED, 0xE8),
             RGB(0x9F, 0xB1, 0xAC), RGB(0x6C, 0x7E, 0x79), RGB(0x7F, 0xD9, 0xBD),
             RGB(0x1E, 0x34, 0x2E), RGB(0x06, 0x23, 0x1B), RGB(0x11, 0x19, 0x17),
             RGB(0x2C, 0x3B, 0x36), RGB(0xF2, 0xB8, 0xB5), RGB(0x3A, 0x24, 0x22),
-            RGB(0xE8, 0xC0, 0x6A), RGB(0x7F, 0xD9, 0xBD)};
+            RGB(0xE8, 0xC0, 0x6A), RGB(0x7F, 0xD9, 0xBD), RGB(0xD9, 0xA8, 0x6A)};
 }
 
 COLORREF HomeWindow::mix(COLORREF a, COLORREF b, int percent) {
@@ -227,15 +275,38 @@ bool HomeWindow::create() {
     editMini_ = makeEdit(kEditMini, ES_LEFT);
     editTemp_ = makeEdit(kEditTemp, ES_LEFT);
     editIdle_ = makeEdit(kEditIdle, ES_LEFT | ES_NUMBER);
+    // 查词: the header search box, on screen in every section.
+    editQuery_ = makeEdit(kEditQuery, ES_LEFT);
     // Own placeholder painting (no comctl32 v6 manifest needed).
-    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_,
+                      editTemp_, editIdle_, editQuery_})
         if (edit) SetWindowSubclass(edit, &HomeWindow::editSubclass, 1, DWORD_PTR(this));
+    // Controller updates of a 查词 lookup come to this window; the popup keeps its own.
+    if (controller_) controller_->setHomeNotify(hwnd_);
     return editSearch_ && editNote_ && editSource_ && editHotkey_ && editHover_ && editMini_ &&
-           editTemp_ && editIdle_;
+           editTemp_ && editIdle_ && editQuery_;
 }
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
     auto* self = reinterpret_cast<HomeWindow*>(ref);
+    // 查词 box: Enter submits, Esc clears (and closes the window once there is nothing to
+    // clear). An input method that is still composing a word owns Enter: 组词 → Enter picks
+    // the candidate, a second Enter submits — the same rule 迷你查词 follows.
+    if (self && h == self->editQuery_ && msg == WM_KEYDOWN) {
+        if (w == VK_RETURN) {
+            if (!imeComposing(h)) self->submitSearch();
+            return 0;
+        }
+        if (w == VK_ESCAPE) {
+            if (GetWindowTextLengthW(h) > 0) {
+                SetWindowTextW(h, L"");
+                InvalidateRect(self->hwnd_, nullptr, FALSE);
+            } else if (self->hwnd_) {
+                PostMessageW(self->hwnd_, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
+            return 0;
+        }
+    }
     if (msg == WM_PAINT) {
         const LRESULT result = DefSubclassProc(h, msg, w, l);
         if (self && GetWindowTextLengthW(h) == 0) {
@@ -244,7 +315,9 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
             const bool source = h == self->editSource_;
             const bool hover = h == self->editHover_;
             const bool mini = h == self->editMini_;
+            const bool query = h == self->editQuery_;
             const wchar_t* hint = search ? L"搜索单词或释义"
+                               : query  ? kSearchPrompt
                                : note   ? L"写点笔记，例如记忆方法或例句"
                                : source ? L"可选，例如书名、文章或课程名"
                                : hover  ? L"留空即共用主快捷键"
@@ -310,10 +383,19 @@ void HomeWindow::refreshData() {
     }
     if (hooks_.loadSettings) settingsCurrent_ = hooks_.loadSettings();
     // 欧路词典 index: only its two entry counts are needed here (status line of the card).
-    if (!eudic_.loaded()) eudic_.open(dictionary::EudicIndex::defaultPath());
-    eudicEtymology_ = eudic_.entryCount(dictionary::EudicSource::Etymology);
-    eudicComprehensive_ = eudic_.entryCount(dictionary::EudicSource::Comprehensive);
+    // The index instance is the 查词 page's one (DictView), opened on first use.
+    auto& index = dictView_.index();
+    eudicEtymology_ = index.entryCount(dictionary::EudicSource::Etymology);
+    eudicComprehensive_ = index.entryCount(dictionary::EudicSource::Comprehensive);
     applySearchFilter();
+    // 查词 page: a word saved from the popup or deleted here flips the 收藏 button of the page.
+    if (searchStarted_) {
+        searchSaved_ = false;
+        const std::string selected = narrowText(searchText_);
+        for (const auto& entry : vocab_) {
+            if (entry.selected == selected) { searchSaved_ = true; break; }
+        }
+    }
     if (vocabSel_ >= int(vocab_.size())) vocabSel_ = vocab_.empty() ? -1 : int(vocab_.size()) - 1;
     if (vocabSel_ < 0 && !vocab_.empty()) vocabSel_ = int(filtered_.empty() ? 0 : filtered_.front());
     if (historySel_ >= int(history_.size())) historySel_ = history_.empty() ? -1 : int(history_.size()) - 1;
@@ -373,6 +455,13 @@ int HomeWindow::textWidth(HDC dc, HFONT font, const std::wstring& value) const {
     GetTextExtentPoint32W(dc, value.c_str(), int(value.size()), &size);
     SelectObject(dc, old);
     return int(size.cx);
+}
+int HomeWindow::lineHeight(HDC dc, HFONT font) const {
+    const HGDIOBJ old = SelectObject(dc, font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    return tm.tmHeight + tm.tmExternalLeading;
 }
 int HomeWindow::wrappedHeight(HDC dc, HFONT font, const std::wstring& value, int width) const {
     if (value.empty()) return 0;
@@ -456,8 +545,43 @@ void HomeWindow::drawNavIcon(HDC dc, int kind, int cx, int cy, COLORREF color) c
         circle(dc, cx - sc(2), cy + sc(4), sc(3), color);
         break;
     }
+    case 4: { // 查词: magnifier
+        drawMagnifier(dc, RECT{cx - sc(9), cy - sc(9), cx + sc(9), cy + sc(9)}, color);
+        break;
+    }
     default: break;
     }
+}
+
+// Magnifier glyph: one ring and one handle, drawn so no font fallback is involved.
+void HomeWindow::drawMagnifier(HDC dc, const RECT& r, COLORREF color) const {
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const int radius = std::max(sc(3), int(std::min(r.right - r.left, r.bottom - r.top)) / 3);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(2)), color);
+    const HGDIOBJ oldPen = SelectObject(dc, pen);
+    const HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, cx - radius, cy - radius, cx + radius + 1, cy + radius + 1);
+    MoveToEx(dc, cx + radius - sc(1), cy + radius - sc(1), nullptr);
+    LineTo(dc, cx + radius + sc(4), cy + radius + sc(4));
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+// The one search prompt on the 概览 page (and in the empty 查词 page): it looks like a search
+// field but is only a click target that focuses the real EDIT in the header, so the window
+// never has two input fields that could disagree.
+void HomeWindow::drawSearchPrompt(HDC dc, const RECT& r) {
+    const bool hover = mouseInside_ && PtInRect(&r, mouse_);
+    roundBox(dc, r, sc(12), hover ? theme_.hover : theme_.field, hover ? theme_.accent : theme_.fieldBorder);
+    const RECT glyph{r.left + sc(14), r.top + (r.bottom - r.top) / 2 - sc(10),
+                     r.left + sc(14) + sc(20), r.top + (r.bottom - r.top) / 2 + sc(10)};
+    drawMagnifier(dc, glyph, hover ? theme_.accent : theme_.muted);
+    text(dc, fontBody_, kSearchPrompt, RECT{glyph.right + sc(12), r.top, r.right - sc(96), r.bottom},
+         theme_.faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    text(dc, fontSmall_, L"回车查词", RECT{r.right - sc(88), r.top, r.right - sc(16), r.bottom},
+         hover ? theme_.accent : theme_.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    addHit(r, CmdSearchFocus);
 }
 void HomeWindow::drawEmptyState(HDC dc, const RECT& view, const std::wstring& title, const std::wstring& hint) const {
     const int cx = (view.left + view.right) / 2;
@@ -553,8 +677,9 @@ void HomeWindow::paint(HDC target) {
     if (!fieldBrush_) { fieldBrush_ = CreateSolidBrush(theme_.field); fieldBrushColor_ = theme_.field; }
     hits_.clear();
     showSearch_ = showNote_ = showSource_ = showHotkey_ = showHover_ = showMini_ = showTemp_ = showIdle_ = false;
+    showQuery_ = false;
     idleEnabled_ = true;
-    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rMini_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
+    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rMini_ = rTemp_ = rIdle_ = rQuery_ = RECT{0, 0, 0, 0};
     listView_ = detailView_ = RECT{0, 0, 0, 0};
     for (int i = 0; i < ScrollAreaCount; ++i) { thumb_[i] = track_[i] = RECT{0, 0, 0, 0}; }
 
@@ -569,6 +694,7 @@ void HomeWindow::paint(HDC target) {
     case HomeSection::Vocabulary: drawVocabulary(dc, content); break;
     case HomeSection::History: drawHistory(dc, content); break;
     case HomeSection::Settings: drawSettings(dc, content); break;
+    case HomeSection::Search: drawSearch(dc, content); break;
     case HomeSection::Overview:
     default: drawOverview(dc, content); break;
     }
@@ -598,6 +724,7 @@ void HomeWindow::syncEdits() {
         }
     };
     sync(editSearch_, rSearch_, showSearch_, true);
+    sync(editQuery_, rQuery_, showQuery_, true);
     sync(editNote_, rNote_, showNote_, true);
     sync(editSource_, rSource_, showSource_, true);
     sync(editHotkey_, rHotkey_, showHotkey_, true);
@@ -618,6 +745,7 @@ void HomeWindow::drawSidebar(HDC dc, const RECT& side) {
     struct NavItem { HomeSection section; int cmd; const wchar_t* label; int icon; };
     const NavItem nav[] = {
         {HomeSection::Overview, CmdNavOverview, L"概览", 0},
+        {HomeSection::Search, CmdNavSearch, L"查词", 4},
         {HomeSection::Vocabulary, CmdNavVocabulary, L"生词本", 1},
         {HomeSection::History, CmdNavHistory, L"历史", 2},
         {HomeSection::Settings, CmdNavSettings, L"设置", 3},
@@ -668,6 +796,7 @@ void HomeWindow::drawHeader(HDC dc, const RECT& content) {
     const wchar_t* title = L"概览";
     const wchar_t* subtitle = L"本地推理，不联网、不保存阅读正文";
     switch (section_) {
+    case HomeSection::Search: title = L"查词"; subtitle = L"AI 详解与离线词典同屏显示"; break;
     case HomeSection::Vocabulary: title = L"生词本"; subtitle = L"收藏过的词与短语，可写备注、导出 CSV"; break;
     case HomeSection::History: title = L"历史"; subtitle = L"按需开启，默认不保存查询历史"; break;
     case HomeSection::Settings: title = L"设置"; subtitle = L"快捷键、生成参数与模型运行方式"; break;
@@ -675,14 +804,31 @@ void HomeWindow::drawHeader(HDC dc, const RECT& content) {
     default: break;
     }
     const int x = content.left + sc(kPad);
-    text(dc, fontTitle_, title, RECT{x, sc(20), content.right - sc(120), sc(52)}, theme_.ink,
+    // 查词: one permanent search box in every section. It is a real EDIT child (IME, selection
+    // and clipboard behave natively) and the window's only lookup input; the big prompt on the
+    // 概览 page only focuses it.
+    const int boxTop = sc(34), boxH = sc(36);
+    const int boxRight = content.right - sc(kPad);
+    const RECT box{boxRight - sc(300), boxTop, boxRight, boxTop + boxH};
+    fieldBox(dc, box, focusedEdit_ == kEditQuery);
+    const RECT glyph{box.right - sc(36), box.top + sc(4), box.right - sc(4), box.bottom - sc(4)};
+    rQuery_ = RECT{box.left + sc(12), box.top + sc(7), glyph.left - sc(2), box.bottom - sc(6)};
+    showQuery_ = true;
+    const bool glyphHot = mouseInside_ && PtInRect(&glyph, mouse_);
+    drawMagnifier(dc, glyph, glyphHot ? theme_.accent : theme_.muted);
+    addHit(glyph, CmdSearchSubmit);
+
+    const int textRight = box.left - sc(16);
+    text(dc, fontTitle_, title, RECT{x, sc(20), textRight, sc(52)}, theme_.ink,
          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    text(dc, fontSmall_, subtitle, RECT{x, sc(52), content.right - sc(120), sc(70)}, theme_.muted,
+    // A transient notice takes the subtitle's place for a moment instead of competing for
+    // room with the search box right beside it.
+    const bool flashing = section_ != HomeSection::Settings && !flash_.empty() &&
+                          GetTickCount64() < flashUntil_;
+    text(dc, flashing ? fontBold_ : fontSmall_, flashing ? flash_ : subtitle,
+         RECT{x, sc(52), textRight, sc(70)},
+         flashing ? (flashError_ ? theme_.danger : theme_.accent) : theme_.muted,
          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    if (section_ != HomeSection::Settings && !flash_.empty() && GetTickCount64() < flashUntil_) {
-        text(dc, fontSmall_, flash_, RECT{content.right - sc(400), sc(52), content.right - sc(110), sc(70)},
-             flashError_ ? theme_.danger : theme_.accent, DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
 }
 
 void HomeWindow::drawWindowButtons(HDC dc, const RECT& client) {
@@ -711,6 +857,10 @@ void HomeWindow::drawWindowButtons(HDC dc, const RECT& client) {
 void HomeWindow::drawOverview(HDC dc, const RECT& area) {
     const int x = area.left + sc(kPad), right = area.right - sc(kPad), cw = right - x;
     int y = area.top + sc(kHeaderH);
+
+    // --- 查词入口: a search-shaped prompt that focuses the real EDIT in the header ---
+    drawSearchPrompt(dc, RECT{x, y, right, y + sc(52)});
+    y += sc(52) + sc(kGap);
 
     // --- service card ---
     const int cardH = sc(112);
@@ -756,7 +906,7 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
         addHit(r, cmd);
     };
     tile(tiles[0], L"生词本", std::to_wstring(vocab_.size()),
-         vocab_.empty() ? std::wstring(L"划词后点「收藏」") : std::wstring(L"查看全部 ›"),
+         vocab_.empty() ? std::wstring(L"查词或划词后收藏") : std::wstring(L"查看全部 ›"),
          fontHero_, theme_.ink, CmdNavVocabulary);
     tile(tiles[1], L"查询历史",
          storeSettings_.historyEnabled ? std::to_wstring(history_.size()) : std::wstring(L"—"),
@@ -805,23 +955,35 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
     const int ry = rowBottom + sc(kGap);
     const int bottom = area.bottom - sc(kPad);
     if (bottom - ry >= sc(92)) {
-        const RECT c4{x, ry, right, bottom};
+        // The card is only as tall as what it holds (a single empty-state line, or up to five
+        // rows) and never runs past the window: no tall empty box under two saved words.
+        const int rowCount = std::min(int(vocab_.size()), 5);
+        const int wanted = vocab_.empty() ? sc(96) : sc(40) + rowCount * sc(36) + sc(16);
+        const RECT c4{x, ry, right, std::min(bottom, ry + wanted)};
         card(dc, c4);
-        text(dc, fontCard_, L"最近收藏", RECT{x + sc(22), c4.top + sc(12), right - sc(20), c4.top + sc(34)},
+        text(dc, fontCard_, L"最近收藏", RECT{x + sc(22), c4.top + sc(12), right - sc(120), c4.top + sc(34)},
              theme_.ink, DT_LEFT | DT_SINGLELINE);
+        if (!vocab_.empty()) {
+            const RECT all{right - sc(104), c4.top + sc(10), right - sc(22), c4.top + sc(36)};
+            const bool hot = mouseInside_ && PtInRect(&all, mouse_);
+            text(dc, fontSmall_, L"查看全部 ›", all, hot ? theme_.accent : theme_.muted,
+                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            addHit(all, CmdNavVocabulary);
+        }
         if (vocab_.empty()) {
-            text(dc, fontSmall_, L"还没有收藏。划词后在浮窗里点「收藏」，就会出现在这里。",
-                 RECT{x + sc(22), c4.top + sc(44), right - sc(22), c4.top + sc(66)},
+            text(dc, fontSmall_, L"还没有收藏。查词时点「收藏」，就会出现在这里。",
+                 RECT{x + sc(22), c4.top + sc(46), right - sc(22), c4.top + sc(68)},
                  theme_.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
-            int rowY = c4.top + sc(42);
-            const int rowH = sc(34);
-            for (int i = 0; i < int(vocab_.size()) && i < 4; ++i) {
-                if (rowY + rowH > c4.bottom - sc(6)) break;
+            int rowY = c4.top + sc(40);
+            const int rowH = sc(36);
+            for (int i = 0; i < int(vocab_.size()) && i < 5; ++i) {
+                if (rowY + rowH > c4.bottom - sc(8)) break;
                 const RECT r{x + sc(12), rowY, right - sc(12), rowY + rowH};
                 const bool hover = mouseInside_ && PtInRect(&r, mouse_);
                 if (hover) roundBox(dc, r, sc(8), theme_.hover, theme_.hover);
                 const auto& e = vocab_[size_t(i)];
+                if (i) line(dc, r.left + sc(10), r.top, r.right - sc(10), r.top, theme_.border, 1);
                 text(dc, fontBold_, wideText(e.selected), RECT{r.left + sc(10), r.top, r.left + sc(170), r.bottom},
                      theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 text(dc, fontSmall_, home::firstLine(e.answer), RECT{r.left + sc(176), r.top, r.right - sc(10), r.bottom},
@@ -1398,6 +1560,259 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
+// 查词 page: 大词头 + 音标/朗读 chips + 收藏/复制/网页搜索/百科, then the AI 详解 card (streaming
+// in place) and the 词典 card (the shared DictView of the 欧路 books). The page scrolls as a
+// whole; its state lives in members, so leaving the section and coming back shows the same
+// answer, and a stream that is still running keeps filling in.
+void HomeWindow::drawSearch(HDC dc, const RECT& area) {
+    const int x = area.left + sc(kPad), right = area.right - sc(kPad), cw = right - x;
+    const int bandTop = area.top + sc(kHeaderH);
+    const int bandBottom = area.bottom - sc(8);
+    const size_t hitsBefore = hits_.size();
+    const int savedDc = SaveDC(dc);
+    IntersectClipRect(dc, area.left, bandTop, area.right, bandBottom);
+
+    // Nothing looked up yet: the same prompt as the 概览 page and one line of help.
+    if (!searchStarted_) {
+        maxScroll_[ScrollSearch] = 0;
+        scroll_[ScrollSearch] = 0;
+        drawSearchPrompt(dc, RECT{x, bandTop + sc(14), right, bandTop + sc(14) + sc(52)});
+        text(dc, fontBody_, L"在上方输入单词、短语或句子，回车同屏看 AI 详解与离线词典释义。",
+             RECT{x, bandTop + sc(82), right, bandTop + sc(106)}, theme_.muted,
+             DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        RestoreDC(dc, savedDc);
+        return;
+    }
+
+    int y = bandTop + sc(4) - clampedScroll(ScrollSearch);
+
+    // ---- 大词头 + 模式 chip ----
+    {
+        const std::wstring modeName = home::searchModeLabel(searchText_);
+        const int chipW = textWidth(dc, fontTiny_, modeName) + sc(14);
+        const int headRight = right - chipW - sc(12);
+        const int textW = headRight - x;
+        const bool singleLine = textWidth(dc, fontHero_, searchText_) <= textW;
+        const int headH = singleLine ? sc(36) : std::max(sc(36), wrappedHeight(dc, fontHero_, searchText_, textW));
+        text(dc, fontHero_, searchText_, RECT{x, y, headRight, y + headH}, theme_.accent,
+             (singleLine ? (DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS) : (DT_LEFT | DT_WORDBREAK)));
+        chip(dc, right - chipW, y + sc(8), modeName, theme_.accentSoft, theme_.accent);
+        y += headH + sc(8);
+    }
+
+    // ---- 英 / 美 音标 chips and the actions of this word ----
+    {
+        const int phonH = sc(30);
+        const int btnH = sc(32);
+        const int btnGap = sc(8);
+        // A passage is never read out: only 单词 / 短语 get the two accent chips, the same rule
+        // the popup's pronunciation row follows.
+        const bool spoken = searchSnapshot_.mode == Mode::Word || searchSnapshot_.mode == Mode::Phrase;
+        const wchar_t* accentLabels[2] = {L"英", L"美"};
+        int chipTotal = spoken ? sc(14) : 0;
+        if (spoken) {
+            for (int i = 0; i < 2; ++i) {
+                const bool hasIpa = !searchIpa_[i].empty();
+                chipTotal += sc(4) + textWidth(dc, fontBold_, accentLabels[i]) + sc(6) +
+                             (hasIpa ? textWidth(dc, fontBody_, searchIpa_[i]) + sc(8) : 0) + sc(20) +
+                             sc(6) + sc(12);
+            }
+        }
+        const bool canSave = controller_ && controller_->store() && !searchBody_.empty();
+        struct Action { const wchar_t* label; int cmd; bool enabled; bool primary; };
+        const Action actions[4] = {
+            {searchSaved_ ? L"已收藏" : L"收藏", CmdSearchSave, canSave && !searchSaved_, !searchSaved_ && canSave},
+            {L"复制", CmdSearchCopy, !searchBody_.empty(), false},
+            {L"网页搜索", CmdSearchWeb, true, false},
+            {L"百科", CmdSearchWiki, true, false},
+        };
+        int actionsW = 0;
+        for (const auto& a : actions) actionsW += textWidth(dc, fontBold_, a.label) + sc(28) + btnGap;
+        actionsW -= btnGap;
+        const bool oneRow = chipTotal + sc(16) + actionsW <= cw;
+
+        const int avail = oneRow ? std::max(sc(120), cw - actionsW - sc(16)) : cw;
+        const int half = std::max(sc(80), (avail - sc(12)) / 2);
+        int px = x;
+        for (int i = 0; spoken && i < 2; ++i) {
+            const speech::Accent accent = i == 0 ? speech::Accent::Uk : speech::Accent::Us;
+            const bool reading = searchSpeaking(accent);
+            const bool hasIpa = !searchIpa_[i].empty();
+            const int labelW = textWidth(dc, fontBold_, accentLabels[i]);
+            const int speakerW = sc(20);
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(4));
+            const int ipaW = hasIpa ? std::min(textWidth(dc, fontBody_, searchIpa_[i]), room) : 0;
+            const int chipW = sc(4) + labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(6);
+            const RECT accentRect{px, y, px + chipW, y + phonH};
+            const bool hover = mouseInside_ && PtInRect(&accentRect, mouse_);
+            if (hover || reading) roundBox(dc, accentRect, sc(8), theme_.hover, theme_.hover);
+            int cx = accentRect.left + sc(4);
+            text(dc, fontBold_, accentLabels[i], RECT{cx, accentRect.top, cx + labelW, accentRect.bottom},
+                 reading ? theme_.accent : theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            cx += labelW + sc(6);
+            if (ipaW > 0) {
+                text(dc, fontBody_, searchIpa_[i], RECT{cx, accentRect.top, cx + ipaW, accentRect.bottom},
+                     theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                cx += ipaW + sc(8);
+            }
+            const RECT sp{cx, accentRect.top + (phonH - sc(18)) / 2, cx + speakerW,
+                          accentRect.top + (phonH - sc(18)) / 2 + sc(18)};
+            drawSpeaker(dc, sp, reading ? theme_.accent : (hover ? theme_.ink : theme_.muted), reading);
+            addHit(accentRect, i == 0 ? CmdSearchSpeakUk : CmdSearchSpeakUs);
+            px += chipW + sc(12);
+        }
+        const int actionTop = oneRow ? y + (phonH - btnH) / 2 : y + phonH + sc(10);
+        int ax = oneRow ? right - actionsW : x;
+        for (const auto& a : actions) {
+            const int w = textWidth(dc, fontBold_, a.label) + sc(28);
+            button(dc, RECT{ax, actionTop, ax + w, actionTop + btnH}, a.label, a.cmd,
+                   a.primary ? BtnPrimary : BtnSecondary, a.enabled);
+            ax += w + btnGap;
+        }
+        y = (oneRow ? y + std::max(phonH, btnH) : actionTop + btnH) + sc(14);
+    }
+    line(dc, x, y, right, y, theme_.border, 1);
+    y += sc(16);
+
+    // ---- AI 详解 card ----
+    {
+        const int cardPad = sc(20);
+        const int innerX = x + cardPad, innerR = right - cardPad, innerW = innerR - innerX;
+        const int btnH = sc(32), headLineH = sc(22);
+        const Phase phase = searchPhaseNow();
+        const bool busy = phase == Phase::Querying || phase == Phase::LoadingModel;
+        const std::wstring status = home::answerStatusText(phase, !searchBody_.empty(), searchError_);
+        const auto rows = home::answerRows(searchBody_, searchSnapshot_.mode);
+        // The label column is as wide as the widest label of the mode, so every value starts at
+        // the same x and the stream never makes the text jump sideways.
+        int labelIndent = 0;
+        if (!rows.empty() && !rows.front().label.empty()) {
+            for (const auto& label : resultLabels(searchSnapshot_.mode).labels)
+                labelIndent = std::max(labelIndent, textWidth(dc, fontBody_, label + L"："));
+            labelIndent = std::min(labelIndent + sc(6), innerW / 3);
+        }
+        std::vector<int> heights;
+        heights.reserve(rows.size());
+        int rowsH = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            const HFONT font = row.focus ? fontLead_ : fontBody_;
+            const int indent = row.label.empty() ? 0 : labelIndent;
+            const int h = std::max(wrappedHeight(dc, font, row.text, innerW - indent),
+                                   row.label.empty() ? 0 : lineHeight(dc, fontBody_));
+            heights.push_back(h);
+            rowsH += h + (i + 1 < rows.size() ? sc(9) : 0);
+        }
+        const int statusH = status.empty() ? 0 : wrappedHeight(dc, fontBody_, status, innerW);
+        int contentH = rowsH + (rowsH > 0 && statusH > 0 ? sc(10) : 0) + statusH;
+        const wchar_t* fallback = nullptr;
+        if (contentH == 0) {
+            fallback = L"（没有返回内容）";
+            contentH = lineHeight(dc, fontBody_);
+        }
+        const int cardH = cardPad + headLineH + sc(10) + contentH + sc(14) + btnH + cardPad;
+        const RECT cardR{x, y, right, y + cardH};
+        card(dc, cardR);
+        int cy = y + cardPad;
+        text(dc, fontCard_, L"AI 详解", RECT{innerX, cy, innerX + sc(160), cy + headLineH}, theme_.ink,
+             DT_LEFT | DT_SINGLELINE);
+        const std::wstring meta = home::answerMetaText(searchTotalMs_, searchCacheHit_);
+        if (!meta.empty())
+            text(dc, fontTiny_, meta, RECT{innerR - sc(220), cy + sc(4), innerR, cy + headLineH},
+                 theme_.faint, DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        cy += headLineH + sc(10);
+        if (fallback) {
+            text(dc, fontBody_, fallback, RECT{innerX, cy, innerR, cy + contentH}, theme_.faint,
+                 DT_LEFT | DT_SINGLELINE);
+            cy += contentH;
+        }
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            const HFONT font = row.focus ? fontLead_ : fontBody_;
+            const COLORREF color = row.label.empty() || row.focus ? theme_.ink : theme_.muted;
+            if (!row.label.empty())
+                text(dc, fontBody_, row.label, RECT{innerX, cy, innerX + labelIndent, cy + heights[i]},
+                     theme_.muted, DT_LEFT | DT_TOP | DT_END_ELLIPSIS);
+            const int left = innerX + (row.label.empty() ? 0 : labelIndent);
+            text(dc, font, row.text, RECT{left, cy, innerR, cy + heights[i]}, color, DT_WORDBREAK);
+            cy += heights[i] + sc(9);
+        }
+        if (statusH > 0) {
+            COLORREF color = theme_.muted;
+            if (phase == Phase::Error || phase == Phase::NeedsLoad) color = theme_.danger;
+            else if (phase == Phase::Cancelled || phase == Phase::Truncated) color = theme_.warn;
+            if (rowsH > 0) cy += sc(1);
+            text(dc, fontBody_, status, RECT{innerX, cy, innerR, cy + statusH}, color, DT_WORDBREAK);
+        }
+        // One primary button per state, always in the same place at the bottom right of the card.
+        const wchar_t* primaryLabel = L"重新查询";
+        int primaryCmd = CmdSearchRetry;
+        if (busy) { primaryLabel = L"停止"; primaryCmd = CmdSearchStop; }
+        else if (phase == Phase::NeedsLoad) { primaryLabel = L"加载模型"; primaryCmd = CmdSearchLoad; }
+        else if (phase == Phase::Error || phase == Phase::Cancelled || phase == Phase::Truncated) {
+            primaryLabel = L"重试";
+            primaryCmd = CmdSearchRetry;
+        }
+        const int pw = textWidth(dc, fontBold_, primaryLabel) + sc(30);
+        button(dc, RECT{innerR - pw, cardR.bottom - cardPad - btnH, innerR, cardR.bottom - cardPad},
+               primaryLabel, primaryCmd, BtnPrimary, controller_ != nullptr);
+        y = cardR.bottom + sc(kGap);
+    }
+
+    // ---- 词典 card ----
+    {
+        const int cardPad = sc(20);
+        const int innerX = x + cardPad, innerR = right - cardPad, innerW = innerR - innerX;
+        const int headLineH = sc(22);
+        const bool word = home::searchLooksUpDictionary(searchText_);
+        const DictArea& dictArea = dictView_.layout(dc, innerW);
+        const bool haveDict = word && !dictArea.blocks.empty();
+        const std::wstring note = home::dictionaryEmptyNote(searchText_, searchSnapshot_.mode);
+        const int noteH = haveDict ? 0 : wrappedHeight(dc, fontBody_, note, innerW);
+        const int bodyH = haveDict ? dictArea.height : std::max(noteH, lineHeight(dc, fontBody_));
+        const int dictH = cardPad + headLineH + sc(10) + bodyH + cardPad;
+        const RECT dictR{x, y, right, y + dictH};
+        card(dc, dictR);
+        int dy = y + cardPad;
+        text(dc, fontCard_, L"词典", RECT{innerX, dy, innerX + sc(160), dy + headLineH}, theme_.ink,
+             DT_LEFT | DT_SINGLELINE);
+        dy += headLineH + sc(10);
+        if (haveDict) {
+            for (const auto& block : dictArea.blocks) {
+                const int top = dy + block.top, bottom = dy + block.bottom;
+                switch (block.kind) {
+                case DictBlockRule:
+                    line(dc, innerX, top, innerR, top, theme_.border, 1);
+                    break;
+                case DictBlockTitle:
+                    dictView_.drawTitle(dc, block.text, RECT{innerX, top, innerR, bottom}, theme_.accent);
+                    break;
+                default:
+                    if (block.line >= 0 && block.line < int(dictArea.lines.size()))
+                        dictView_.drawLine(dc, dictArea.lines[size_t(block.line)], innerX, top, innerR,
+                                           theme_.ink, theme_.muted, theme_.dictPos);
+                    break;
+                }
+            }
+        } else {
+            text(dc, fontBody_, note, RECT{innerX, dy, innerR, dy + noteH}, theme_.muted, DT_WORDBREAK);
+        }
+        y = dictR.bottom + sc(kPad);
+    }
+
+    const int contentEnd = y;
+    RestoreDC(dc, savedDc);
+    drawScrollbar(dc, ScrollSearch, RECT{right + sc(6), bandTop, right + sc(14), bandBottom},
+                  bandBottom - bandTop, contentEnd - bandTop);
+    // Buttons that scrolled out of sight are not clickable (everything before hitsBefore — the
+    // sidebar, the header, the window buttons — is untouched).
+    hits_.erase(std::remove_if(hits_.begin() + std::ptrdiff_t(hitsBefore), hits_.end(),
+                               [&](const Hit& h) {
+                                   return h.r.bottom <= bandTop || h.r.top >= bandBottom;
+                               }),
+                hits_.end());
+}
+
 // ---------- interaction ----------
 
 std::wstring HomeWindow::editText(HWND edit) const {
@@ -1408,6 +1823,216 @@ std::wstring HomeWindow::editText(HWND edit) const {
     GetWindowTextW(edit, value.data(), n + 1);
     value.resize(size_t(n));
     return value;
+}
+
+// ---------- 查词 ----------
+
+// Enter in the header box / the magnifier: looks the typed text up in the 查词 page.
+void HomeWindow::submitSearch() { startSearch(editText(editQuery_)); }
+
+void HomeWindow::startSearch(const std::wstring& raw) {
+    const std::wstring query = home::searchQuery(raw);
+    if (query.empty()) {
+        flash(L"先输入要查的内容", true);
+        return;
+    }
+    // The same validation the 迷你查词 input row uses (空 / 过长 / 非法字符 come back with an
+    // issue); a word, a phrase and a whole sentence are classified by classify() alone.
+    Selection result = manual(query, L"", {});
+    if (!result) {
+        flash(std::wstring(describe(result.issue)), true);
+        return;
+    }
+    if (section_ != HomeSection::Search) {
+        section_ = HomeSection::Search;
+        refreshData();
+        hoverHit_ = -1;
+        pressed_ = false;
+        dragArea_ = ScrollNone;
+    }
+    scroll_[ScrollSearch] = 0;
+    searchText_ = query;
+    prepareSearch(result.snapshot);
+    logEvent(L"home lookup mode=" + wideText(home::searchModeKey(query)));
+    searchId_ = controller_ ? controller_->beginHomeSnapshot(searchSnapshot_) : 0;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Puts the page in the state a fresh answer starts in. Called when a lookup is submitted and
+// again when the Controller answers with Begin, so the two can never disagree.
+void HomeWindow::prepareSearch(const Snapshot& snapshot) {
+    searchSnapshot_ = snapshot;
+    searchStarted_ = true;
+    searchPhase_ = Phase::Querying;
+    searchBody_.clear();
+    searchError_.clear();
+    searchTotalMs_ = -1;
+    searchCacheHit_ = false;
+    // 词典 card: word / phrase only (a sentence has no headword), same rule as the popup.
+    const bool word = searchSnapshot_.mode == Mode::Word || searchSnapshot_.mode == Mode::Phrase;
+    if (word) dictView_.setWord(searchText_);
+    else dictView_.clear();
+    refreshSearchPhonetics();
+    // 收藏 star: is this word already in the 生词本?
+    searchSaved_ = false;
+    const std::string selected = narrowText(searchText_);
+    for (const auto& entry : vocab_) {
+        if (entry.selected == selected) { searchSaved_ = true; break; }
+    }
+}
+
+void HomeWindow::refreshSearchPhonetics() {
+    searchIpa_[0].clear();
+    searchIpa_[1].clear();
+    if (searchText_.empty()) return;
+    if (searchSnapshot_.mode != Mode::Word && searchSnapshot_.mode != Mode::Phrase) return;
+    // 英式 / 美式 音标: the phonetics table first, then the single IPA the comprehensive book
+    // (or dictionary.json) prints, split on ';' — the same fallback chain the popup uses.
+    dictionary::PhoneticPair pair = dictView_.index().phonetics(searchText_);
+    if (!pair.found) {
+        std::string single;
+        const std::vector<std::string> ipa = dictView_.entries().ipa();
+        if (!ipa.empty()) single = ipa.front();
+        if (single.empty() && lexicon_.size() > 0) {
+            const dictionary::Lookup lookup = lexicon_.lookup(searchText_);
+            if (!lookup.ipa.empty()) single = lookup.ipa.front();
+        }
+        pair = dictionary::splitIpaPair(single);
+    }
+    if (!pair.uk.empty()) searchIpa_[0] = wideText(pair.uk);
+    if (!pair.us.empty()) searchIpa_[1] = wideText(pair.us);
+}
+
+// The phase the page shows. A lookup that another query pushed off the single worker never
+// gets its own final update (the id moved on), so it is reported as 已停止 instead of staying
+// on 查询中 forever.
+Phase HomeWindow::searchPhaseNow() const {
+    if (!searchStarted_) return searchPhase_;
+    const bool busy = searchPhase_ == Phase::Querying || searchPhase_ == Phase::LoadingModel;
+    if (busy && controller_ && searchId_ && controller_->currentId() != searchId_)
+        return Phase::Cancelled;
+    return searchPhase_;
+}
+
+void HomeWindow::onUpdate(const Update& update) {
+    if (!controller_) return;
+    // Only this window's own query: the popup's lookups carry another generation and another
+    // observer, so nothing of them can land here.
+    if (update.id != controller_->currentId()) return;
+    switch (update.kind) {
+    case UpdateKind::Begin:
+        prepareSearch(update.snapshot);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UpdateKind::Delta:
+        searchBody_ += update.text;
+        if (searchPhase_ == Phase::LoadingModel || searchPhase_ == Phase::Querying)
+            searchPhase_ = Phase::Querying;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case UpdateKind::Phase:
+        searchPhase_ = update.phase;
+        if (update.phase == Phase::Error || update.phase == Phase::NeedsLoad)
+            searchError_ = update.message;
+        else
+            searchError_.clear();
+        searchTotalMs_ = update.totalMs;
+        searchCacheHit_ = update.cacheHit;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    default: break;   // Capture / MiniPrefill belong to the popup and never come here
+    }
+}
+
+void HomeWindow::saveSearchWord() {
+    auto* store = controller_ ? controller_->store() : nullptr;
+    if (!store || !searchStarted_ || searchBody_.empty()) {
+        flash(L"没有可收藏的内容", true);
+        return;
+    }
+    storage::VocabEntry entry;
+    entry.mode = home::searchModeKey(searchText_);
+    entry.selected = narrowText(searchText_);
+    entry.answer = narrowText(searchBody_);
+    // 英式 / 美式 音标 kept apart, and the combined field filled for older readers of it.
+    if (!searchIpa_[0].empty()) entry.ipaUk = narrowText(searchIpa_[0]);
+    if (!searchIpa_[1].empty()) entry.ipaUs = narrowText(searchIpa_[1]);
+    if (!searchIpa_[0].empty() && !searchIpa_[1].empty())
+        entry.ipa = narrowText(searchIpa_[0] + L" · " + searchIpa_[1]);
+    else if (!searchIpa_[0].empty()) entry.ipa = entry.ipaUk;
+    else entry.ipa = entry.ipaUs;
+    if (searchSnapshot_.level != Level::None)
+        entry.sentence = narrowText(std::wstring(sentenceView(searchSnapshot_)));
+    // 词性 / 释义 come from dictionary.json when it knows the word, so the 生词本 detail page
+    // shows the same brief the popup saves.
+    std::vector<std::string> parts, defs;
+    if (lexicon_.size() > 0) {
+        const dictionary::Lookup lookup = lexicon_.lookup(searchText_);
+        for (const auto& sense : lookup.senses) {
+            if (!sense.partOfSpeech.empty()) parts.push_back(sense.partOfSpeech);
+            const std::string& value = !sense.chinese.empty() ? sense.chinese : sense.definition;
+            if (!value.empty()) defs.push_back(value);
+        }
+    }
+    for (size_t i = 0; i < parts.size(); ++i)
+        entry.partOfSpeech += (i ? " / " : "") + parts[i];
+    for (size_t i = 0; i < defs.size(); ++i)
+        entry.definition += (i ? "；" : "") + defs[i];
+    if (store->addVocabulary(std::move(entry))) {
+        searchSaved_ = true;
+        flash(L"已收藏到生词本");
+    } else {
+        flash(L"收藏失败", true);
+    }
+    refreshData();
+}
+
+bool HomeWindow::searchSpeaking(speech::Accent accent) const {
+    return speech_ && speech_->speaking() && vocabActiveAccent_ == accent;
+}
+
+void HomeWindow::speakSearchWord(speech::Accent accent) {
+    if (!speech_ || !searchStarted_) return;
+    if (searchSpeaking(accent)) {
+        speech_->stop();                 // clicking the reading accent again stops it
+        return;
+    }
+    if (searchText_.empty()) return;
+    vocabActiveAccent_ = accent;
+    speech_->speak(searchText_, settingsCurrent_.voice, accent);
+}
+
+void HomeWindow::copySearchAnswer() {
+    if (searchBody_.empty()) return;
+    if (!OpenClipboard(hwnd_)) {
+        flash(L"复制失败", true);
+        return;
+    }
+    bool ok = false;
+    if (EmptyClipboard()) {
+        const size_t bytes = (searchBody_.size() + 1) * sizeof(wchar_t);
+        if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
+                memcpy(target, searchBody_.c_str(), bytes);
+                GlobalUnlock(memory);
+                ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+            }
+            if (!ok) GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+    if (ok) flash(L"已复制解释");
+    else flash(L"复制失败", true);
+}
+
+void HomeWindow::openSearchUrl(bool encyclopedia) {
+    const std::wstring query = searchText_.empty() ? home::searchQuery(editText(editQuery_)) : searchText_;
+    if (query.empty()) {
+        flash(L"先输入要查的内容", true);
+        return;
+    }
+    const auto& hook = encyclopedia ? hooks_.openEncyclopedia : hooks_.openWebSearch;
+    if (hook) hook(query);
 }
 
 void HomeWindow::goTo(HomeSection section) {
@@ -1589,13 +2214,17 @@ void HomeWindow::onCommand(WPARAM w) {
         applySearchFilter();
         if (vocabSel_ >= 0 && vocabSel_ < int(vocab_.size())) loadNoteFromSelection();
         InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (id == kEditQuery && code == EN_CHANGE) {
+        // 查词 box: only the placeholder / caret needs a repaint, no lookup on typing.
+        InvalidateRect(hwnd_, nullptr, FALSE);
     } else if ((id == kEditHotkey || id == kEditHover || id == kEditMini) && code == EN_CHANGE) {
         // The hints next to the 悬停取词 / 迷你查词 fields follow what is typed there (the merge
         // note appears the moment the two shortcuts match, whichever field was edited).
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
         if (id == kEditSearch || id == kEditNote || id == kEditSource || id == kEditHotkey ||
-            id == kEditHover || id == kEditMini || id == kEditTemp || id == kEditIdle) {
+            id == kEditHover || id == kEditMini || id == kEditTemp || id == kEditIdle ||
+            id == kEditQuery) {
             focusedEdit_ = code == EN_SETFOCUS ? id : 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
@@ -1693,15 +2322,55 @@ void HomeWindow::onWheel(WPARAM w, LPARAM l) {
             scrollTo(ScrollHistoryList, scroll_[ScrollHistoryList] - notches * step);
     } else if (section_ == HomeSection::Settings) {
         scrollTo(ScrollSettings, scroll_[ScrollSettings] - notches * step);
+    } else if (section_ == HomeSection::Search) {
+        scrollTo(ScrollSearch, scroll_[ScrollSearch] - notches * step);
     }
 }
 
 void HomeWindow::execute(int cmd, int data) {
     switch (cmd) {
     case CmdNavOverview: goTo(HomeSection::Overview); break;
+    case CmdNavSearch: goTo(HomeSection::Search); break;
     case CmdNavVocabulary: goTo(HomeSection::Vocabulary); break;
     case CmdNavHistory: goTo(HomeSection::History); break;
     case CmdNavSettings: goTo(HomeSection::Settings); break;
+    // 查词: the prompt on the 概览 page and the magnifier both work on the header's EDIT.
+    case CmdSearchFocus:
+        if (editQuery_) {
+            SetFocus(editQuery_);
+            const int end = GetWindowTextLengthW(editQuery_);
+            SendMessageW(editQuery_, EM_SETSEL, 0, end);
+        }
+        break;
+    case CmdSearchSubmit: submitSearch(); break;
+    case CmdSearchSpeakUk:
+        speakSearchWord(speech::Accent::Uk);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case CmdSearchSpeakUs:
+        speakSearchWord(speech::Accent::Us);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case CmdSearchSave: saveSearchWord(); break;
+    case CmdSearchCopy: copySearchAnswer(); break;
+    case CmdSearchWeb: openSearchUrl(false); break;
+    case CmdSearchWiki: openSearchUrl(true); break;
+    case CmdSearchRetry:
+        if (controller_ && searchStarted_) {
+            prepareSearch(searchSnapshot_);
+            searchId_ = controller_->beginHomeSnapshot(searchSnapshot_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    case CmdSearchStop:
+        if (controller_) controller_->cancel();
+        searchPhase_ = Phase::Cancelled;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case CmdSearchLoad:
+        if (controller_) controller_->requestLoad();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
     case CmdMinimize: ShowWindow(hwnd_, SW_MINIMIZE); break;
     case CmdClose: hide(); break;
     case CmdManual: if (hooks_.openManual) hooks_.openManual(); break;
@@ -1780,6 +2449,12 @@ void HomeWindow::execute(int cmd, int data) {
 
 void HomeWindow::toggleMaximize() {
     ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+}
+
+void HomeWindow::testCommand(int cmd) {
+    if (!testHook_) return;
+    execute(cmd, -1);
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 LRESULT HomeWindow::ncHitTest(LPARAM l) {
@@ -1886,6 +2561,16 @@ LRESULT HomeWindow::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         onCommand(w);
         return 0;
+    case WM_APP_UPDATE: {
+        // The 查词 answer of this window (the popup receives its own ones); the update was
+        // heap-allocated by the Controller and is deleted here, exactly like in the popup.
+        auto* update = reinterpret_cast<Update*>(l);
+        if (update) {
+            onUpdate(*update);
+            delete update;
+        }
+        return 0;
+    }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         // Disabled edits are drawn through WM_CTLCOLORSTATIC; style both the same way.
@@ -1934,6 +2619,7 @@ LRESULT HomeWindow::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_DESTROY:
         KillTimer(hwnd_, kTickTimer);
         KillTimer(hwnd_, kFlashTimer);
+        if (controller_) controller_->setHomeNotify(nullptr);
         hwnd_ = nullptr;
         return 0;
     default: break;

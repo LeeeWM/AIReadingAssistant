@@ -204,17 +204,22 @@ try {
     Save-Shot $hubWin 'home-settings'
 
     $right = $rc.Right - (& $sc 26)
-    # 展开 › button of the 高级 card (right edge of the content area, y = 194..238 logical).
-    Click-At $hubWin ([int]($right - (& $sc 64))) ([int](& $sc 222))
-    # 空闲时释放显存 segment of the 运行模式 control.
+    # 设置 card stack (logical px, no scroll): header 84 · 全局快捷键 210 · gap 12 · 高级 60
+    # (132 opened) · gap 12 · 运行模式 116. 展开 button = 高级 top + 12..44; the 空闲时释放显存
+    # segment = 运行模式 top + 70..106, second third of the 420 px wide control.
+    $advancedBtnY = 84 + 210 + 12 + 28
+    Click-At $hubWin ([int]($right - (& $sc 64))) ([int](& $sc $advancedBtnY))
+    $modeY = 84 + 210 + 12 + 132 + 12 + 88
     $cx = (& $sc 238) + (& $sc 22) + (& $sc 3) + (& $sc 138) + (& $sc 69)
-    Click-At $hubWin ([int]$cx) ([int](& $sc 426))
+    Click-At $hubWin ([int]$cx) ([int](& $sc $modeY))
     Save-Shot $hubWin 'home-settings-advanced'
     # Evidence: the 空闲时释放显存 segment is filled with the accent colour (#7FD9BD) and the
     # 采样温度 presets are on screen, i.e. both clicks landed.
     $bmp = [System.Drawing.Bitmap]::FromFile((Join-Path $OutDir 'home-settings-advanced.png'))
-    $seg = $bmp.GetPixel([int]($cx - (& $sc 62)), [int](& $sc 426))
-    $temp = $bmp.GetPixel([int]($right - (& $sc 234)), [int](& $sc 272))
+    $seg = $bmp.GetPixel([int]($cx - (& $sc 62)), [int](& $sc $modeY))
+    # 采样温度 row of the opened 高级 card: 高级 top + 62 + 17, the selected 0.2 preset.
+    $tempY = 84 + 210 + 12 + 62 + 17
+    $temp = $bmp.GetPixel([int]($right - (& $sc 234)), [int](& $sc $tempY))
     $bmp.Dispose()
     Write-Output ("settings-advanced evidence: eco segment #{0:X2}{1:X2}{2:X2}, temp preset #{3:X2}{4:X2}{5:X2}" -f `
       $seg.R, $seg.G, $seg.B, $temp.R, $temp.G, $temp.B)

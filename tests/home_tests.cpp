@@ -319,6 +319,124 @@ int main() {
         CHECK(other.find(L"优词") == std::wstring::npos);
     }
 
+    // --- 查词 page: the query it runs on, its mode, and how the answer is laid out ---
+    {
+        // Pasted blanks and line breaks collapse: the model, classify() and the dictionaries all
+        // see one clean line.
+        CHECK(searchQuery(L"  trying  ") == L"trying");
+        CHECK(searchQuery(L"take\t\tfor\n granted ") == L"take for granted");
+        CHECK(searchQuery(L"   ") == L"");
+        CHECK(searchQuery(L"") == L"");
+        CHECK(searchQuery(L"\r\n\t") == L"");
+
+        // The mode is classify()'s, only named for the chip: 单词 / 短语 / 句子.
+        CHECK(searchModeKey(L"trying") == "word");
+        CHECK(searchModeKey(L"For granted") == "phrase");
+        CHECK(searchModeKey(L"She found his attitude rather trying.") == "sentence");
+        CHECK(searchModeLabel(L"trying") == L"单词");
+        CHECK(searchModeLabel(L"for granted") == L"短语");
+        CHECK(searchModeLabel(L"She found his attitude rather trying.") == L"句子");
+
+        // The 词典 card belongs to a word or a phrase; a sentence has no headword.
+        CHECK(searchLooksUpDictionary(L"trying"));
+        CHECK(searchLooksUpDictionary(L"for granted"));
+        CHECK(!searchLooksUpDictionary(L"She found his attitude rather trying."));
+        CHECK(!searchLooksUpDictionary(L"   "));
+        CHECK(!searchLooksUpDictionary(L""));
+    }
+
+    // --- 查词 page: the answer rows (标签 column + value column, one focus row) ---
+    {
+        // A mode without labels (短语 / 细读 / 概念) keeps the answer as one paragraph.
+        const auto plain = answerRows(L"想当然地认为，把……视为理所当然。", Mode::Phrase);
+        CHECK(plain.size() == 1);
+        CHECK(plain[0].label.empty());
+        CHECK(!plain[0].focus);
+        CHECK(plain[0].text == L"想当然地认为，把……视为理所当然。");
+
+        const auto word = answerRows(
+            L"词性：adj.\n本句义：令人心烦的，难相处的\n整句：她觉得他的态度相当令人心烦。\n", Mode::Word);
+        CHECK(word.size() == 3);
+        CHECK(word[0].label == L"词性：" && word[0].text == L"adj." && !word[0].focus);
+        CHECK(word[1].label == L"本句义：" && word[1].focus);          // the focus row
+        CHECK(word[1].text == L"令人心烦的，难相处的");
+        CHECK(word[2].label == L"整句：" && !word[2].focus);
+
+        const auto sentence = answerRows(
+            L"译文：她慢慢地转动了门把手。\n主干：She turned the handle\n修饰：- slowly 修饰 turned",
+            Mode::Sentence);
+        CHECK(sentence.size() == 3);
+        CHECK(sentence[0].label == L"译文：" && sentence[0].focus);
+        CHECK(sentence[1].label == L"主干：" && !sentence[1].focus);
+        CHECK(sentence[2].text == L"- slowly 修饰 turned");
+
+        // A streamed answer that has only just started keeps the rows it already has; the
+        // label of a half-written line is shown with an empty value.
+        const auto partial = answerRows(L"译文：她慢慢地转动了门把手。\n修饰：", Mode::Sentence);
+        CHECK(partial.size() == 2);
+        CHECK(partial[1].label == L"修饰：" && partial[1].text.empty());
+        // Blank lines separate, they are not content; an answer with no recognised label at all
+        // stays one verbatim paragraph.
+        CHECK(answerRows(L"\n\n词性：adj.\n\n", Mode::Word).size() == 1);
+        CHECK(answerRows(L"", Mode::Word).empty());
+        const auto unlabelled = answerRows(L"第一行\n第二行", Mode::Word);
+        CHECK(unlabelled.size() == 1 && unlabelled[0].text == L"第一行\n第二行");
+        // A colon that is not one of the mode's labels never eats the line.
+        const auto colon = answerRows(L"注意：这不是标签", Mode::Word);
+        CHECK(colon.size() == 1 && colon[0].label.empty());
+    }
+
+    // --- 查词 page: the phase line and the timing hint of the 详解 card ---
+    {
+        CHECK(answerStatusText(Phase::LoadingModel, false, L"") == L"正在加载模型…");
+        CHECK(answerStatusText(Phase::Querying, false, L"") == L"查询中…");
+        // Once text streams in the stream speaks for itself.
+        CHECK(answerStatusText(Phase::Querying, true, L"").empty());
+        CHECK(answerStatusText(Phase::Done, true, L"").empty());
+        CHECK(answerStatusText(Phase::Cancelled, true, L"") == L"已停止");
+        CHECK(answerStatusText(Phase::Truncated, true, L"") == L"已截断（达到长度上限）");
+        CHECK(answerStatusText(Phase::Error, false, L"推理服务报错，请重试") == L"推理服务报错，请重试");
+        CHECK(answerStatusText(Phase::Error, false, L"") == L"出错了，请重试");
+        CHECK(answerStatusText(Phase::NeedsLoad, false, L"").find(L"加载模型") != std::wstring::npos);
+        CHECK(answerStatusText(Phase::NeedsLoad, false, L"手动模式：模型未加载") == L"手动模式：模型未加载");
+
+        CHECK(answerMetaText(1234, false) == L"1.23 s");
+        CHECK(answerMetaText(-1, false).empty());
+        CHECK(answerMetaText(900, true) == L"0.90 s · 缓存命中");
+        CHECK(answerMetaText(-1, true) == L"缓存命中");
+    }
+
+    // --- 查词 page: the 词典 card's one-line empty state ---
+    {
+        CHECK(dictionaryEmptyNote(L"", Mode::Word).find(L"输入") != std::wstring::npos);
+        const std::wstring miss = dictionaryEmptyNote(L"trying", Mode::Word);
+        CHECK(miss.find(L"trying") != std::wstring::npos);
+        CHECK(miss.find(L"AI 详解") != std::wstring::npos);
+        // A sentence is not a headword: the note says so instead of "not found".
+        const std::wstring sentence = dictionaryEmptyNote(L"She found his attitude rather trying.", Mode::Sentence);
+        CHECK(sentence.find(L"整句不查词典") != std::wstring::npos);
+        CHECK(sentence != miss);
+        CHECK(dictionaryEmptyNote(L"for granted", Mode::Phrase) != sentence);
+    }
+
+    // --- 查词 page: 网页搜索 / 百科 URLs (UTF-8 percent encoding, blanks cleaned) ---
+    {
+        CHECK(percentEncode(L"for granted") == L"for%20granted");
+        CHECK(percentEncode(L"trying") == L"trying");
+        CHECK(percentEncode(L"中文") == L"%E4%B8%AD%E6%96%87");
+        CHECK(percentEncode(L"a-b_c.d~e") == L"a-b_c.d~e");        // unreserved bytes stay as they are
+        CHECK(percentEncode(L"50%") == L"50%25");
+        CHECK(percentEncode(L"") == L"");
+
+        const std::wstring search = webSearchUrl(L"  for granted  ");
+        CHECK(search.find(L"https://www.bing.com/search?q=") == 0);
+        CHECK(search == L"https://www.bing.com/search?q=for%20granted");
+        const std::wstring wiki = webEncyclopediaUrl(L"trying");
+        CHECK(wiki.find(L"zh.wikipedia.org") != std::wstring::npos);
+        CHECK(wiki.find(L"search=trying") != std::wstring::npos);
+        CHECK(webEncyclopediaUrl(L"中文").find(L"%E4%B8%AD%E6%96%87") != std::wstring::npos);
+    }
+
     std::cout << checks << " home checks passed\n";
     return 0;
 }

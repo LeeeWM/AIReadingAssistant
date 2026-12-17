@@ -283,4 +283,152 @@ bool showHistoryContext(const storage::HistoryEntry& entry) {
 void toggleAdvanced(SettingsView& view) { view.advancedOpen = !view.advancedOpen; }
 
 bool showIdleMinutes(LifecycleMode mode) { return mode == LifecycleMode::Eco; }
+
+// ---------- 查词 page ----------
+
+std::wstring searchQuery(const std::wstring& input) {
+    std::wstring out;
+    bool pendingSpace = false;
+    for (wchar_t c : input) {
+        if (c == L'\r' || c == L'\n' || c == L'\t' || std::iswspace(c)) {
+            pendingSpace = !out.empty();
+            continue;
+        }
+        if (pendingSpace) {
+            out += L' ';
+            pendingSpace = false;
+        }
+        out += c;
+    }
+    return out;
+}
+
+std::string searchModeKey(const std::wstring& query) {
+    const std::wstring text = searchQuery(query);
+    if (text.empty()) return "word";
+    switch (classify(text)) {
+    case Mode::Phrase: return "phrase";
+    case Mode::Sentence: return "sentence";
+    case Mode::Nuance: return "nuance";
+    case Mode::Concept: return "concept";
+    case Mode::Word:
+    default: return "word";
+    }
+}
+
+std::wstring searchModeLabel(const std::wstring& query) {
+    return modeLabel(searchModeKey(query));
+}
+
+bool searchLooksUpDictionary(const std::wstring& query) {
+    const std::wstring text = searchQuery(query);
+    if (text.empty()) return false;
+    const Mode mode = classify(text);
+    return mode == Mode::Word || mode == Mode::Phrase;
+}
+
+std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode) {
+    std::vector<AnswerRow> rows;
+    if (body.empty()) return rows;
+    const ResultLabels known = resultLabels(mode);
+    if (known.labels.empty()) {
+        rows.push_back({{}, body, false});
+        return rows;
+    }
+    std::vector<AnswerRow> parsed;
+    bool labelled = false;
+    size_t pos = 0;
+    while (pos <= body.size()) {
+        const size_t eol = body.find(L'\n', pos);
+        std::wstring line = body.substr(pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos);
+        pos = eol == std::wstring::npos ? body.size() + 1 : eol + 1;
+        const std::wstring text = trim(line);
+        if (text.empty()) continue;                 // blank lines separate, they are not content
+        AnswerRow row{{}, text, false};
+        // The label ends at the first colon and is only a couple of characters long.
+        for (size_t sep = 1; sep <= 4 && sep < text.size(); ++sep) {
+            if (text[sep] != L'：' && text[sep] != L':') continue;
+            const std::wstring head = text.substr(0, sep);
+            for (const auto& label : known.labels) {
+                if (label != head) continue;
+                row.label = head + L"：";
+                row.text = searchQuery(text.substr(sep + 1));
+                row.focus = head == known.focus;
+                labelled = true;
+                break;
+            }
+            break;
+        }
+        parsed.push_back(std::move(row));
+    }
+    if (!labelled || parsed.empty()) {
+        rows.push_back({{}, body, false});
+        return rows;
+    }
+    return parsed;
+}
+
+std::wstring answerStatusText(Phase phase, bool hasBody, const std::wstring& error) {
+    switch (phase) {
+    case Phase::LoadingModel: return L"正在加载模型…";
+    case Phase::Querying: return hasBody ? std::wstring() : std::wstring(L"查询中…");
+    case Phase::Done: return {};
+    case Phase::Cancelled: return L"已停止";
+    case Phase::Truncated: return L"已截断（达到长度上限）";
+    case Phase::Error: return error.empty() ? std::wstring(L"出错了，请重试") : error;
+    case Phase::NeedsLoad: return error.empty() ? std::wstring(L"模型未加载，点击「加载模型」") : error;
+    }
+    return {};
+}
+
+std::wstring answerMetaText(long long totalMs, bool cacheHit) {
+    std::wstring text;
+    if (totalMs >= 0) {
+        wchar_t buf[32];
+        std::swprintf(buf, 32, L"%.2f s", double(totalMs) / 1000.0);
+        text = buf;
+    }
+    if (cacheHit) {
+        if (!text.empty()) text += L" · ";
+        text += L"缓存命中";
+    }
+    return text;
+}
+
+std::wstring dictionaryEmptyNote(const std::wstring& query, Mode mode) {
+    const std::wstring text = searchQuery(query);
+    if (text.empty()) return L"输入单词或短语后，这里显示词源与综合词典的释义";
+    if (mode != Mode::Word && mode != Mode::Phrase)
+        return L"整句不查词典，看上面的 AI 详解；也可以选中一个词再查";
+    return L"离线词典里没有「" + text + L"」：看 AI 详解，或到网页查一查";
+}
+
+std::wstring percentEncode(const std::wstring& text) {
+    std::string bytes;
+    try { bytes = utf8(text); } catch (...) { return {}; }
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::wstring out;
+    for (unsigned char c : bytes) {
+        const bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                           c == '-' || c == '_' || c == '.' || c == '~';
+        if (plain) {
+            out += wchar_t(c);
+        } else if (c == ' ') {
+            out += L"%20";
+        } else {
+            out += L'%';
+            out += wchar_t(kHex[c >> 4]);
+            out += wchar_t(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+std::wstring webSearchUrl(const std::wstring& query) {
+    return L"https://www.bing.com/search?q=" + percentEncode(searchQuery(query));
+}
+
+std::wstring webEncyclopediaUrl(const std::wstring& query) {
+    return L"https://zh.wikipedia.org/w/index.php?search=" + percentEncode(searchQuery(query));
+}
 } // namespace reader::app::home

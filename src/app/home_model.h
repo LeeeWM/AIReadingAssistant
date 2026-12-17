@@ -87,4 +87,37 @@ struct SettingsView {
 void toggleAdvanced(SettingsView& view);
 // Only 空闲时释放显存 asks for the idle minutes.
 bool showIdleMinutes(LifecycleMode mode);
+
+// ---- 查词 page ----
+// The text a lookup actually runs on: trimmed, inner blank runs collapsed to one space and
+// pasted line breaks turned into spaces, so a word, a phrase and a whole sentence all reach
+// classify() and the model as one clean line. Empty when nothing is left to look up.
+std::wstring searchQuery(const std::wstring& input);
+// The lookup mode of a query, the way classify() decides it: "word" / "phrase" / "sentence".
+std::string searchModeKey(const std::wstring& query);
+std::wstring searchModeLabel(const std::wstring& query);
+// Only a word or a phrase is looked up in the offline 词典 books: a sentence has no headword
+// (same rule the popup uses for its 词典 area).
+bool searchLooksUpDictionary(const std::wstring& query);
+// One labelled line of the answer, drawn like the popup draws a word / sentence answer:
+// the 标签 in the left column, the value in the right one, and one row (本句义 / 译文) in body
+// colour. `label` is empty for a plain paragraph, which is the whole answer.
+struct AnswerRow {
+    std::wstring label;
+    std::wstring text;
+    bool focus{};
+};
+std::vector<AnswerRow> answerRows(const std::wstring& body, Mode mode);
+// Phase line of the AI 详解 card: 查询中… / 正在加载模型… / 已停止 / the error text. Empty while
+// an answer streams in, because the stream speaks for itself.
+std::wstring answerStatusText(Phase phase, bool hasBody, const std::wstring& error);
+// Timing / cache hint on the right of the 详解 card head ("1.23 s · 缓存命中").
+std::wstring answerMetaText(long long totalMs, bool cacheHit);
+// One line for the 词典 card when neither book knows the word.
+std::wstring dictionaryEmptyNote(const std::wstring& query, Mode mode);
+// 网页搜索 / 百科: the two URLs the page's buttons open in the default browser. Stage 4
+// replaces these two with the switchable engine list (app/weblink.h).
+std::wstring percentEncode(const std::wstring& text);
+std::wstring webSearchUrl(const std::wstring& query);
+std::wstring webEncyclopediaUrl(const std::wstring& query);
 } // namespace reader::app::home
