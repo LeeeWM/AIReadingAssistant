@@ -40,6 +40,10 @@ public:
     void onUpdate(const Update& update);   // takes ownership-free copy; caller deletes
     void onForegroundChanged(HWND foreground);
     void openManual(const std::wstring& selected, const std::wstring& context, const std::wstring& hint);
+    // 迷你查词 (Ctrl+M): opens the mini lookup box. Stage 1 reuses the manual query form, so
+    // the entry point already exists for the hotkey, the tray menu and the hub window; the
+    // mini window (one input line with the result in the same window) replaces this body.
+    void openMini();
     void hide();
     bool visible() const { return screen_ != Screen::Hidden; }
     // True when the given window belongs to this popup (main window or edit child).

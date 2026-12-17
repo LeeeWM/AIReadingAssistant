@@ -263,6 +263,34 @@ int main() {
         CHECK(hoverHotkeyHint(L"").find(L"主取词快捷键") != std::wstring::npos);
         CHECK(hoverHotkeyHint(L"   ").find(L"主取词快捷键") != std::wstring::npos);
         CHECK(hoverHotkeyHint(L"") != hoverHotkeyHint(L"ctrl+alt+h"));
+
+        // 悬停取词 repeating the 取词 shortcut is one key: the row says so instead of hinting.
+        CHECK(hoverHotkeyMergeNote(L"ctrl+mbutton", L"ctrl+mbutton") == L"与取词键相同，已合并");
+        CHECK(hoverHotkeyMergeNote(L" Ctrl + Middle ", L"ctrl+mbutton") == L"与取词键相同，已合并");
+        CHECK(hoverHotkeyMergeNote(L"ctrl+alt+q", L"ctrl+alt+q").find(L"已合并") != std::wstring::npos);
+        // Different shortcuts, a blank hover field or a blank main one show the regular hint.
+        CHECK(hoverHotkeyMergeNote(L"ctrl+alt+h", L"ctrl+alt+q").empty());
+        CHECK(hoverHotkeyMergeNote(L"", L"ctrl+alt+q").empty());
+        CHECK(hoverHotkeyMergeNote(L"   ", L"ctrl+alt+q").empty());
+        CHECK(hoverHotkeyMergeNote(L"ctrl+alt+q", L"").empty());
+        CHECK(hoverHotkeyMergeNote(L"ctrl+alt", L"ctrl+alt").empty());   // unusable text
+    }
+
+    // --- 迷你查词: the new settings row and its config defaults ---
+    {
+        CHECK(Config{}.miniHotkey == L"ctrl+m");
+        CHECK(Config{}.miniWidth == 470 && Config{}.miniHeight == 460);
+        CHECK(parseConfigJson("{}", Config{}).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\"\"}", Config{}).miniHotkey.empty());
+
+        // The settings page shows a label and a hint that names the current shortcut.
+        CHECK(std::wstring(miniHotkeyLabel()) == L"迷你查词快捷键");
+        CHECK(miniHotkeyHint(L"ctrl+m") == L"按 Ctrl + M 呼出迷你查词窗口；留空则关闭这个热键。");
+        CHECK(miniHotkeyHint(L"ctrl+shift+m").find(L"Ctrl + Shift + M") != std::wstring::npos);
+        // Blank field: the hint explains that only the shortcut is off.
+        CHECK(miniHotkeyHint(L"").find(L"关闭") != std::wstring::npos);
+        CHECK(miniHotkeyHint(L"   ").find(L"关闭") != std::wstring::npos);
+        CHECK(miniHotkeyHint(L"") != miniHotkeyHint(L"ctrl+m"));
     }
 
     // --- 朗读 settings: 点击朗读 / 一查词就朗读, and the 欧路词典 index status line ---

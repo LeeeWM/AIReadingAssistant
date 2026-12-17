@@ -50,14 +50,24 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
 bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverHotkeyText,
                       const std::wstring& temperatureText, const std::wstring& idleText,
                       LifecycleMode lifecycle, SettingsValues* out, std::wstring* error) {
+    return validateSettings(hotkeyText, hoverHotkeyText, std::wstring(), temperatureText, idleText,
+                            lifecycle, out, error);
+}
+
+bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverHotkeyText,
+                      const std::wstring& miniHotkeyText, const std::wstring& temperatureText,
+                      const std::wstring& idleText, LifecycleMode lifecycle,
+                      SettingsValues* out, std::wstring* error) {
     const std::wstring hotkey = withoutSpaces(hotkeyText);
     UINT mods = 0, vk = 0;
     if (!parseHotkey(hotkey, &mods, &vk)) {
         if (error) *error = L"快捷键格式无效：请使用至少一个修饰键加一个按键，例如 ctrl+alt+q 或 ctrl+mbutton。";
         return false;
     }
-    // 悬停取词: blank turns the feature off; anything else has to be a shortcut of its own,
-    // so the two global hotkeys can never fight over the same combination.
+    const std::wstring mainKey = formatHotkey(mods, vk);
+    // 悬停取词: blank turns the feature off. The same combination as the main shortcut is
+    // allowed and means "one key": the main shortcut already reads a selection first and the
+    // word under the pointer otherwise, so a second registration would never fire.
     std::wstring hoverHotkey;
     const std::wstring hoverText = withoutSpaces(hoverHotkeyText);
     if (!hoverText.empty()) {
@@ -67,8 +77,24 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
             return false;
         }
         hoverHotkey = formatHotkey(hoverMods, hoverVk);
-        if (hoverHotkey == formatHotkey(mods, vk)) {
-            if (error) *error = L"悬停取词快捷键不能与取词快捷键相同，请换一个组合，或留空共用主快捷键。";
+    }
+    // 迷你查词: blank turns its shortcut off (the mini box stays reachable from the tray menu
+    // and the hub window); anything else has to be a shortcut of its own.
+    std::wstring miniHotkey;
+    const std::wstring miniText = withoutSpaces(miniHotkeyText);
+    if (!miniText.empty()) {
+        UINT miniMods = 0, miniVk = 0;
+        if (!parseHotkey(miniText, &miniMods, &miniVk)) {
+            if (error) *error = L"迷你查词快捷键格式无效：留空关闭迷你查词热键，或使用至少一个修饰键加一个按键，例如 ctrl+m。";
+            return false;
+        }
+        miniHotkey = formatHotkey(miniMods, miniVk);
+        if (miniHotkey == mainKey) {
+            if (error) *error = L"迷你查词快捷键与取词快捷键重复，请换一个组合，或留空关闭迷你查词热键。";
+            return false;
+        }
+        if (!hoverHotkey.empty() && miniHotkey == hoverHotkey) {
+            if (error) *error = L"迷你查词快捷键与悬停取词快捷键重复，请换一个组合，或留空关闭迷你查词热键。";
             return false;
         }
     }
@@ -85,8 +111,9 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
         return false;
     }
     if (out) {
-        out->hotkey = formatHotkey(mods, vk);
+        out->hotkey = mainKey;
         out->hoverHotkey = hoverHotkey;
+        out->miniHotkey = miniHotkey;
         out->temperature = temp;
         out->lifecycle = lifecycle;
         out->idleUnloadMinutes = idleMinutes;

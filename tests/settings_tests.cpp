@@ -131,14 +131,19 @@ int main() {
         CHECK(!validateSettings(L"ctrl+alt+q", L"?", L"0.2", &values, &error));
         CHECK(values.hoverHotkey == L"untouched");
 
-        // The two global hotkeys must differ, whatever case / spacing / modifier order is used.
-        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", &values, &error));
-        CHECK(error.find(L"相同") != std::wstring::npos);
-        CHECK(!validateSettings(L"ctrl+alt+q", L" CTRL + ALT + Q ", L"0.2", &values, &error));
-        CHECK(!validateSettings(L"ctrl+alt+q", L"alt+ctrl+q", L"0.2", &values, &error));
-        CHECK(error.find(L"相同") != std::wstring::npos);
-        CHECK(!validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", L"10", LifecycleMode::Eco,
-                                &values, &error));
+        // 悬停取词 = 取词快捷键 is one key, not two: the unified 取词 semantics already read a
+        // selection first and the word under the pointer otherwise, so the value is accepted
+        // and stored in its normalised form (whatever case / spacing / modifier order).
+        CHECK(validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+alt+q");
+        CHECK(error.empty());
+        CHECK(validateSettings(L"ctrl+alt+q", L" CTRL + ALT + Q ", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+alt+q");
+        CHECK(validateSettings(L"ctrl+alt+q", L"alt+ctrl+q", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+alt+q");
+        CHECK(validateSettings(L"ctrl+alt+q", L"ctrl+alt+q", L"0.2", L"10", LifecycleMode::Eco,
+                               &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+alt+q" && values.lifecycle == LifecycleMode::Eco);
         // A blank hover field never conflicts with the main shortcut.
         CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", &values, &error));
 
@@ -149,11 +154,86 @@ int main() {
         CHECK(values.hoverHotkey == L"ctrl+mbutton");
         CHECK(validateSettings(L"ctrl+q", L"alt+middle", L"0.2", &values, &error));
         CHECK(values.hoverHotkey == L"alt+mbutton");
-        // Same combination in either spelling still conflicts.
-        CHECK(!validateSettings(L"ctrl+mbutton", L"ctrl+mbutton", L"0.2", &values, &error));
-        CHECK(error.find(L"相同") != std::wstring::npos);
-        CHECK(!validateSettings(L"ctrl+mbutton", L"Ctrl + Middle", L"0.2", &values, &error));
-        CHECK(error.find(L"相同") != std::wstring::npos);
+        // Same combination in either spelling is the unified 取词 key (one key, not two).
+        CHECK(validateSettings(L"ctrl+mbutton", L"ctrl+mbutton", L"0.2", &values, &error));
+        CHECK(values.hotkey == L"ctrl+mbutton" && values.hoverHotkey == L"ctrl+mbutton");
+        CHECK(error.empty());
+        CHECK(validateSettings(L"ctrl+mbutton", L"Ctrl + Middle", L"0.2", &values, &error));
+        CHECK(values.hoverHotkey == L"ctrl+mbutton");
+    }
+
+    // --- 迷你查词快捷键 (miniHotkey): blank disables it, otherwise a shortcut of its own ---
+    {
+        SettingsValues values;
+        std::wstring error;
+        auto validate = [&](const std::wstring& hotkey, const std::wstring& hover,
+                            const std::wstring& mini) {
+            return validateSettings(hotkey, hover, mini, L"0.2", L"10", LifecycleMode::Resident,
+                                    &values, &error);
+        };
+
+        // The default ctrl+m is accepted and stored in its normalised lowercase form.
+        CHECK(validate(L"ctrl+alt+q", L"", L" Ctrl + M "));
+        CHECK(values.miniHotkey == L"ctrl+m");
+        CHECK(values.hotkey == L"ctrl+alt+q" && values.hoverHotkey.empty());
+        CHECK(error.empty());
+        CHECK(validate(L"ctrl+alt+q", L"", L"ctrl+shift+m"));
+        CHECK(values.miniHotkey == L"ctrl+shift+m");
+        CHECK(validate(L"ctrl+alt+q", L"", L"win+alt+f9"));
+        CHECK(values.miniHotkey == L"alt+win+f9");
+        // 鼠标中键 is accepted here too, like in the other two fields.
+        CHECK(validate(L"ctrl+alt+q", L"", L"Ctrl + Middle"));
+        CHECK(values.miniHotkey == L"ctrl+mbutton");
+
+        // Blank (or only spaces) turns the shortcut off instead of failing.
+        CHECK(validate(L"ctrl+alt+q", L"", L""));
+        CHECK(values.miniHotkey.empty());
+        CHECK(error.empty());
+        CHECK(validate(L"ctrl+alt+q", L"", L"   "));
+        CHECK(values.miniHotkey.empty());
+        // The two shorter overloads keep working and report the mini shortcut as off.
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", &values, &error));
+        CHECK(values.miniHotkey.empty());
+        CHECK(validateSettings(L"ctrl+alt+q", L"", L"0.2", L"10", LifecycleMode::Eco, &values, &error));
+        CHECK(values.miniHotkey.empty() && values.lifecycle == LifecycleMode::Eco);
+
+        // A malformed value is rejected with a message naming the field.
+        CHECK(!validate(L"ctrl+alt+q", L"", L"ctrl+alt"));
+        CHECK(error.find(L"迷你查词") != std::wstring::npos);
+        CHECK(!validate(L"ctrl+alt+q", L"", L"m"));
+        CHECK(!validate(L"ctrl+alt+q", L"", L"meta+m"));
+        CHECK(!validate(L"ctrl+alt+q", L"", L"ctrl+mbuttonx"));
+        // A rejected value writes nothing to *out.
+        values.miniHotkey = L"untouched";
+        CHECK(!validate(L"ctrl+alt+q", L"", L"?"));
+        CHECK(values.miniHotkey == L"untouched");
+
+        // The 迷你查词 shortcut must differ from both other shortcuts, whatever the spelling.
+        CHECK(!validate(L"ctrl+m", L"", L"ctrl+m"));
+        CHECK(error.find(L"取词快捷键") != std::wstring::npos);
+        CHECK(error.find(L"重复") != std::wstring::npos);
+        CHECK(!validate(L"ctrl+m", L"", L" CTRL + M "));
+        CHECK(!validate(L"ctrl+m", L"", L"m+ctrl"));
+        CHECK(!validate(L"ctrl+mbutton", L"", L"Ctrl + Middle"));
+        CHECK(error.find(L"重复") != std::wstring::npos);
+        // A hover shortcut that repeats the main one is fine, but mini may not repeat it either.
+        CHECK(!validate(L"ctrl+alt+q", L"ctrl+alt+q", L"ctrl+alt+q"));
+        CHECK(error.find(L"重复") != std::wstring::npos);
+        CHECK(!validate(L"ctrl+alt+q", L"ctrl+alt+h", L"ctrl+alt+h"));
+        CHECK(error.find(L"悬停取词") != std::wstring::npos);
+        CHECK(error.find(L"重复") != std::wstring::npos);
+        // Three different shortcuts (or only the ones the user asked for) are accepted.
+        CHECK(validate(L"ctrl+alt+q", L"ctrl+alt+h", L"ctrl+m"));
+        CHECK(values.miniHotkey == L"ctrl+m" && values.hoverHotkey == L"ctrl+alt+h");
+        CHECK(validate(L"ctrl+mbutton", L"ctrl+mbutton", L"ctrl+m"));
+        CHECK(values.hotkey == L"ctrl+mbutton" && values.hoverHotkey == L"ctrl+mbutton" &&
+              values.miniHotkey == L"ctrl+m");
+        // The other fields are still validated after the shortcuts.
+        CHECK(validate(L"ctrl+alt+q", L"", L"ctrl+m"));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"ctrl+m", L"2.5", L"10",
+                                LifecycleMode::Resident, &values, &error));
+        CHECK(!validateSettings(L"ctrl+alt+q", L"", L"ctrl+m", L"0.2", L"0",
+                                LifecycleMode::Resident, &values, &error));
     }
 
     // --- config parsing / serialisation ---
@@ -452,6 +532,83 @@ int main() {
         CHECK(mouseBack.hotkey == L"ctrl+mbutton" && mouseBack.hoverHotkey == L"ctrl+alt+mbutton");
     }
 
+    // --- 迷你查词: miniHotkey + miniWidth / miniHeight in config.json ---
+    {
+        const Config defaults;
+        // Defaults: ctrl+m opens the mini lookup box, 470x460 is the size it is designed for.
+        CHECK(defaults.miniHotkey == L"ctrl+m");
+        CHECK(defaults.miniWidth == 470 && defaults.miniHeight == 460);
+        const std::string defaultText = serializeConfig(defaults);
+        CHECK(defaultText.find("\"miniHotkey\": \"ctrl+m\"") != std::string::npos);
+        CHECK(defaultText.find("\"miniWidth\": 470") != std::string::npos);
+        CHECK(defaultText.find("\"miniHeight\": 460") != std::string::npos);
+
+        // A config written by an older build has none of the three keys: the defaults apply.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.miniHotkey == L"ctrl+m");
+        CHECK(legacy.miniWidth == 470 && legacy.miniHeight == 460);
+        CHECK(parseConfigJson("{}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{broken", defaults).miniHotkey == L"ctrl+m");
+
+        // A stored shortcut is adopted normalised and round-trips through the file.
+        CHECK(parseConfigJson("{\"miniHotkey\":\"ctrl+shift+m\"}", defaults).miniHotkey ==
+              L"ctrl+shift+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\" Ctrl + M \"}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\"m+ctrl\"}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\"Ctrl + Middle\"}", defaults).miniHotkey ==
+              L"ctrl+mbutton");
+        // An empty value is the user switching the shortcut off: it is kept, not replaced.
+        CHECK(parseConfigJson("{\"miniHotkey\":\"\"}", defaults).miniHotkey.empty());
+        CHECK(parseConfigJson("{\"miniHotkey\":\"   \"}", defaults).miniHotkey.empty());
+        // Missing, wrong-typed and unparsable values keep the default instead of leaving the
+        // app with a shortcut it could never register.
+        CHECK(parseConfigJson("{\"miniHotkey\":\"ctrl+alt\"}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\"meta+m\"}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":\"m\"}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":7}", defaults).miniHotkey == L"ctrl+m");
+        CHECK(parseConfigJson("{\"miniHotkey\":null}", defaults).miniHotkey == L"ctrl+m");
+
+        // The three shortcut keys are independent: writing one never drops the others.
+        const Config all = parseConfigJson(
+            "{\"hotkey\":\"ctrl+mbutton\",\"hoverHotkey\":\"ctrl+mbutton\",\"miniHotkey\":\"\"}",
+            defaults);
+        CHECK(all.hotkey == L"ctrl+mbutton" && all.hoverHotkey == L"ctrl+mbutton" &&
+              all.miniHotkey.empty());
+        const std::string allText = serializeConfig(all);
+        const Config allBack = parseConfigJson(allText, defaults);
+        CHECK(allBack.hotkey == L"ctrl+mbutton" && allBack.hoverHotkey == L"ctrl+mbutton" &&
+              allBack.miniHotkey.empty());
+        // Round trip of a custom shortcut.
+        const Config custom = parseConfigJson("{\"miniHotkey\":\"ctrl+shift+m\"}", defaults);
+        CHECK(parseConfigJson(serializeConfig(custom), defaults).miniHotkey == L"ctrl+shift+m");
+
+        // The remembered mini window size is read back and written out again.
+        const Config sized = parseConfigJson("{\"miniWidth\":620,\"miniHeight\":520}", defaults);
+        CHECK(sized.miniWidth == 620 && sized.miniHeight == 520);
+        const std::string sizeText = serializeConfig(sized);
+        CHECK(sizeText.find("\"miniWidth\": 620") != std::string::npos);
+        CHECK(sizeText.find("\"miniHeight\": 520") != std::string::npos);
+        const Config sizeBack = parseConfigJson(sizeText, defaults);
+        CHECK(sizeBack.miniWidth == 620 && sizeBack.miniHeight == 520);
+        // Exactly the bounds is accepted; anything outside, fractional or wrong-typed keeps the
+        // default, so a hand-edited file can never squeeze the mini window below its rows.
+        CHECK(parseConfigJson("{\"miniWidth\":320,\"miniHeight\":200}", defaults).miniWidth == 320);
+        CHECK(parseConfigJson("{\"miniWidth\":320,\"miniHeight\":200}", defaults).miniHeight == 200);
+        CHECK(parseConfigJson("{\"miniWidth\":4000,\"miniHeight\":3000}", defaults).miniWidth == 4000);
+        CHECK(parseConfigJson("{\"miniWidth\":4000,\"miniHeight\":3000}", defaults).miniHeight == 3000);
+        CHECK(parseConfigJson("{\"miniWidth\":100}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniWidth\":0}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniWidth\":-300}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniWidth\":99999}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniWidth\":620.5}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniWidth\":\"620\"}", defaults).miniWidth == 470);
+        CHECK(parseConfigJson("{\"miniHeight\":50}", defaults).miniHeight == 460);
+        CHECK(parseConfigJson("{\"miniHeight\":99999}", defaults).miniHeight == 460);
+        // The popup size keys are untouched by the mini ones.
+        CHECK(parseConfigJson("{\"miniWidth\":620}", defaults).popupWidth == 420);
+        CHECK(parseConfigJson("{\"popupWidth\":620}", defaults).miniWidth == 470);
+    }
+
     // --- result-cache capacity in config.json (defaults 5000 entries / 50 MB) ---
     {
         const Config defaults;
@@ -546,6 +703,23 @@ int main() {
             CHECK(saveConfig(withHover));
             CHECK(loadConfig().hoverHotkey.empty());
             CHECK(loadConfig().hotkey == L"ctrl+q");     // the main shortcut is untouched
+        }
+        // 迷你查词: the shortcut (on, changed, off) and the remembered size survive a save.
+        {
+            Config withMini = legacy;
+            withMini.miniHotkey = L"ctrl+shift+m";
+            withMini.miniWidth = 640;
+            withMini.miniHeight = 540;
+            CHECK(saveConfig(withMini));
+            const Config back = loadConfig();
+            CHECK(back.miniHotkey == L"ctrl+shift+m");
+            CHECK(back.miniWidth == 640 && back.miniHeight == 540);
+            CHECK(back.hotkey == L"ctrl+q" && back.hoverHotkey.empty());
+            withMini.miniHotkey.clear();
+            CHECK(saveConfig(withMini));
+            const Config off = loadConfig();
+            CHECK(off.miniHotkey.empty());
+            CHECK(off.miniWidth == 640 && off.miniHeight == 540);   // the size stays
         }
         // With no stored hotkey the new default applies.
         {

@@ -158,9 +158,9 @@ private:
     HICON icon_{};
 
     // child edits (real controls so IME / selection / clipboard behave natively)
-    HWND editSearch_{}, editNote_{}, editSource_{}, editHotkey_{}, editHover_{}, editTemp_{}, editIdle_{};
-    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rTemp_{}, rIdle_{};
-    bool showSearch_{}, showNote_{}, showSource_{}, showHotkey_{}, showHover_{}, showTemp_{}, showIdle_{};
+    HWND editSearch_{}, editNote_{}, editSource_{}, editHotkey_{}, editHover_{}, editMini_{}, editTemp_{}, editIdle_{};
+    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rMini_{}, rTemp_{}, rIdle_{};
+    bool showSearch_{}, showNote_{}, showSource_{}, showHotkey_{}, showHover_{}, showMini_{}, showTemp_{}, showIdle_{};
     bool idleEnabled_{};
     int focusedEdit_{};
 

@@ -1823,6 +1823,13 @@ void Popup::openManual(const std::wstring& selected, const std::wstring& context
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void Popup::openMini() {
+    // TODO(stage 2): the mini lookup window (单行输入 + 工具图标 + 结果同窗) replaces this. Until
+    // then Ctrl+M / 迷你查词… opens the existing manual query form, so the hotkey, the tray menu
+    // and 暂停取词 behaviour can be verified end to end without a second window.
+    openManual(L"", L"", L"");
+}
+
 void Popup::hide() {
     if (screen_ == Screen::Hidden) return;
     stopSpeaking();                         // a closed window must not keep talking

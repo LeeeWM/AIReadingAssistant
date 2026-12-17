@@ -202,6 +202,31 @@ std::wstring hoverHotkeyHint(const std::wstring& hoverHotkey) {
     return L"鼠标停在词上时按 " + key + L" 取词；留空则与主取词快捷键共用。";
 }
 
+namespace {
+// The stored form of a shortcut text (" Ctrl + Middle " -> "ctrl+mbutton"), empty when the
+// text is blank or could never be registered. Same normalisation the config file uses.
+std::wstring normalisedHotkey(const std::wstring& text) {
+    UINT mods = 0, vk = 0;
+    if (!parseHotkey(text, &mods, &vk)) return {};
+    return formatHotkey(mods, vk);
+}
+} // namespace
+
+std::wstring hoverHotkeyMergeNote(const std::wstring& hoverHotkey, const std::wstring& hotkey) {
+    const std::wstring hover = normalisedHotkey(hoverHotkey);
+    const std::wstring main = normalisedHotkey(hotkey);
+    if (hover.empty() || main.empty() || hover != main) return {};
+    return L"与取词键相同，已合并";
+}
+
+const wchar_t* miniHotkeyLabel() { return L"迷你查词快捷键"; }
+
+std::wstring miniHotkeyHint(const std::wstring& miniHotkey) {
+    const std::wstring key = hotkeyDisplay(miniHotkey);
+    if (key.empty()) return L"留空：关闭迷你查词热键，仍可从托盘菜单打开迷你查词。";
+    return L"按 " + key + L" 呼出迷你查词窗口；留空则关闭这个热键。";
+}
+
 std::wstring vocabMeta(const storage::VocabEntry& entry) {
     std::wstring meta = modeLabel(entry.mode);
     const std::wstring when = wide(entry.created);

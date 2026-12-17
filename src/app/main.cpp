@@ -18,6 +18,8 @@ namespace {
 constexpr UINT kHotkeyId = 1;
 // 悬停取词: a second global hotkey that confirms the word the pointer rests on.
 constexpr UINT kHoverHotkeyId = 2;
+// 迷你查词: opens the mini lookup box (default ctrl+m). Independent of 暂停取词.
+constexpr UINT kMiniHotkeyId = 3;
 constexpr UINT kTrayMessage = WM_APP + 7;
 // Ctrl+鼠标中键 hotkeys are not RegisterHotKey combinations: a WH_MOUSE_LL hook posts this
 // to the host window, which then runs the same trigger path as WM_HOTKEY.
@@ -44,10 +46,14 @@ struct App {
     bool hotkeyPaused{};
     // 悬停取词 hotkey: registered on its own, so a failure never affects the main one.
     bool hoverHotkeyActive{};
+    // 迷你查词 hotkey: also registered on its own, and not released by 暂停取词 (it only opens
+    // the input box and never runs the capture pipeline).
+    bool miniHotkeyActive{};
     bool hasResumeTick{};
     ULONGLONG lastResumeTick{};
     UINT hotkeyMods{}, hotkeyVk{};
     UINT hoverHotkeyMods{}, hoverHotkeyVk{};
+    UINT miniHotkeyMods{}, miniHotkeyVk{};
     // Installed only while a mouse-button shortcut (e.g. ctrl+mbutton) is active.
     HHOOK mouseHook{};
 };
@@ -121,14 +127,21 @@ void notify(App& app, const std::wstring& title, const std::wstring& text) {
     wcsncpy_s(info.szInfo, text.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &info);
 }
+// 取词快捷键: one key, three steps. A non-empty selection in the foreground window wins
+// (Controller::beginCapture classifies it as 单词 / 短语 / 句子); with no selection the same job
+// falls back to the word under the pointer (with the dictionary phrase expansion) and, when
+// that is empty too, to OCR. The branch that answered is logged as capture path=… .
 void triggerCapture(App& app) {
     logEvent(L"hotkey fired");
     const HWND foreground = GetForegroundWindow();
     if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return; }
     app.controller->beginCapture(foreground);
 }
-// 悬停取词: the pointer already rests on the word, so the word under it is read with UIA
-// TextPattern.RangeFromPoint. No focus change, no clipboard write, no selection touched.
+// 悬停取词: an explicit second shortcut that never looks at a selection — the pointer already
+// rests on the word, so the word under it is read with UIA TextPattern.RangeFromPoint. No focus
+// change, no clipboard write, no selection touched. When the user configures the same
+// combination as the 取词 shortcut, the two are one key (see restoreHoverHotkey) and this
+// branch is never registered.
 void triggerHoverCapture(App& app) {
     POINT pt{};
     if (!GetCursorPos(&pt)) return;
@@ -136,6 +149,12 @@ void triggerHoverCapture(App& app) {
     if (!foreground) return;
     logEvent(L"hover hotkey fired");
     app.controller->beginHoverCapture(foreground, pt);
+}
+// 迷你查词: opens the lookup box. It never touches the capture pipeline, so it keeps working
+// while 取词 is paused.
+void triggerMiniLookup(App& app) {
+    logEvent(L"mini hotkey fired");
+    if (app.popup) app.popup->openMini();
 }
 void CALLBACK foregroundProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject == OBJID_WINDOW && g_app && g_app->popup) g_app->popup->onForegroundChanged(hwnd);
@@ -182,7 +201,8 @@ bool ensureMouseHook(App& app) {
 // the mouse path of the whole desktop unless the user asked for a mouse shortcut.
 void maybeReleaseMouseHook(App& app) {
     const bool needed = (app.hotkeyActive && isMouseHotkeyVk(app.hotkeyVk)) ||
-                        (app.hoverHotkeyActive && isMouseHotkeyVk(app.hoverHotkeyVk));
+                        (app.hoverHotkeyActive && isMouseHotkeyVk(app.hoverHotkeyVk)) ||
+                        (app.miniHotkeyActive && isMouseHotkeyVk(app.miniHotkeyVk));
     if (!needed && app.mouseHook) {
         UnhookWindowsHookEx(app.mouseHook);
         app.mouseHook = nullptr;
@@ -192,6 +212,8 @@ void maybeReleaseMouseHook(App& app) {
 
 // A matching ctrl+mbutton (exact modifier set) is swallowed so the app under the pointer does
 // not also handle the middle click (link-in-new-tab, autoscroll, …).
+// Order matters: the 取词 branch comes first, so a 悬停取词 favourite that repeats it would
+// never fire here — which is why the same combination is registered as one key only.
 LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && g_app && w == WM_MBUTTONDOWN) {
         App& app = *g_app;
@@ -203,6 +225,11 @@ LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l) {
         if (!app.hotkeyPaused && app.hoverHotkeyActive && app.hoverHotkeyVk == VK_MBUTTON &&
             mods == app.hoverHotkeyMods) {
             PostMessageW(app.host, kMouseHotkeyMessage, kHoverHotkeyId, 0);
+            return 1;
+        }
+        // 迷你查词 stays available while 取词 is paused: no hotkeyPaused check here.
+        if (app.miniHotkeyActive && app.miniHotkeyVk == VK_MBUTTON && mods == app.miniHotkeyMods) {
+            PostMessageW(app.host, kMouseHotkeyMessage, kMiniHotkeyId, 0);
             return 1;
         }
     }
@@ -254,12 +281,27 @@ void unregisterHoverHotkey(App& app) {
     maybeReleaseMouseHook(app);
 }
 
+// 悬停取词 configured with the same combination as the 取词 shortcut: one key, not two. The
+// main hotkey already reads a selection first, then the word under the pointer, then OCR, so
+// a second registration could never fire (the 取词 branch wins in mouseHookProc and
+// RegisterHotKey would refuse the duplicate anyway).
+bool hoverHotkeyMerged(const App& app) {
+    UINT hoverMods = 0, hoverVk = 0, mainMods = 0, mainVk = 0;
+    return parseHotkey(app.config.hoverHotkey, &hoverMods, &hoverVk) &&
+           parseHotkey(app.config.hotkey, &mainMods, &mainVk) && hoverMods == mainMods &&
+           hoverVk == mainVk;
+}
+
 // (Re)registers 悬停取词 and reports the outcome: a shortcut another program already owns is
 // only logged and shown in a tray balloon, it never blocks startup, settings or the main hotkey.
 void restoreHoverHotkey(App& app, const wchar_t* context) {
     unregisterHoverHotkey(app);
     if (app.config.hoverHotkey.empty()) {
         logEvent(std::wstring(context) + L" hover=disabled");
+        return;
+    }
+    if (hoverHotkeyMerged(app)) {
+        logEvent(std::wstring(context) + L" hover=merged " + app.config.hoverHotkey);
         return;
     }
     if (registerHoverHotkey(app)) {
@@ -271,10 +313,70 @@ void restoreHoverHotkey(App& app, const wchar_t* context) {
     logEvent(std::wstring(context) + L" hover=inactive");
 }
 
+// 迷你查词 hotkey, low level: registers mods+vk under kMiniHotkeyId (a mouse button goes
+// through the WH_MOUSE_LL hook instead, exactly like the other two shortcuts).
+bool registerMiniHotkeyVk(App& app, UINT mods, UINT vk) {
+    if (isMouseHotkeyVk(vk)) {
+        if (!ensureMouseHook(app)) return false;
+    } else if (!RegisterHotKey(app.host, kMiniHotkeyId, mods | MOD_NOREPEAT, vk)) {
+        return false;
+    }
+    app.miniHotkeyMods = mods;
+    app.miniHotkeyVk = vk;
+    app.miniHotkeyActive = true;
+    return true;
+}
+
+void unregisterMiniHotkey(App& app) {
+    if (app.miniHotkeyActive && !isMouseHotkeyVk(app.miniHotkeyVk)) UnregisterHotKey(app.host, kMiniHotkeyId);
+    app.miniHotkeyActive = false;
+    maybeReleaseMouseHook(app);
+}
+
+// Registers `text` as the 迷你查词 shortcut, replacing whatever is registered now. An empty
+// value turns the shortcut off, which counts as success. False means the combination is
+// unusable: malformed, or already owned by another program (or by the 取词 shortcut, which is
+// still live while the settings window saves).
+bool applyMiniHotkey(App& app, const std::wstring& text) {
+    unregisterMiniHotkey(app);
+    if (text.empty()) return true;
+    UINT mods = 0, vk = 0;
+    if (!parseHotkey(text, &mods, &vk)) return false;
+    return registerMiniHotkeyVk(app, mods, vk);
+}
+
+// (Re)registers 迷你查词 from config.json and reports the outcome: a failure is only logged and
+// shown once as a tray balloon, it never blocks startup, settings or the 取词 shortcut.
+// 暂停取词 does not touch it — see restoreMiniHotkey callers.
+void restoreMiniHotkey(App& app, const wchar_t* context) {
+    unregisterMiniHotkey(app);
+    if (app.config.miniHotkey.empty()) {
+        logEvent(std::wstring(context) + L" mini=disabled");
+        return;
+    }
+    bool conflict = false;
+    {
+        UINT miniMods = 0, miniVk = 0, mainMods = 0, mainVk = 0;
+        conflict = !parseHotkey(app.config.miniHotkey, &miniMods, &miniVk) ||
+                   (parseHotkey(app.config.hotkey, &mainMods, &mainVk) && miniMods == mainMods &&
+                    miniVk == mainVk);
+    }
+    if (!conflict && applyMiniHotkey(app, app.config.miniHotkey)) {
+        logEvent(std::wstring(context) + L" mini=active " + app.config.miniHotkey);
+        return;
+    }
+    notify(app, L"迷你查词快捷键未注册", L"迷你查词快捷键 " + app.config.miniHotkey +
+                   L" 无法注册（格式无效、与取词快捷键重复，或已被其他程序占用）。可在「设置…」里更换，或留空关闭；取词快捷键不受影响。");
+    logEvent(std::wstring(context) + L" mini=inactive");
+}
+
 void refreshAfterResume(App& app) {
     app.popup->hide();
     app.controller->onResume();
+    // 迷你查词 does not go through the capture pipeline and stays available while 取词 is
+    // paused, so it is restored on both paths.
     if (app.hotkeyPaused) {
+        restoreMiniHotkey(app, L"resume");
         logEvent(L"resume hotkey=paused");
         return;
     }
@@ -282,12 +384,13 @@ void refreshAfterResume(App& app) {
     const bool mainRestored =
         parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk) && registerStoredHotkey(app);
     restoreHoverHotkey(app, L"resume");
+    restoreMiniHotkey(app, L"resume");
     if (mainRestored) {
         logEvent(L"resume hotkey=active");
         return;
     }
     notify(app, L"快捷键未恢复", L"恢复后无法注册全局快捷键 " + app.config.hotkey +
-                   L"。可通过托盘菜单「手动查询…」使用，或在「设置…」里更换快捷键。");
+                   L"。可通过托盘菜单「迷你查词…」使用，或在「设置…」里更换快捷键。");
     logEvent(L"resume hotkey=inactive");
 }
 
@@ -299,6 +402,8 @@ void toggleHotkey(App& app) {
     if (app.hotkeyActive) {
         unregisterHotkey(app);
         // 暂停取词 also releases the 悬停取词 hotkey; enabling registers both again.
+        // 迷你查词 is released by neither: it only opens the input box, so it keeps working
+        // while lookups are paused.
         unregisterHoverHotkey(app);
         app.hotkeyPaused = true;
     } else {
@@ -326,8 +431,10 @@ void showTrayMenu(App& app) {
     if (!app.config.hoverHotkey.empty())
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
                     (L"悬停取词：" + app.config.hoverHotkey +
-                     (app.hoverHotkeyActive ? L"" : L"（未生效）")).c_str());
-    AppendMenuW(menu, MF_STRING, kMenuManual, L"手动查询…");
+                     (app.hoverHotkeyActive ? L""
+                                            : (hoverHotkeyMerged(app) ? L"（与取词键相同）" : L"（未生效）")))
+                        .c_str());
+    AppendMenuW(menu, MF_STRING, kMenuManual, L"迷你查词…");
     AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_STRING, kMenuToggle, app.hotkeyActive ? L"暂停取词" : L"启用取词");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -360,7 +467,7 @@ void showTrayMenu(App& app) {
         showHome(app);
         break;
     case kMenuManual:
-        app.popup->openManual(L"", L"", L"");
+        app.popup->openMini();
         break;
     case kMenuSettings:
         showHome(app, HomeSection::Settings);
@@ -409,6 +516,8 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case kMouseHotkeyMessage:
         if (w == kHotkeyId && app.hotkeyActive) { triggerCapture(app); return 0; }
         if (w == kHoverHotkeyId && app.hoverHotkeyActive && !app.hotkeyPaused) { triggerHoverCapture(app); return 0; }
+        // 迷你查词 keeps working while 取词 is paused (it never runs the capture pipeline).
+        if (w == kMiniHotkeyId && app.miniHotkeyActive) { triggerMiniLookup(app); return 0; }
         return 0;
     case kTrayMessage:
         if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) showTrayMenu(app);
@@ -508,6 +617,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         SettingsValues values;
         values.hotkey = app.config.hotkey;
         values.hoverHotkey = app.config.hoverHotkey;
+        values.miniHotkey = app.config.miniHotkey;
         values.temperature = app.config.temperature;
         values.lifecycle = app.config.lifecycle;
         values.idleUnloadMinutes = app.config.idleUnloadMinutes;
@@ -538,10 +648,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             app.hotkeyMods = mods;
             app.hotkeyVk = vk;
         }
+        // 迷你查词 is registered before the file is written, so a combination another program
+        // owns refuses the save the same way a busy 取词 shortcut does.
+        const std::wstring oldMini = app.config.miniHotkey;
+        if (!applyMiniHotkey(app, values.miniHotkey)) {
+            unregisterHotkey(app);
+            app.hotkeyMods = oldMods;
+            app.hotkeyVk = oldVk;
+            if (wasActive) registerStoredHotkey(app);
+            applyMiniHotkey(app, oldMini);
+            if (error) *error = L"迷你查词快捷键 " + values.miniHotkey + L" 已被其他程序占用，未保存。";
+            return false;
+        }
         Config next = app.config;
         adoptPopupSize(&next);
         next.hotkey = values.hotkey;
         next.hoverHotkey = values.hoverHotkey;
+        next.miniHotkey = values.miniHotkey;
         next.temperature = values.temperature;
         next.lifecycle = values.lifecycle;
         next.idleUnloadMinutes = values.idleUnloadMinutes;
@@ -552,14 +675,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             app.hotkeyMods = oldMods;
             app.hotkeyVk = oldVk;
             if (wasActive) registerStoredHotkey(app);
+            applyMiniHotkey(app, oldMini);
             if (error) *error = L"无法写入配置文件，请检查磁盘权限。";
             return false;
         }
         app.config = next;
         // 悬停取词 is re-registered next to the main shortcut. 暂停取词 keeps both released;
         // a hover shortcut another program owns is reported but never blocks the save.
+        // 迷你查词 was registered above and stays live while 取词 is paused.
         if (app.hotkeyPaused) logEvent(L"settings hover=paused");
         else restoreHoverHotkey(app, L"settings");
+        logEvent(std::wstring(L"settings mini=") +
+                 (app.miniHotkeyActive ? L"active " + app.config.miniHotkey : L"disabled"));
         app.controller->setTemperature(values.temperature);
         app.controller->setLifecycleMode(values.lifecycle);
         app.controller->setEcoIdleTimeoutMs(values.idleUnloadMinutes * 60000);
@@ -573,7 +700,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         logEvent(L"settings saved");
         return true;
     };
-    hooks.openManual = [&app]() { if (app.popup) app.popup->openManual(L"", L"", L""); };
+    hooks.openManual = [&app]() { if (app.popup) app.popup->openMini(); };
     hooks.hotkeyActive = [&app]() { return app.hotkeyActive; };
     hooks.toggleHotkey = [&app]() { toggleHotkey(app); };
     app.popup = new Popup(instance, app.controller);
@@ -598,15 +725,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     if (parseHotkey(app.config.hotkey, &app.hotkeyMods, &app.hotkeyVk)) {
         if (!registerStoredHotkey(app))
-            notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「手动查询…」使用，或在托盘菜单「设置…」里修改快捷键。");
+            notify(app, L"快捷键被占用", L"全局快捷键 " + app.config.hotkey + L" 已被其他程序占用。可通过托盘菜单「迷你查词…」使用，或在托盘菜单「设置…」里修改快捷键。");
     } else {
         notify(app, L"快捷键格式无效", L"config.json 里的 hotkey 无效（示例：ctrl+alt+q）。可在托盘菜单「设置…」里修改。");
     }
-    // 悬停取词 is registered on its own: whatever happens here, the main hotkey and the rest of
-    // the app keep working.
+    // 悬停取词 and 迷你查词 are registered on their own: whatever happens there, the main
+    // hotkey and the rest of the app keep working.
     restoreHoverHotkey(app, L"start");
+    restoreMiniHotkey(app, L"start");
     logEvent(std::wstring(L"start version=0.1 hotkey=") +
              (app.hotkeyActive ? std::wstring(app.config.hotkey) : std::wstring(L"inactive")) +
+             L" mini=" +
+             (app.miniHotkeyActive ? app.config.miniHotkey
+                                   : (app.config.miniHotkey.empty() ? std::wstring(L"off")
+                                                                    : std::wstring(L"inactive"))) +
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
     g_testHook = testHook;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
@@ -626,6 +758,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.hotkeyActive && !isMouseHotkeyVk(app.hotkeyVk)) UnregisterHotKey(app.host, kHotkeyId);
     if (app.hoverHotkeyActive && !isMouseHotkeyVk(app.hoverHotkeyVk)) UnregisterHotKey(app.host, kHoverHotkeyId);
+    if (app.miniHotkeyActive && !isMouseHotkeyVk(app.miniHotkeyVk)) UnregisterHotKey(app.host, kMiniHotkeyId);
     if (app.mouseHook) { UnhookWindowsHookEx(app.mouseHook); app.mouseHook = nullptr; }
     delete app.home;
     app.home = nullptr;

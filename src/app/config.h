@@ -25,6 +25,16 @@ constexpr int kPopupHeightMin = 252;   // 220 + 32: still fits the 英/美 pronu
 constexpr int kPopupWidthMax = 4000;
 constexpr int kPopupHeightMax = 3000;
 
+// 迷你查词 window geometry, logical px at 96 dpi. The mini window has an input row plus the
+// result area in the same window and remembers the size the user dragged it to (miniWidth /
+// miniHeight). A config.json written by an older build has neither key: the defaults below.
+constexpr int kMiniWidthDefault = 470;
+constexpr int kMiniHeightDefault = 460;
+constexpr int kMiniWidthMin = 320;    // input row + the smallest result area that still works
+constexpr int kMiniHeightMin = 200;
+constexpr int kMiniWidthMax = 4000;
+constexpr int kMiniHeightMax = 3000;
+
 // Whether a lookup reads the selected word out loud on its own. 点击朗读 (the default) only
 // answers the speaker button of the popup; 一查词就朗读 also starts speaking as soon as a
 // word / phrase answer appears. Sentence and reading modes never read themselves.
@@ -40,6 +50,11 @@ struct Config {
     // feature off and is kept as such. A config.json written by an older build has no such key
     // and gets the default below.
     std::wstring hoverHotkey;  // optional extra shortcut; empty (default) shares the main hotkey
+    // 迷你查词: a global shortcut that opens the mini lookup box (one input line + the result
+    // in the same window). Only a parseHotkey-valid string is ever adopted; an empty value is
+    // the user turning the shortcut off and is kept as such. A config.json written by an older
+    // build has no such key and gets the default below.
+    std::wstring miniHotkey{L"ctrl+m"};
     double temperature{0.2};
     rt::RuntimeConfig runtime;
     std::wstring promptsDir; // empty = auto-detect
@@ -47,6 +62,8 @@ struct Config {
     int idleUnloadMinutes{10}; // Eco mode: unload after this many idle minutes (1..1440)
     int popupWidth{kPopupWidthDefault};   // floating window width, logical px
     int popupHeight{kPopupHeightDefault}; // floating window height, logical px
+    int miniWidth{kMiniWidthDefault};     // 迷你查词 window width, logical px
+    int miniHeight{kMiniHeightDefault};   // 迷你查词 window height, logical px
     // Result-cache capacity (docs 需求对照): oldest entries are evicted when either budget is
     // exceeded. Defaults: at most 5000 entries and 50 MB of answer text.
     size_t cacheMaxEntries{5000};

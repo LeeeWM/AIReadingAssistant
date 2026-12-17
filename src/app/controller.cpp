@@ -25,6 +25,18 @@ std::string narrowPath(const std::wstring& path) {
         return {};
     }
 }
+// ASCII name of a lookup mode for the log ("word" / "phrase" / "sentence" / …), so a capture
+// log line stays greppable whatever the UI language is.
+const wchar_t* modeKey(Mode mode) {
+    switch (mode) {
+    case Mode::Word: return L"word";
+    case Mode::Phrase: return L"phrase";
+    case Mode::Sentence: return L"sentence";
+    case Mode::Nuance: return L"nuance";
+    case Mode::Concept: return L"concept";
+    }
+    return L"word";
+}
 std::string quantizationOf(const std::string& model) {
     std::string upper;
     for (unsigned char c : model) upper += static_cast<char>(std::toupper(c));
@@ -323,6 +335,7 @@ void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_r
     if (!recognized.selection) return; // 仍然失败：保留原来的 issue，弹手动输入
     // hover = true 让现有的词典短语扩展对 OCR 结果同样生效。
     recognized.hover = true;
+    recognized.ocr = true;
     capture_result = std::move(recognized);
 }
 
@@ -640,6 +653,14 @@ void Controller::worker() {
                 post(new Update(u));
                 continue;
             }
+            // Unified 取词 path (one key): a selection wins, otherwise the word under the
+            // pointer, otherwise the OCR fallback above. Which branch answered and what the
+            // text classified as is logged, so a real-machine check can tell 单词 / 短语 /
+            // 句子 apart without guessing from the popup.
+            logEvent(std::wstring(L"capture path=") +
+                     (capture_result.ocr ? L"ocr"
+                                         : (capture_result.hover ? L"hover" : L"selection")) +
+                     L" mode=" + modeKey(capture_result.selection.snapshot.mode));
             // capture() falls back to the pointer when there is no selection; that word grows
             // into a phrase exactly like an explicit hover hotkey does.
             if (capture_result.hover) expandHoverPhrase(capture_result);

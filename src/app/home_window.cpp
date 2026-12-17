@@ -28,6 +28,7 @@ constexpr UINT kEditTemp = 304;
 constexpr UINT kEditIdle = 305;
 constexpr UINT kEditHover = 306;
 constexpr UINT kEditSource = 307;
+constexpr UINT kEditMini = 308;
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 #endif
@@ -127,7 +128,7 @@ void HomeWindow::createFonts() {
     fontBody_ = makeFont(14, 400);
     fontSmall_ = makeFont(12, 400);
     fontTiny_ = makeFont(11, 400);
-    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_, editTemp_, editIdle_})
         if (edit) SendMessageW(edit, WM_SETFONT, WPARAM(fontBody_), TRUE);
 }
 void HomeWindow::destroyFonts() {
@@ -223,12 +224,14 @@ bool HomeWindow::create() {
     editSource_ = makeEdit(kEditSource, ES_LEFT);
     editHotkey_ = makeEdit(kEditHotkey, ES_LEFT);
     editHover_ = makeEdit(kEditHover, ES_LEFT);
+    editMini_ = makeEdit(kEditMini, ES_LEFT);
     editTemp_ = makeEdit(kEditTemp, ES_LEFT);
     editIdle_ = makeEdit(kEditIdle, ES_LEFT | ES_NUMBER);
     // Own placeholder painting (no comctl32 v6 manifest needed).
-    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editTemp_, editIdle_})
+    for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_, editTemp_, editIdle_})
         if (edit) SetWindowSubclass(edit, &HomeWindow::editSubclass, 1, DWORD_PTR(this));
-    return editSearch_ && editNote_ && editSource_ && editHotkey_ && editHover_ && editTemp_ && editIdle_;
+    return editSearch_ && editNote_ && editSource_ && editHotkey_ && editHover_ && editMini_ &&
+           editTemp_ && editIdle_;
 }
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
@@ -240,10 +243,12 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
             const bool note = h == self->editNote_;
             const bool source = h == self->editSource_;
             const bool hover = h == self->editHover_;
+            const bool mini = h == self->editMini_;
             const wchar_t* hint = search ? L"搜索单词或释义"
                                : note   ? L"写点笔记，例如记忆方法或例句"
                                : source ? L"可选，例如书名、文章或课程名"
                                : hover  ? L"留空即共用主快捷键"
+                               : mini   ? L"默认 ctrl+m，留空关闭"
                                         : nullptr;
             if (hint) {
                 if (HDC dc = GetDC(h)) {
@@ -547,9 +552,9 @@ void HomeWindow::paint(HDC target) {
     if (fieldBrush_ && fieldBrushColor_ != theme_.field) { DeleteObject(fieldBrush_); fieldBrush_ = nullptr; }
     if (!fieldBrush_) { fieldBrush_ = CreateSolidBrush(theme_.field); fieldBrushColor_ = theme_.field; }
     hits_.clear();
-    showSearch_ = showNote_ = showSource_ = showHotkey_ = showHover_ = showTemp_ = showIdle_ = false;
+    showSearch_ = showNote_ = showSource_ = showHotkey_ = showHover_ = showMini_ = showTemp_ = showIdle_ = false;
     idleEnabled_ = true;
-    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
+    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rMini_ = rTemp_ = rIdle_ = RECT{0, 0, 0, 0};
     listView_ = detailView_ = RECT{0, 0, 0, 0};
     for (int i = 0; i < ScrollAreaCount; ++i) { thumb_[i] = track_[i] = RECT{0, 0, 0, 0}; }
 
@@ -597,6 +602,7 @@ void HomeWindow::syncEdits() {
     sync(editSource_, rSource_, showSource_, true);
     sync(editHotkey_, rHotkey_, showHotkey_, true);
     sync(editHover_, rHover_, showHover_, true);
+    sync(editMini_, rMini_, showMini_, true);
     sync(editTemp_, rTemp_, showTemp_, true);
     sync(editIdle_, rIdle_, showIdle_, idleEnabled_);
 }
@@ -725,7 +731,7 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
     const int xManual = right - sc(20) - wManual;
     const int xModel = xManual - sc(10) - wModel;
     const ModelState state = controller_ ? controller_->modelState() : ModelState::Stopped;
-    button(dc, RECT{xManual, btnY, xManual + wManual, btnY + btnH}, L"手动查询", CmdManual, BtnSecondary);
+    button(dc, RECT{xManual, btnY, xManual + wManual, btnY + btnH}, L"迷你查词", CmdManual, BtnSecondary);
     if (state == ModelState::Ready || state == ModelState::Loading)
         button(dc, RECT{xModel, btnY, xModel + wModel, btnY + btnH},
                state == ModelState::Loading ? L"停止加载" : L"卸载模型", CmdUnloadModel, BtnSecondary);
@@ -1178,11 +1184,12 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     int y = bandTop - scroll;
 
     // card 1: hotkeys — 取词 (main) + 悬停取词 (a word the pointer rests on, confirmed by hand)
-    const RECT c1{x, y, right, y + sc(168)};
+    // + 迷你查词 (the mini lookup box, default ctrl+m)
+    const RECT c1{x, y, right, y + sc(210)};
     card(dc, c1);
     text(dc, fontCard_, L"全局快捷键", RECT{x + sc(22), c1.top + sc(14), x + sc(300), c1.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
-    text(dc, fontSmall_, L"示例：ctrl+alt+q、ctrl+shift+f5、win+space、ctrl+mbutton（至少一个修饰键）",
+    text(dc, fontSmall_, L"示例：ctrl+alt+q、win+space、ctrl+m、ctrl+mbutton（至少一个修饰键）",
          RECT{x + sc(22), c1.top + sc(40), right - sc(290), c1.top + sc(72)}, theme_.muted,
          DT_LEFT | DT_WORDBREAK);
 
@@ -1204,9 +1211,28 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     fieldBox(dc, hoverField, focusedEdit_ == kEditHover);
     rHover_ = RECT{hoverField.left + sc(10), hoverField.top + sc(7), hoverField.right - sc(10), hoverField.bottom - sc(6)};
     showHover_ = true;
-    // The hint follows the text in the field, so the user sees 已关闭 the moment it is cleared.
-    text(dc, fontSmall_, home::hoverHotkeyHint(editText(editHover_)),
-         RECT{x + sc(22) + labelW + sc(12), row2, hoverField.left - sc(10), row2 + sc(34)},
+    // The hint follows the text in the field, so the user sees 已关闭 the moment it is cleared —
+    // and 与取词键相同，已合并 when the field repeats the main shortcut (one key, not two).
+    {
+        const std::wstring hoverText = editText(editHover_);
+        const std::wstring mergeNote = home::hoverHotkeyMergeNote(hoverText, editText(editHotkey_));
+        const bool merged = !mergeNote.empty();
+        text(dc, merged ? fontBold_ : fontSmall_, merged ? mergeNote : home::hoverHotkeyHint(hoverText),
+             RECT{x + sc(22) + labelW + sc(12), row2, hoverField.left - sc(10), row2 + sc(34)},
+             merged ? theme_.accent : theme_.muted,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    // row 3: 迷你查词快捷键 (blank turns its shortcut off; the mini box stays in the tray menu)
+    const int row3 = row2 + sc(42);
+    text(dc, fontBold_, home::miniHotkeyLabel(), RECT{x + sc(22), row3, x + sc(22) + labelW, row3 + sc(34)},
+         theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const RECT miniField{right - sc(22) - sc(240), row3, right - sc(22), row3 + sc(34)};
+    fieldBox(dc, miniField, focusedEdit_ == kEditMini);
+    rMini_ = RECT{miniField.left + sc(10), miniField.top + sc(7), miniField.right - sc(10), miniField.bottom - sc(6)};
+    showMini_ = true;
+    text(dc, fontSmall_, home::miniHotkeyHint(editText(editMini_)),
+         RECT{x + sc(22) + labelW + sc(12), row3, miniField.left - sc(10), row3 + sc(34)},
          theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // card 2: 高级 group — sampling temperature, collapsed by default
@@ -1429,6 +1455,8 @@ void HomeWindow::loadSettingsFields() {
     SetWindowTextW(editHotkey_, current.hotkey.c_str());
     // 悬停取词: an empty field is the feature switched off, so an empty value round-trips.
     if (editHover_) SetWindowTextW(editHover_, current.hoverHotkey.c_str());
+    // 迷你查词: an empty field turns its shortcut off; the default (ctrl+m) comes back as text.
+    if (editMini_) SetWindowTextW(editMini_, current.miniHotkey.c_str());
     wchar_t buf[32];
     std::swprintf(buf, 32, L"%.2g", current.temperature);
     SetWindowTextW(editTemp_, buf);
@@ -1439,14 +1467,14 @@ void HomeWindow::loadSettingsFields() {
 void HomeWindow::saveSettings() {
     SettingsValues values;
     std::wstring error;
-    if (!validateSettings(editText(editHotkey_), editText(editHover_), editText(editTemp_),
-                          editText(editIdle_), pendingLifecycle_, &values, &error)) {
+    if (!validateSettings(editText(editHotkey_), editText(editHover_), editText(editMini_),
+                          editText(editTemp_), editText(editIdle_), pendingLifecycle_, &values, &error)) {
         settingsError_ = error;
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
-    // validateSettings only reads the four text fields; the two 朗读 values are picked here
-    // rather than typed, so they are copied over from the segmented control.
+    // validateSettings only reads the text fields; the 朗读 values are picked here rather than
+    // typed, so they are copied over from the segmented control.
     values.readAloud = pendingReadAloud_;
     values.voice = settingsCurrent_.voice;
     if (hooks_.applySettings && !hooks_.applySettings(values, &error)) {
@@ -1561,12 +1589,13 @@ void HomeWindow::onCommand(WPARAM w) {
         applySearchFilter();
         if (vocabSel_ >= 0 && vocabSel_ < int(vocab_.size())) loadNoteFromSelection();
         InvalidateRect(hwnd_, nullptr, FALSE);
-    } else if (id == kEditHover && code == EN_CHANGE) {
-        // The hint next to the 悬停取词 field follows what is typed there.
+    } else if ((id == kEditHotkey || id == kEditHover || id == kEditMini) && code == EN_CHANGE) {
+        // The hints next to the 悬停取词 / 迷你查词 fields follow what is typed there (the merge
+        // note appears the moment the two shortcuts match, whichever field was edited).
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
         if (id == kEditSearch || id == kEditNote || id == kEditSource || id == kEditHotkey ||
-            id == kEditHover || id == kEditTemp || id == kEditIdle) {
+            id == kEditHover || id == kEditMini || id == kEditTemp || id == kEditIdle) {
             focusedEdit_ = code == EN_SETFOCUS ? id : 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }

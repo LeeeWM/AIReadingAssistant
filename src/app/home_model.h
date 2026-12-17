@@ -48,6 +48,13 @@ std::wstring readAloudHint(ReadAloud mode);
 // value that could never be registered) reads as 已关闭.
 const wchar_t* hoverHotkeyLabel();
 std::wstring hoverHotkeyHint(const std::wstring& hoverHotkey);
+// 悬停取词 = 取词快捷键 is one key, not two: the row shows this note instead of the regular
+// hint. Empty while the two shortcuts differ (or one of them is blank).
+std::wstring hoverHotkeyMergeNote(const std::wstring& hoverHotkey, const std::wstring& hotkey);
+// 迷你查词 row of the settings page: its label and the hint next to its field. Blank reads as
+// 已关闭 (the mini box then opens from the tray menu only).
+const wchar_t* miniHotkeyLabel();
+std::wstring miniHotkeyHint(const std::wstring& miniHotkey);
 
 // ---- overview page ----
 // The three stat tiles share one width and sit exactly `gap` apart. Any leftover

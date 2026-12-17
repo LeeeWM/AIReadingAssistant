@@ -46,6 +46,37 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("HomeSection::Vocabulary", main)
         self.assertIn("setDataChanged", main)
 
+    def test_mini_lookup_hotkey_wiring(self):
+        # 阶段 1: 迷你查词热键 + 统一取词. The config keys, the hotkey registration and the
+        # settings row all have to exist for the wiring to be real.
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
+        config_h = (ROOT / "src/app/config.h").read_text(encoding="utf-8")
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        settings = (ROOT / "src/app/settings.cpp").read_text(encoding="utf-8")
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        controller = (ROOT / "src/app/controller.cpp").read_text(encoding="utf-8")
+        self.assertIn('miniHotkey{L"ctrl+m"}', config_h)
+        self.assertIn('"miniHotkey"', config)
+        self.assertIn('"miniWidth"', config)
+        self.assertIn('"miniHeight"', config)
+        self.assertIn("kMiniHotkeyId", main)
+        self.assertIn("restoreMiniHotkey", main)
+        self.assertIn("applyMiniHotkey", main)
+        self.assertIn("triggerMiniLookup", main)
+        self.assertIn("hoverHotkeyMerged", main)
+        self.assertIn("迷你查词…", main)
+        self.assertNotIn("手动查询…", main)
+        self.assertIn("openMini", popup)
+        self.assertIn("miniHotkey", settings)
+        self.assertIn("迷你查词快捷键", settings)
+        self.assertIn("miniHotkeyLabel", home)
+        self.assertIn("hoverHotkeyMergeNote", home)
+        self.assertIn("editMini_", home)
+        # The unified 取词 path logs which branch answered, so a real-machine check can tell
+        # 单词 / 短语 / 句子 apart in app.log.
+        self.assertIn("capture path=", controller)
+
     def test_popup_copy_feedback(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
         self.assertIn("已复制解释", popup)

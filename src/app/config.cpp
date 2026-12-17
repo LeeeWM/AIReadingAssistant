@@ -134,6 +134,21 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
                 config.hoverHotkey = formatHotkey(hoverMods, hoverVk);
         }
     }
+    // 迷你查词快捷键. Missing key or an unparsable value keeps the default (ctrl+m); an empty
+    // string is the user turning the shortcut off and is kept as such.
+    if (const auto* v = parsed->find("miniHotkey"); v && v->isString()) {
+        std::wstring miniText;
+        for (wchar_t c : wideFromUtf8(v->string)) {
+            if (!std::iswspace(c)) miniText += c;
+        }
+        if (miniText.empty()) {
+            config.miniHotkey.clear();
+        } else {
+            UINT miniMods = 0, miniVk = 0;
+            if (parseHotkey(miniText, &miniMods, &miniVk))
+                config.miniHotkey = formatHotkey(miniMods, miniVk);
+        }
+    }
     if (const auto* v = parsed->find("temperature");
         v && v->isNumber() && v->number >= 0.0 && v->number <= 2.0)
         config.temperature = v->number;
@@ -161,6 +176,15 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         v && v->isNumber() && v->number >= kPopupHeightMin && v->number <= kPopupHeightMax &&
         v->number == static_cast<int>(v->number))
         config.popupHeight = static_cast<int>(v->number);
+    // 迷你查词 window geometry: same treatment as the floating window size just above.
+    if (const auto* v = parsed->find("miniWidth");
+        v && v->isNumber() && v->number >= kMiniWidthMin && v->number <= kMiniWidthMax &&
+        v->number == static_cast<int>(v->number))
+        config.miniWidth = static_cast<int>(v->number);
+    if (const auto* v = parsed->find("miniHeight");
+        v && v->isNumber() && v->number >= kMiniHeightMin && v->number <= kMiniHeightMax &&
+        v->number == static_cast<int>(v->number))
+        config.miniHeight = static_cast<int>(v->number);
     // Result-cache capacity. Out-of-range or non-integer values keep the default, so a
     // hand-edited file cannot disable eviction or ask for an absurd cache.
     if (const auto* v = parsed->find("cacheMaxEntries");
@@ -193,6 +217,7 @@ std::string serializeConfig(const Config& config) {
     return "{\n"
            "  \"hotkey\": " + json::quote(toUtf8(config.hotkey)) + ",\n"
            "  \"hoverHotkey\": " + json::quote(toUtf8(config.hoverHotkey)) + ",\n"
+           "  \"miniHotkey\": " + json::quote(toUtf8(config.miniHotkey)) + ",\n"
            "  \"temperature\": " + numberText(config.temperature) + ",\n" +
            "  \"engine\": " + json::quote(toUtf8(config.runtime.engine)) + ",\n"
            "  \"vendor\": " + json::quote(toUtf8(config.runtime.vendor)) + ",\n"
@@ -202,6 +227,8 @@ std::string serializeConfig(const Config& config) {
            "  \"idle_unload_minutes\": " + std::to_string(config.idleUnloadMinutes) + ",\n"
            "  \"popupWidth\": " + std::to_string(config.popupWidth) + ",\n"
            "  \"popupHeight\": " + std::to_string(config.popupHeight) + ",\n" +
+           "  \"miniWidth\": " + std::to_string(config.miniWidth) + ",\n"
+           "  \"miniHeight\": " + std::to_string(config.miniHeight) + ",\n" +
            "  \"cacheMaxEntries\": " + std::to_string(config.cacheMaxEntries) + ",\n" +
            "  \"cacheMaxBytes\": " + std::to_string(config.cacheMaxBytes) + ",\n" +
            "  \"readAloud\": " + json::quote(std::string(readAloudKeyUtf8(config.readAloud))) + ",\n"

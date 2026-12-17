@@ -27,6 +27,9 @@ struct Capture {
     // Hover capture only: the word under the pointer was read with RangeFromPoint (no selection
     // was involved), and the surrounding text window was cut by the read limit on that side.
     bool hover{};
+    // Set by the OCR fallback: the text came from a screenshot of the pointer area, not from
+    // UIA (it counts as hover for the phrase expansion).
+    bool ocr{};
     bool leftClipped{};
     bool rightClipped{};
     bool hasRect() const { return rect.right > rect.left && rect.bottom > rect.top; }
