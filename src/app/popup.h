@@ -69,6 +69,12 @@ public:
     void setLibraryOpener(std::function<void()> open) { openLibrary_ = std::move(open); }
     void setSettingsOpener(std::function<void()> open) { openSettings_ = std::move(open); }
     void setDataChanged(std::function<void()> changed) { dataChanged_ = std::move(changed); }
+    // 网页搜索 / 百科 of the "…" menu: `encyclopedia` picks the 百科 engine instead of the 搜索
+    // one, `query` is the word under the answer (or the 迷你查词 input line). The host builds
+    // the URL from config.json (app/weblink.h) and hands it to the default browser.
+    void setWebOpener(std::function<void(bool encyclopedia, const std::wstring& query)> open) {
+        webOpener_ = std::move(open);
+    }
     // 朗读: 点击朗读 / 一查词就朗读 (`voice` names an installed SAPI voice, empty = best
     // English one; `accent` is what 一查词就朗读 starts on its own). Applied immediately when
     // the settings window saves.
@@ -193,7 +199,9 @@ private:
         // own commands, so painting and behaviour never mix with the footer's slots.
         CmdMiniSettings = 22, CmdMiniPaste = 23, CmdContextToggle = 24,
         CmdRecent0 = 25,                 // .. CmdRecent0 + kMiniRecents - 1
-        CmdMiniSave = 30, CmdMiniPin = 31, CmdMiniClose = 32
+        CmdMiniSave = 30, CmdMiniPin = 31, CmdMiniClose = 32,
+        // 网页搜索 / 百科 (the "…" menu of both the floating window and 迷你查词).
+        CmdWebSearch = 33, CmdWiki = 34
     };
     static constexpr int kMiniRecents = 5;   // 最近查词 kept in memory for this run
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
@@ -297,6 +305,9 @@ private:
     void drawMiniHead(HDC dc, const Layout& L) const;
     bool miniToolEnabled(int cmd) const;
     std::wstring inputText() const;          // text of the single-line input row
+    // 网页搜索 / 百科 query: the word the answer is about (snapshot selection), else whatever
+    // is typed in the 迷你查词 input line. Empty disables the two menu entries.
+    std::wstring webQuery() const;
     std::wstring contextText() const;        // text of the 原句 / 上下文 box
     bool inputEmpty() const;
     void fillInput(const std::wstring& selected, const std::wstring& context);
@@ -380,6 +391,7 @@ private:
     std::function<void()> openLibrary_;
     std::function<void()> openSettings_;
     std::function<void()> dataChanged_;
+    std::function<void(bool encyclopedia, const std::wstring& query)> webOpener_;
     dictionary::Lookup lookup_{};
     std::wstring dictLine_{};
     std::wstring ipaUk_{}, ipaUs_{};               // 英 / 美 IPA shown on the pronunciation row

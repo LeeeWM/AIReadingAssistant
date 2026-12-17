@@ -1,6 +1,8 @@
 #pragma once
 #include "app/config.h"
 #include "app/controller.h"
+#include "app/settings.h"
+#include "app/weblink.h"
 #include "dictionary/lexicon.h"
 #include "storage/learning.h"
 #include <string>
@@ -115,9 +117,20 @@ std::wstring answerStatusText(Phase phase, bool hasBody, const std::wstring& err
 std::wstring answerMetaText(long long totalMs, bool cacheHit);
 // One line for the 词典 card when neither book knows the word.
 std::wstring dictionaryEmptyNote(const std::wstring& query, Mode mode);
-// 网页搜索 / 百科: the two URLs the page's buttons open in the default browser. Stage 4
-// replaces these two with the switchable engine list (app/weblink.h).
-std::wstring percentEncode(const std::wstring& text);
-std::wstring webSearchUrl(const std::wstring& query);
-std::wstring webEncyclopediaUrl(const std::wstring& query);
+// 网页搜索 / 百科 URLs are built by the shared engine module (app/weblink.h): the page's two
+// buttons, the popup "…" menu and 迷你查词 all go through it, so this file no longer carries a
+// private copy of the percent encoder.
+
+// ---- 网页搜索 card of the settings page ----
+// Name of one engine group as the card heads its rows: 搜索 / 词典 / 百科.
+const wchar_t* webGroupLabel(web::Group group);
+// One-line status under the card title: which engines the two buttons open right now.
+std::wstring webEngineSummary(const std::wstring& searchEngineKey,
+                              const std::wstring& encyclopediaKey);
+
+// ---- 启动与常规 card / overview switches ----
+// Label of one switch. 开机自动启动的说明随状态变化（"登录后自动启动" / "登录后不会自动运行"），
+// so the row always says what the switch currently does.
+const wchar_t* startupLabel(StartupSwitch which);
+std::wstring startupHint(StartupSwitch which, bool on);
 } // namespace reader::app::home

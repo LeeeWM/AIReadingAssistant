@@ -207,19 +207,18 @@ class RepositoryTests(unittest.TestCase):
         # IME: an open composition owns Enter, exactly like 迷你查词.
         self.assertIn("imeComposing(h)", home)
         self.assertIn("ImmGetCompositionStringW", home)
-        # 网页搜索 / 百科 open the default browser through the host hooks.
+        # 网页搜索 / 百科 open the default browser through the host hooks (the URL builder is
+        # the shared engine module of stage 4, see test_web_search_stage4_wiring below).
         for needle in ["openWebSearch", "openEncyclopedia"]:
             self.assertIn(needle, home_h)
             self.assertIn(needle, main)
-        self.assertIn("home::webSearchUrl", main)
-        self.assertIn("home::webEncyclopediaUrl", main)
+        self.assertIn("openWebLink", main)
         self.assertIn("ShellExecuteW", main)
 
         # Pure helpers of the page live in home_model (covered by home_tests).
         for needle in ["std::wstring searchQuery", "std::string searchModeKey",
                        "bool searchLooksUpDictionary", "std::vector<AnswerRow> answerRows",
-                       "answerStatusText", "answerMetaText", "dictionaryEmptyNote",
-                       "percentEncode", "webSearchUrl", "webEncyclopediaUrl"]:
+                       "answerStatusText", "answerMetaText", "dictionaryEmptyNote"]:
             self.assertIn(needle, home_model)
         # Browser URLs never go online from the app itself: they are opened, not fetched.
         self.assertNotIn("WinHttp", home)
@@ -231,6 +230,172 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue((ROOT / "scripts/home_search_shots.ps1").exists())
         manual = (ROOT / "docs/user-manual.md").read_text(encoding="utf-8")
         self.assertIn("查词", manual)
+
+    def test_web_search_stage4_wiring(self):
+        # 阶段 4: 网页搜索 + 百科 (shared engine module, config keys, three entry points, 设置页).
+        weblink_h = (ROOT / "src/app/weblink.h").read_text(encoding="utf-8")
+        weblink = (ROOT / "src/app/weblink.cpp").read_text(encoding="utf-8")
+        config_h = (ROOT / "src/app/config.h").read_text(encoding="utf-8")
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
+        settings_h = (ROOT / "src/app/settings.h").read_text(encoding="utf-8")
+        settings = (ROOT / "src/app/settings.cpp").read_text(encoding="utf-8")
+        home_h = (ROOT / "src/app/home_window.h").read_text(encoding="utf-8")
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        home_model_h = (ROOT / "src/app/home_model.h").read_text(encoding="utf-8")
+        home_model = (ROOT / "src/app/home_model.cpp").read_text(encoding="utf-8")
+        popup_h = (ROOT / "src/app/popup.h").read_text(encoding="utf-8")
+        popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        # 纯函数: UTF-8 percent encoding + the engine table of the three groups.
+        for needle in ["enum class Group", "struct Engine", "engines()", "findEngine",
+                       "isSearchEngineKey", "isEncyclopediaKey", "engineLabel", "webQueryText",
+                       "percentEncode", "validTemplate", "webSearchUrl", "searchUrl",
+                       "encyclopediaUrl", "{q}"]:
+            self.assertIn(needle, weblink_h)
+        for key in ['L"bing"', 'L"google"', 'L"baidu"', 'L"custom"', 'L"youdao"',
+                    'L"cambridge"', 'L"wiki_zh"', 'L"wiki_en"', 'L"baike"']:
+            self.assertIn(key, weblink)
+        for url in ["https://www.bing.com/search?q={q}", "https://www.google.com/search?q={q}",
+                    "https://www.baidu.com/s?wd={q}", "https://dict.youdao.com/result?word={q}",
+                    "https://dictionary.cambridge.org/dictionary/english/{q}",
+                    "https://zh.wikipedia.org/w/index.php?search={q}",
+                    "https://en.wikipedia.org/w/index.php?search={q}",
+                    "https://baike.baidu.com/search/word?word={q}"]:
+            self.assertIn(url, weblink)
+        # 中文标签 of the chips in the settings page / the menus.
+        for label in ["L\"必应\"", "L\"Google\"", "L\"百度\"", "L\"自定义\"", "L\"有道\"",
+                      "L\"剑桥\"", "L\"维基中文\"", "L\"维基英文\"", "L\"百度百科\""]:
+            self.assertIn(label, weblink)
+        # The single copy of the encoder: home_model no longer carries its own (stage 3 placeholder).
+        for stale in ["percentEncode", "webSearchUrl", "webEncyclopediaUrl"]:
+            self.assertNotIn(stale, home_model)
+            self.assertNotIn(stale, home_model_h)
+        self.assertIn("web::webQueryText", home_model)
+
+        # config.json keys with defaults and fallbacks.
+        for needle in ["webSearchEngine{L\"bing\"}", "webEncyclopedia{L\"wiki_zh\"}",
+                       "webSearchTemplate"]:
+            self.assertIn(needle, config_h)
+        for needle in ['parsed->find("webSearchEngine")', 'parsed->find("webEncyclopedia")',
+                       'parsed->find("webSearchTemplate")', 'isSearchEngineKey(key)',
+                       'isEncyclopediaKey(key)', 'validTemplate(templ)',
+                       '\\"webSearchEngine\\": ', '\\"webEncyclopedia\\": ',
+                       '\\"webSearchTemplate\\": ']:
+            self.assertIn(needle, config)
+
+        # SettingsValues / validateSettings / applySettings carry the engine choice.
+        for needle in ["webSearchEngine", "webEncyclopedia", "webSearchTemplate",
+                       "validateWebSettings", "StartupSwitch"]:
+            self.assertIn(needle, settings_h)
+        self.assertIn("bool validateWebSettings", settings)
+        self.assertIn("isSearchEngineKey(engine)", settings)
+
+        # Settings page: 网页搜索 card with the three groups + the 自定义 template EDIT.
+        for needle in ["L\"网页搜索\"", "CmdPickWebEngine", "CmdPickWebEncyclopedia",
+                       "home::webGroupLabel", "home::webEngineSummary", "editWebTemplate_",
+                       "kEditWebTemplate = 310", "kWebTemplatePrompt", "showWebTemplate_",
+                       "validateWebSettings(pendingWebEngine_", "pendingWebEngine_",
+                       "pendingWebEncyclopedia_"]:
+            self.assertIn(needle, home)
+        for needle in ["CmdPickWebEngine", "CmdPickWebEncyclopedia", "editWebTemplate_",
+                       "pendingWebEngine_", "pendingWebEncyclopedia_"]:
+            self.assertIn(needle, home_h)
+        self.assertIn("web::engines()", home)
+
+        # 三个入口: 查词页按钮、浮窗「…」菜单 / 迷你查词、开户走同一份引擎表 + ShellExecute.
+        self.assertIn("app.popup->setWebOpener", main)
+        self.assertIn("web::searchUrl(app.config", main)
+        self.assertIn("web::encyclopediaUrl(app.config", main)
+        self.assertIn("ShellExecuteW(owner, L\"open\", url.c_str()", main)
+        self.assertIn("web open kind=", main)
+        for needle in ["CmdWebSearch = 33, CmdWiki = 34", "setWebOpener", "webQuery()"]:
+            self.assertIn(needle, popup_h)
+        for needle in ["{CmdWebSearch, L\"网页搜索\"}", "{CmdWiki, L\"百科\"}",
+                       "case CmdWebSearch:", "case CmdWiki:", "std::wstring Popup::webQuery"]:
+            self.assertIn(needle, popup)
+        # No in-app networking: the two buttons only hand a finished URL to the shell.
+        self.assertNotIn("WinHttp", home)
+        self.assertNotIn("WinHttp", popup)
+        self.assertNotIn("WinHttp", main)
+
+        self.assertIn("src/app/weblink.cpp", cmake)
+        self.assertIn("src/app/startup.cpp", cmake)
+
+    def test_startup_settings_stage5_wiring(self):
+        # 阶段 5: 启动与常规 (registry autostart, silent start, preload, close to tray).
+        startup_h = (ROOT / "src/app/startup.h").read_text(encoding="utf-8")
+        startup = (ROOT / "src/app/startup.cpp").read_text(encoding="utf-8")
+        config_h = (ROOT / "src/app/config.h").read_text(encoding="utf-8")
+        config = (ROOT / "src/app/config.cpp").read_text(encoding="utf-8")
+        home_h = (ROOT / "src/app/home_window.h").read_text(encoding="utf-8")
+        home = (ROOT / "src/app/home_window.cpp").read_text(encoding="utf-8")
+        home_model = (ROOT / "src/app/home_model.cpp").read_text(encoding="utf-8")
+        main = (ROOT / "src/app/main.cpp").read_text(encoding="utf-8")
+        settings_h = (ROOT / "src/app/settings.h").read_text(encoding="utf-8")
+
+        # 开机自动启动: registry only — no config key, no bootstrapper, one quoted command line.
+        for needle in ["kRunValueName", "autostartKeyPath", "autostartCommand", "isAutostartEnabled",
+                       "setAutostart", "refreshAutostart", "READING_ASSISTANT_RUN_KEY"]:
+            self.assertIn(needle, startup_h)
+        self.assertIn("Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run", startup)
+        self.assertIn("RegSetValueExW", startup)
+        self.assertIn("RegDeleteValueW", startup)
+        self.assertIn('L"\\"" + exePath + L"\\" --autostart"', startup)
+        self.assertNotIn("autostart", config_h.lower())
+        self.assertNotIn("autostart", config.lower())
+
+        # 三个 config 开关，默认全 true，旧配置缺键取默认.
+        for needle in ["silentStart{true}", "preloadModel{true}", "closeToTray{true}"]:
+            self.assertIn(needle, config_h)
+        for needle in ['parsed->find("silentStart")', 'parsed->find("preloadModel")',
+                       'parsed->find("closeToTray")', '\\"silentStart\\": ',
+                       '\\"preloadModel\\": ', '\\"closeToTray\\": ']:
+            self.assertIn(needle, config)
+        for needle in ["bool silentStart{true}", "bool preloadModel{true}",
+                       "bool closeToTray{true}"]:
+            self.assertIn(needle, settings_h)
+
+        # main.cpp: --autostart, the silent start, the preload switch, the ✕ path and the
+        # autostart refresh of a moved portable folder.
+        self.assertIn("--autostart", main)
+        self.assertIn("autostartLaunch", main)
+        self.assertIn("refreshAutostart()", main)
+        self.assertIn("if (app.config.preloadModel)", main)
+        self.assertIn("start warmup=off", main)
+        self.assertIn("const bool showHub = !app.config.silentStart && !autostartLaunch && !testHook;",
+                      main)
+        self.assertIn("if (showHub) showHome(app, HomeSection::Overview);", main)
+        self.assertIn("hooks.closeWindow", main)
+        self.assertIn("DestroyWindow(app.host)", main)
+        self.assertIn("hooks.applySwitch", main)
+        self.assertIn("hooks.autostartEnabled", main)
+        self.assertIn("bool applyStartupSwitch", main)
+        self.assertIn("start silent=", main)
+
+        # 设置页「启动与常规」卡片: four switches, applied on click (no 保存设置), plus the two
+        # overview quick switches using the very same commands and handler.
+        for needle in ["L\"启动与常规\"", "CmdToggleAutostart", "CmdToggleSilentStart",
+                       "CmdTogglePreloadModel", "CmdToggleCloseToTray", "applyStartupSwitch",
+                       "toggleSwitch(dc,"]:
+            self.assertIn(needle, home)
+        for needle in ["CmdToggleAutostart", "CmdToggleSilentStart", "CmdTogglePreloadModel",
+                       "CmdToggleCloseToTray", "applyStartupSwitch", "closeWindow"]:
+            self.assertIn(needle, home_h)
+        self.assertIn("case CmdClose: if (hooks_.closeWindow)", home)
+        self.assertIn("home::startupLabel", home)
+        self.assertIn("home::startupHint", home)
+        self.assertIn("L\"开机自启\"", home)
+        self.assertIn("L\"静默启动\"", home)
+        self.assertIn("autostartOn_ = hooks_.autostartEnabled", home)
+        for needle in ["startupLabel", "startupHint"]:
+            self.assertIn(needle, home_model)
+        # A failed registry / config write never flips the switch: the hub re-reads both.
+        self.assertIn("flash(error.empty()", home)
+        self.assertIn("refreshData();", home)
+        # The settings page states that the switches need no save button.
+        self.assertIn("点一下立即生效并写入磁盘", home)
 
     def test_popup_copy_feedback(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf-8")

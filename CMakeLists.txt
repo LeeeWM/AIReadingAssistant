@@ -27,7 +27,7 @@ add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
 add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
                src/app/popup.cpp src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
-               src/app/dict_view.cpp
+               src/app/dict_view.cpp src/app/weblink.cpp src/app/startup.cpp
                src/app/speech.cpp src/app/log.cpp src/app/resources.cpp src/app/app.rc)
 # rc.exe resolves "app.ico" next to app.rc, not next to the build directory.
 set_source_files_properties(src/app/app.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
@@ -45,7 +45,7 @@ if(BUILD_TESTING)
   add_executable(hover_tests tests/hover_tests.cpp)
   target_link_libraries(hover_tests PRIVATE reading)
   add_test(NAME hover COMMAND hover_tests)
-  add_executable(settings_tests tests/settings_tests.cpp src/app/config.cpp src/app/settings.cpp src/app/resources.cpp src/app/log.cpp)
+  add_executable(settings_tests tests/settings_tests.cpp src/app/config.cpp src/app/settings.cpp src/app/startup.cpp src/app/weblink.cpp src/app/resources.cpp src/app/log.cpp)
   target_link_libraries(settings_tests PRIVATE inference query reading comctl32 gdi32 dxgi psapi)
   add_test(NAME settings COMMAND settings_tests)
   set_tests_properties(settings PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
@@ -54,7 +54,7 @@ if(BUILD_TESTING)
   add_executable(runtime_tests tests/runtime_tests.cpp)
   target_link_libraries(runtime_tests PRIVATE inference)
   add_test(NAME runtime COMMAND runtime_tests $<TARGET_FILE:fake_llama_server>)
-  add_executable(controller_tests tests/controller_tests.cpp src/app/controller.cpp src/app/config.cpp src/app/log.cpp)
+  add_executable(controller_tests tests/controller_tests.cpp src/app/controller.cpp src/app/config.cpp src/app/weblink.cpp src/app/log.cpp)
   target_link_libraries(controller_tests PRIVATE inference query reading)
   add_test(NAME controller COMMAND controller_tests $<TARGET_FILE:fake_llama_server>)
   find_package(Python3 COMPONENTS Interpreter)
@@ -78,13 +78,13 @@ if(BUILD_TESTING)
   add_test(NAME learning COMMAND learning_tests)
   set_tests_properties(learning PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # Pure presentation helpers of the hub window (no window is created).
-  add_executable(home_tests tests/home_tests.cpp src/app/home_model.cpp src/app/config.cpp src/app/resources.cpp)
+  add_executable(home_tests tests/home_tests.cpp src/app/home_model.cpp src/app/config.cpp src/app/weblink.cpp src/app/resources.cpp)
   target_link_libraries(home_tests PRIVATE learning inference query reading comctl32 gdi32 dxgi psapi)
   add_test(NAME home COMMAND home_tests)
   set_tests_properties(home PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
   add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/dict_view.cpp
-                 src/app/speech.cpp src/app/controller.cpp src/app/config.cpp src/app/log.cpp)
+                 src/app/speech.cpp src/app/controller.cpp src/app/config.cpp src/app/weblink.cpp src/app/log.cpp)
   target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi winmm imm32)
   add_test(NAME popup COMMAND popup_tests)
   # The test reads tests/fixtures/eudic-sample.db by relative path.

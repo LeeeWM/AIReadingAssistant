@@ -19,6 +19,8 @@ constexpr int kSpeakUk = 20, kSpeakUs = 21;
 // 迷你查词: title row tools, the 原句 toggle, 最近查词 rows.
 constexpr int kMiniSettings = 22, kMiniPaste = 23, kContextToggle = 24, kRecent0 = 25;
 constexpr int kMiniSave = 30, kMiniPin = 31, kMiniClose = 32;
+// 阶段 4: the two browser entries of the "…" menu.
+constexpr int kWebSearch = 33, kWiki = 34;
 } // namespace cmd
 
 namespace {
@@ -212,6 +214,88 @@ int main() {
     popup.testOpenMenu(false);
     CHECK(!findLabel(sentenceMenu, L"查看原句")->enabled);
     CHECK(findLabel(sentenceMenu, L"迷你查词")->enabled);
+
+    // ---- 阶段 4: the "…" menu also offers 网页搜索 / 百科 (one per browser entry point) ----
+    {
+        popup.testInject(1);                   // a word answer: both entries have something to open
+        popup.testOpenMenu(true);
+        auto webMenu = popup.testLayout();
+        popup.testOpenMenu(false);
+        CHECK(webMenu.height == base.height);
+        CHECK(same(webMenu.footer, base.footer));
+        const wchar_t* names[2] = {L"网页搜索", L"百科"};
+        const int cmds[2] = {cmd::kWebSearch, cmd::kWiki};
+        for (int i = 0; i < 2; ++i) {
+            const Popup::ProbeHit* item = findLabel(webMenu, names[i]);
+            CHECK(item != nullptr);
+            CHECK(item->cmd == cmds[i]);
+            CHECK(item->enabled);
+            CHECK(item->rect.bottom - item->rect.top >= 32);
+            CHECK(item->rect.top >= 0 && item->rect.bottom <= webMenu.height);
+            CHECK(item->rect.bottom <= webMenu.divider.top);
+            // The panel stays one straight column: every entry shares the same left edge, and
+            // the five entries never overlap each other.
+            CHECK(item->rect.left == findLabel(webMenu, L"查看原句")->rect.left);
+        }
+        // 网页搜索 sits right under 迷你查词, 百科 right under it: the two browser entries stay
+        // together and above 打开生词本.
+        CHECK(findLabel(webMenu, L"网页搜索")->rect.top ==
+              findLabel(webMenu, L"迷你查词")->rect.bottom);
+        CHECK(findLabel(webMenu, L"百科")->rect.top == findLabel(webMenu, L"网页搜索")->rect.bottom);
+        CHECK(findLabel(webMenu, L"百科")->rect.bottom <= findLabel(webMenu, L"打开生词本")->rect.top);
+        // The footer is still fully clickable with the menu open (no menu entry covers it).
+        for (const auto& hit : footerOf(webMenu)) {
+            for (int i = 0; i < 2; ++i) {
+                const RECT& a = hit.rect;
+                const RECT& b = findLabel(webMenu, names[i])->rect;
+                CHECK(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+            }
+        }
+        // 迷你查词 input state has no "…" menu at all (the menu lives in the result footer),
+        // so the two entries are reachable once a mini answer is on screen.
+        popup.testOpenManual(L"", L"", L"");
+        popup.testOpenMenu(true);
+        auto emptyMenu = popup.testLayout();
+        popup.testOpenMenu(false);
+        CHECK(emptyMenu.mini);
+        CHECK(findLabel(emptyMenu, L"网页搜索") == nullptr);
+        CHECK(findLabel(emptyMenu, L"百科") == nullptr);
+        // A 迷你查词 answer carries the word the entries search for.
+        popup.testInject(1);
+        popup.testOpenMenu(true);
+        auto miniWeb = popup.testLayout();
+        popup.testOpenMenu(false);
+        CHECK(findLabel(miniWeb, L"网页搜索")->enabled);
+        CHECK(findLabel(miniWeb, L"百科")->enabled);
+
+        // Clicking an entry hands (encyclopedia, word) to the host — the popup itself never
+        // builds a URL and never goes online.
+        std::wstring openedQuery;
+        bool openedEncyclopedia = true;
+        int openedCount = 0;
+        popup.setWebOpener([&](bool encyclopedia, const std::wstring& query) {
+            openedEncyclopedia = encyclopedia;
+            openedQuery = query;
+            ++openedCount;
+        });
+        popup.testInject(1);                       // word answer: 单词 "trying"
+        popup.testOpenMenu(true);
+        popup.testCommand(cmd::kWebSearch);
+        CHECK(openedCount == 1);
+        CHECK(!openedEncyclopedia);                // 网页搜索 uses the 搜索 / 词典 engine
+        CHECK(openedQuery == L"trying");
+        popup.testInject(1);
+        popup.testCommand(cmd::kWiki);
+        CHECK(openedCount == 2);
+        CHECK(openedEncyclopedia);                 // 百科 uses the 百科 engine
+        CHECK(openedQuery == L"trying");
+        // Nothing typed in the 迷你查词 input and no answer yet: the click does nothing at all.
+        popup.testOpenManual(L"", L"", L"");
+        popup.testCommand(cmd::kWebSearch);
+        popup.testCommand(cmd::kWiki);
+        CHECK(openedCount == 2);
+        popup.setWebOpener({});
+    }
 
     // ---- context preview opens inside the fixed viewport: still no resize ----
     popup.testInject(8);

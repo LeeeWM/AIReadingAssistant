@@ -140,6 +140,21 @@ Windows 原生桌面小工具：在任意阅读软件（Edge / Chrome 网页、C
 | `round3/overview-search-prompt.png` | 概览 · 新加的大搜索入口（点一下聚焦头部搜索框）+ 服务卡 + 统计卡 + 最近收藏（内容自适应高度、行间细线、「查看全部 ›」） |
 | `round3/home-overview.png` / `home-overview-returning.png` / `home-history.png` / `home-settings.png` / `home-settings-advanced.png` | 上一轮主窗口各分区在新版里的样子（`home_shots.ps1` 的点击坐标已按当前卡片高度校正） |
 
+### 5.6 第四、五阶段：网页搜索与启动设置（`images/round4/`）
+
+设置页多了两张卡片（「网页搜索」三组引擎 chips + 自定义模板框、「启动与常规」四个即点即存的开关），概览页多了「开机自启 / 静默启动」两个快捷开关，浮窗「⋯」菜单多了「网页搜索」「百科」。由 `pwsh -File .\scripts\stage45_shots.ps1`（沙盒 `%APPDATA%` + `READING_ASSISTANT_TEST_HOOK=1` + `READING_ASSISTANT_RUN_KEY` 指向沙盒注册表键 + 真 `llama-server`）抓取，浮窗与主界面同目录的图由 `scripts\popup_shots.ps1` / `scripts\home_shots.ps1` 重拍。
+
+| 文件 | 内容 |
+|---|---|
+| `round4/settings-top.png` | 设置页顶部（快捷键 / 高级 / 运行模式）——原有卡片没被新卡片挤动 |
+| `round4/settings-web-startup.png` | 滚到底：**「网页搜索」**卡片（搜索 必应/Google/百度/自定义、词典 有道/剑桥、百科 维基中文/维基英文/百度百科）与**「启动与常规」**卡片（四个开关，右侧一句随状态变化的说明） |
+| `round4/settings-web-custom.png` | 选中「自定义」时多出的模板输入框（`https://example.com/s?q={q}`）；同时「百科」选中的是维基英文 |
+| `round4/settings-autostart-on.png` | 「开机自动启动」打开：左侧开关变主题绿，右侧说明变「登录 Windows 后自动运行」（沙盒注册表键里同时写入 `"…ReadingAssistant.exe" --autostart`） |
+| `round4/settings-switches-off.png` | 另外三个开关关掉后的样子（静默启动 → 启动后直接显示主界面、启动时加载模型 → 第一次查词时才加载、关闭主窗口 → 点 ✕ 直接退出程序） |
+| `round4/overview-quick-switches.png` | 概览页服务卡下方的「开机自启 / 静默启动」快捷开关（与非 test hook 的普通启动截图一致） |
+| `round4/popup-menu.png` | 浮窗「⋯」菜单现在有五项：查看原句 / 迷你查词 / **网页搜索** / **百科** / 打开生词本 |
+| `round4/home-overview.png` 等 5 张 | `scripts\home_shots.ps1` 在本轮重拍（含新增的开关条；「怎么用」折叠后的 `home-overview-returning.png` 里最近收藏仍在） |
+
 ## 6. 当前设计的自评（供参考）
 
 - 优点：信息层级清楚、密度克制、深色下对比舒适；主窗口四个分区一致；浮窗小而不抢戏；强调色只在主操作/激活态出现。

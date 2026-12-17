@@ -1,4 +1,5 @@
 #include "app/config.h"
+#include "app/weblink.h"
 #include "core/json.h"
 #include "core/selection.h"
 #include "query/request.h"
@@ -27,6 +28,10 @@ std::wstring exeDirectory() {
     std::wstring path(buffer, n);
     const auto slash = path.find_last_of(L"\\/");
     return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+// A config boolean: only a real JSON true / false is adopted, anything else keeps `fallback`.
+bool boolSetting(const json::Value* value, bool fallback) {
+    return value && value->kind == json::Value::Kind::Bool ? value->boolean : fallback;
 }
 } // namespace
 
@@ -210,6 +215,25 @@ Config parseConfigJson(const std::string& text, const Config& defaults) {
         else if (value == L"us" || value == L"en-us" || value == L"american")
             config.accent = L"us";
     }
+    // 网页搜索 / 百科 (stage 4). A key that is not in its group's list keeps the default, so a
+    // hand-edited file can never leave the 网页搜索 button without an engine. The template is
+    // only adopted while it is a usable URL base; anything else falls back to empty (= 必应).
+    if (const auto* v = parsed->find("webSearchEngine"); v && v->isString()) {
+        const std::wstring key = wideFromUtf8(v->string);
+        if (web::isSearchEngineKey(key)) config.webSearchEngine = key;
+    }
+    if (const auto* v = parsed->find("webEncyclopedia"); v && v->isString()) {
+        const std::wstring key = wideFromUtf8(v->string);
+        if (web::isEncyclopediaKey(key)) config.webEncyclopedia = key;
+    }
+    if (const auto* v = parsed->find("webSearchTemplate"); v && v->isString()) {
+        const std::wstring templ = wideFromUtf8(v->string);
+        if (web::validTemplate(templ)) config.webSearchTemplate = templ;
+    }
+    // 启动与常规 (stage 5). A missing key, a wrong type or any non-boolean keeps the default.
+    config.silentStart = boolSetting(parsed->find("silentStart"), config.silentStart);
+    config.preloadModel = boolSetting(parsed->find("preloadModel"), config.preloadModel);
+    config.closeToTray = boolSetting(parsed->find("closeToTray"), config.closeToTray);
     return config;
 }
 
@@ -233,7 +257,13 @@ std::string serializeConfig(const Config& config) {
            "  \"cacheMaxBytes\": " + std::to_string(config.cacheMaxBytes) + ",\n" +
            "  \"readAloud\": " + json::quote(std::string(readAloudKeyUtf8(config.readAloud))) + ",\n"
            "  \"voice\": " + json::quote(toUtf8(config.voice)) + ",\n"
-           "  \"accent\": " + json::quote(toUtf8(config.accent)) + "\n}\n";
+           "  \"accent\": " + json::quote(toUtf8(config.accent)) + ",\n"
+           "  \"webSearchEngine\": " + json::quote(toUtf8(config.webSearchEngine)) + ",\n"
+           "  \"webEncyclopedia\": " + json::quote(toUtf8(config.webEncyclopedia)) + ",\n" +
+           "  \"webSearchTemplate\": " + json::quote(toUtf8(config.webSearchTemplate)) + ",\n" +
+           "  \"silentStart\": " + (config.silentStart ? "true" : "false") + ",\n" +
+           "  \"preloadModel\": " + (config.preloadModel ? "true" : "false") + ",\n" +
+           "  \"closeToTray\": " + (config.closeToTray ? "true" : "false") + "\n}\n";
 }
 
 bool saveConfig(const Config& config) {

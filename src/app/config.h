@@ -79,6 +79,19 @@ struct Config {
     ReadAloud readAloud{ReadAloud::Click};
     std::wstring voice;
     std::wstring accent{L"us"};
+    // 网页搜索 / 百科 (stage 4). `webSearchEngine` holds a 搜索 or 词典 group engine key or
+    // "custom", `webEncyclopedia` a 百科 one; an unknown value falls back to the default below
+    // (app/weblink.h owns the list). `webSearchTemplate` is the 自定义 URL base: `{q}` marks
+    // where the encoded query goes, a template without it gets the query appended.
+    std::wstring webSearchEngine{L"bing"};
+    std::wstring webEncyclopedia{L"wiki_zh"};
+    std::wstring webSearchTemplate;
+    // 启动与常规 (stage 5). Missing keys keep these defaults, so a config.json written by an
+    // older build starts silently, preloads the model and hides to the tray. 开机自动启动 is
+    // not here: the registry Run key is its only source of truth (app/startup.h).
+    bool silentStart{true};   // true: start in the tray only; false: show the hub window
+    bool preloadModel{true};  // true: warm the model up at start; false: load on first lookup
+    bool closeToTray{true};   // true: the hub ✕ hides to the tray; false: quit the app
 };
 
 // %APPDATA%\ReadingAssistant\config.json

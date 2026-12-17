@@ -7,6 +7,8 @@
 #include "app/popup.h"
 #include "app/resources.h"
 #include "app/settings.h"
+#include "app/startup.h"
+#include "app/weblink.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <cwchar>
@@ -413,10 +415,66 @@ void showHome(App& app, HomeSection section = HomeSection::Overview) {
     if (app.home) app.home->show(section);
 }
 
-// Opens a URL in the default browser (the app itself never goes online).
+// Opens a URL in the default browser (the app itself never goes online). The shell's answer
+// is logged (> 32 = accepted), so a real click can be told apart from a rejected one.
 void openInBrowser(HWND owner, const std::wstring& url) {
     if (url.empty()) return;
-    ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    const HINSTANCE result = ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    logEvent(L"web open result=" + std::to_wstring(int(reinterpret_cast<intptr_t>(result))));
+}
+
+// An automated run proves what was handed to the shell from app.log instead of opening a
+// browser window on every click: READING_ASSISTANT_NO_BROWSER=1 keeps ShellExecuteW out of it.
+bool skipBrowserLaunch() {
+    return GetEnvironmentVariableW(L"READING_ASSISTANT_NO_BROWSER", nullptr, 0) > 0;
+}
+
+// 网页搜索 / 百科. The URL comes from the engine configured in config.json (app/weblink.h);
+// the query is whatever the entry point had (查词 page text, the word of the answer, 迷你查词
+// input). The URL is logged before the shell is asked to open it.
+void openWebLink(App& app, bool encyclopedia, const std::wstring& query) {
+    const std::wstring& engine = encyclopedia ? app.config.webEncyclopedia : app.config.webSearchEngine;
+    const std::wstring url = encyclopedia ? web::encyclopediaUrl(app.config, query)
+                                          : web::searchUrl(app.config, query);
+    if (url.empty()) return;
+    logEvent(std::wstring(L"web open kind=") + (encyclopedia ? L"encyclopedia" : L"search") +
+             L" engine=" + engine + L" url=" + url);
+    if (skipBrowserLaunch()) {
+        logEvent(L"web open browser=skipped");
+        return;
+    }
+    openInBrowser(app.home && app.home->hwnd() ? app.home->hwnd() : nullptr, url);
+}
+
+// 启动与常规 card: a switch takes effect and is written at once; Autostart lives in the
+// registry (app/startup.h), the other three in config.json.
+bool applyStartupSwitch(App& app, StartupSwitch which, bool on, std::wstring* error) {
+    if (which == StartupSwitch::Autostart) {
+        if (!setAutostart(on)) {
+            logEvent(std::wstring(L"autostart write failed on=") + (on ? L"1" : L"0"));
+            if (error) *error = L"无法写入开机启动项，注册表访问被拒绝。";
+            return false;
+        }
+        logEvent(std::wstring(L"autostart ") + (on ? L"on " : L"off ") + autostartKeyDisplay() +
+                 (on ? L" value=" + autostartCommand(currentExePath()) : std::wstring()));
+        return true;
+    }
+    Config next = app.config;
+    adoptPopupSize(&next);
+    const wchar_t* key = L"";
+    switch (which) {
+    case StartupSwitch::SilentStart: next.silentStart = on; key = L"silentStart"; break;
+    case StartupSwitch::PreloadModel: next.preloadModel = on; key = L"preloadModel"; break;
+    case StartupSwitch::CloseToTray: next.closeToTray = on; key = L"closeToTray"; break;
+    default: break;
+    }
+    if (!saveConfig(next)) {
+        if (error) *error = L"无法写入 config.json，请检查磁盘权限。";
+        return false;
+    }
+    app.config = next;
+    logEvent(std::wstring(L"startup switch ") + key + (on ? L"=on" : L"=off"));
+    return true;
 }
 
 void toggleHotkey(App& app) {
@@ -538,7 +596,9 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     if (g_testHook && g_homeCmdMessage && msg == g_homeCmdMessage) {
-        if (app.home) app.home->testCommand(int(w));
+        // wParam = the command id, lParam = its data (an engine chip's list index), so an
+        // automated run never has to guess at pixel coordinates.
+        if (app.home) app.home->testCommand(int(w), int(l));
         return 0;
     }
     switch (msg) {
@@ -593,11 +653,14 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // A test-hook instance (READING_ASSISTANT_TEST_HOOK=1) uses its own mutex so automated
     // checks can run alongside the user's real tray instance.
     const bool testHook = GetEnvironmentVariableW(L"READING_ASSISTANT_TEST_HOOK", nullptr, 0) > 0;
+    // 开机自动启动 starts the app as "… --autostart": at login there is nobody to show a window
+    // to, so the argument means 静默启动 whatever silentStart says. It is never an error.
+    const bool autostartLaunch = commandLine && wcsstr(commandLine, L"--autostart") != nullptr;
     HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, testHook ? L"Local\\ReadingAssistant.SingleInstance.Test"
                                                                 : L"Local\\ReadingAssistant.SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -653,6 +716,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         values.idleUnloadMinutes = app.config.idleUnloadMinutes;
         values.readAloud = app.config.readAloud;
         values.voice = app.config.voice;
+        values.webSearchEngine = app.config.webSearchEngine;
+        values.webEncyclopedia = app.config.webEncyclopedia;
+        values.webSearchTemplate = app.config.webSearchTemplate;
+        values.silentStart = app.config.silentStart;
+        values.preloadModel = app.config.preloadModel;
+        values.closeToTray = app.config.closeToTray;
         return values;
     };
     hooks.applySettings = [&app](const SettingsValues& values, std::wstring* error) {
@@ -700,6 +769,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         next.idleUnloadMinutes = values.idleUnloadMinutes;
         next.readAloud = values.readAloud;
         next.voice = values.voice;
+        // 网页搜索 / 百科 (stage 4): the chosen engines and the 自定义 template take effect on
+        // the next click of 网页搜索 / 百科 — no restart, no re-registration.
+        next.webSearchEngine = values.webSearchEngine;
+        next.webEncyclopedia = values.webEncyclopedia;
+        next.webSearchTemplate = values.webSearchTemplate;
+        next.silentStart = values.silentStart;
+        next.preloadModel = values.preloadModel;
+        next.closeToTray = values.closeToTray;
         if (!saveConfig(next)) {
             unregisterHotkey(app);
             app.hotkeyMods = oldMods;
@@ -733,13 +810,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     hooks.openManual = [&app]() { if (app.popup) app.popup->openMini(); };
     hooks.hotkeyActive = [&app]() { return app.hotkeyActive; };
     hooks.toggleHotkey = [&app]() { toggleHotkey(app); };
-    // 查词 page: 网页搜索 / 百科 open the default browser. The switchable engine list and the
-    // custom template arrive with stage 4 (app/weblink.h); until then the two defaults are used.
-    hooks.openWebSearch = [&app](const std::wstring& query) {
-        openInBrowser(app.home ? app.home->hwnd() : nullptr, home::webSearchUrl(query));
+    // 查词 page: 网页搜索 / 百科 of the page and of the popup "…" menu all go through the same
+    // engine table, so a switch in the settings page changes every entry point at once.
+    hooks.openWebSearch = [&app](const std::wstring& query) { openWebLink(app, false, query); };
+    hooks.openEncyclopedia = [&app](const std::wstring& query) { openWebLink(app, true, query); };
+    // 启动与常规 card + the two overview quick switches (applied the moment they are clicked).
+    hooks.applySwitch = [&app](StartupSwitch which, bool on, std::wstring* error) {
+        return applyStartupSwitch(app, which, on, error);
     };
-    hooks.openEncyclopedia = [&app](const std::wstring& query) {
-        openInBrowser(app.home ? app.home->hwnd() : nullptr, home::webEncyclopediaUrl(query));
+    hooks.autostartEnabled = [&app]() {
+        (void)app;
+        return isAutostartEnabled();
+    };
+    // ✕ of the main window: 关闭主窗口最小化到托盘 (closeToTray) decides between hiding to the
+    // tray and quitting the very same way the tray's 退出 does.
+    hooks.closeWindow = [&app]() {
+        if (app.config.closeToTray) {
+            logEvent(L"home close action=tray");
+            if (app.home) app.home->hide();
+        } else {
+            logEvent(L"home close action=exit");
+            DestroyWindow(app.host);
+        }
     };
     app.popup = new Popup(instance, app.controller);
     app.home = new HomeWindow(instance, app.controller, std::move(hooks));
@@ -753,6 +845,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     // ⚙ of the 迷你查词 title row opens the hub window on its 设置 section.
     app.popup->setSettingsOpener([&app]() { if (app.home) app.home->show(HomeSection::Settings); });
     app.popup->setDataChanged([&app]() { if (app.home) app.home->refreshData(); });
+    // "…" menu 网页搜索 / 百科: the same engine table and the same opener as the 查词 page.
+    app.popup->setWebOpener([&app](bool encyclopedia, const std::wstring& query) {
+        openWebLink(app, encyclopedia, query);
+    });
 
     app.nid.cbSize = sizeof(NOTIFYICONDATAW);
     app.nid.hWnd = app.host;
@@ -780,6 +876,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                                    : (app.config.miniHotkey.empty() ? std::wstring(L"off")
                                                                     : std::wstring(L"inactive"))) +
              L" model_state=" + std::to_wstring(int(app.controller->modelState())));
+    // 启动与常规 (stage 5). 开机自动启动: while it is on, the stored command line is refreshed,
+    // so a portable package that was moved to another folder still starts (a test-hook
+    // instance never writes to the user's registry).
+    if (!testHook && refreshAutostart()) logEvent(L"autostart refreshed");
+    // silentStart / --autostart: a normal launch shows the hub window unless 静默启动 is on; a
+    // test-hook instance only opens it when a script asks (ReadingAssistant.Home), so the
+    // screenshots of other stages keep starting from an empty desktop.
+    const bool showHub = !app.config.silentStart && !autostartLaunch && !testHook;
+    logEvent(std::wstring(L"start silent=") + (app.config.silentStart ? L"on" : L"off") +
+             L" autostart_arg=" + (autostartLaunch ? L"1" : L"0") +
+             L" preload=" + (app.config.preloadModel ? L"on" : L"off") +
+             L" close_to_tray=" + (app.config.closeToTray ? L"on" : L"off"));
     g_testHook = testHook;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
     g_homeMessage = RegisterWindowMessageW(L"ReadingAssistant.Home");
@@ -791,7 +899,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     const HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
         foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    app.controller->warmup();
+    // preloadModel: warm the model up at start, or wait for the first lookup. 手动加载 keeps
+    // its own behaviour (warmup() is a no-op in that mode).
+    if (app.config.preloadModel) {
+        app.controller->warmup();
+    } else {
+        logEvent(L"start warmup=off");
+    }
+    if (showHub) showHome(app, HomeSection::Overview);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

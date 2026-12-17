@@ -3,6 +3,8 @@
 #include "app/log.h"
 #include "app/resources.h"
 #include "app/settings.h"
+#include "app/startup.h"
+#include "app/weblink.h"
 #include <windows.h>
 #include <filesystem>
 #include <fstream>
@@ -963,6 +965,309 @@ int main() {
             SetEnvironmentVariableW(L"LOCALAPPDATA", nullptr);
         }
         std::filesystem::remove_all(tempDir, ec);
+    }
+
+    // --- 阶段 4: 网页搜索 / 百科 engine table, encoding and template (app/weblink.h) ---
+    {
+        // The three groups are enumerated in the order the settings page shows them.
+        const auto& list = web::engines();
+        int search = 0, dictionary = 0, encyclopedia = 0;
+        for (const auto& engine : list) {
+            if (engine.group == web::Group::Search) ++search;
+            else if (engine.group == web::Group::Dictionary) ++dictionary;
+            else ++encyclopedia;
+            CHECK(web::findEngine(engine.key) == &engine);
+            CHECK(!web::engineLabel(engine.key).empty());
+        }
+        CHECK(search == 4);        // 必应 / Google / 百度 / 自定义
+        CHECK(dictionary == 2);    // 有道 / 剑桥
+        CHECK(encyclopedia == 3);  // 维基中文 / 维基英文 / 百度百科
+        CHECK(web::findEngine(L"bing") && web::findEngine(L"bing")->group == web::Group::Search);
+        CHECK(web::findEngine(L"youdao") && web::findEngine(L"youdao")->group == web::Group::Dictionary);
+        CHECK(web::findEngine(L"wiki_zh") && web::findEngine(L"wiki_zh")->group == web::Group::Encyclopedia);
+        CHECK(web::findEngine(L"nope") == nullptr);
+        CHECK(web::engineLabel(L"bing") == L"必应");
+        CHECK(web::engineLabel(L"custom") == L"自定义");
+        CHECK(web::engineLabel(L"baike") == L"百度百科");
+        CHECK(web::engineLabel(L"nope") == L"nope");   // unknown keys come back as they are
+
+        // A 搜索 engine may be 搜索 or 词典; a 百科 engine is 百科 only — the two keys can
+        // never hold an engine of the other group.
+        CHECK(web::isSearchEngineKey(L"bing") && web::isSearchEngineKey(L"baidu"));
+        CHECK(web::isSearchEngineKey(L"youdao") && web::isSearchEngineKey(L"cambridge"));
+        CHECK(web::isSearchEngineKey(L"custom"));
+        CHECK(!web::isSearchEngineKey(L"wiki_zh") && !web::isSearchEngineKey(L"baike"));
+        CHECK(!web::isSearchEngineKey(L""));
+        CHECK(web::isEncyclopediaKey(L"wiki_zh") && web::isEncyclopediaKey(L"wiki_en"));
+        CHECK(web::isEncyclopediaKey(L"baike"));
+        CHECK(!web::isEncyclopediaKey(L"bing") && !web::isEncyclopediaKey(L"custom"));
+
+        // UTF-8 percent encoding: unreserved bytes stay, a space is %20, everything else %XX.
+        CHECK(web::percentEncode(L"for granted") == L"for%20granted");
+        CHECK(web::percentEncode(L"trying") == L"trying");
+        CHECK(web::percentEncode(L"中文") == L"%E4%B8%AD%E6%96%87");
+        CHECK(web::percentEncode(L"a-b_c.d~e") == L"a-b_c.d~e");
+        CHECK(web::percentEncode(L"50%") == L"50%25");
+        CHECK(web::percentEncode(L"a&b=c?d") == L"a%26b%3Dc%3Fd");
+        CHECK(web::percentEncode(L"") == L"");
+        // The query is cleaned first: blanks at the ends and line breaks never reach a URL.
+        CHECK(web::webQueryText(L"  for   granted \n") == L"for granted");
+        CHECK(web::webQueryText(L"\t \r\n") == L"");
+        CHECK(web::webQueryText(L"trying") == L"trying");
+
+        // Every built-in engine builds its own URL (the {q} placeholder is replaced).
+        CHECK(web::webSearchUrl(L"bing", L"for granted", L"") ==
+              L"https://www.bing.com/search?q=for%20granted");
+        CHECK(web::webSearchUrl(L"google", L"for granted", L"") ==
+              L"https://www.google.com/search?q=for%20granted");
+        CHECK(web::webSearchUrl(L"baidu", L"中文", L"") ==
+              L"https://www.baidu.com/s?wd=%E4%B8%AD%E6%96%87");
+        CHECK(web::webSearchUrl(L"youdao", L"trying", L"") ==
+              L"https://dict.youdao.com/result?word=trying&lang=en");
+        CHECK(web::webSearchUrl(L"cambridge", L"trying", L"") ==
+              L"https://dictionary.cambridge.org/dictionary/english/trying");
+        CHECK(web::webSearchUrl(L"wiki_zh", L"trying", L"") ==
+              L"https://zh.wikipedia.org/w/index.php?search=trying");
+        CHECK(web::webSearchUrl(L"wiki_en", L"trying", L"") ==
+              L"https://en.wikipedia.org/w/index.php?search=trying");
+        CHECK(web::webSearchUrl(L"baike", L"trying", L"") ==
+              L"https://baike.baidu.com/search/word?word=trying");
+        // 中文 / spaces in every engine stay encoded.
+        CHECK(web::webSearchUrl(L"bing", L"  中文  ", L"") ==
+              L"https://www.bing.com/search?q=%E4%B8%AD%E6%96%87");
+        // An engine that is not in the list falls back to 必应 instead of an empty string.
+        CHECK(web::webSearchUrl(L"nope", L"trying", L"") == web::webSearchUrl(L"bing", L"trying", L""));
+        CHECK(!web::webSearchUrl(L"", L"trying", L"").empty());
+
+        // 自定义模板: `{q}` is replaced, several times if it appears more than once.
+        CHECK(web::validTemplate(L"https://example.com/s?q={q}"));
+        CHECK(web::validTemplate(L"http://localhost:8080/search?q={q}"));
+        CHECK(web::validTemplate(L"https://www.google.com/search?q="));
+        CHECK(!web::validTemplate(L""));
+        CHECK(!web::validTemplate(L"   "));
+        CHECK(!web::validTemplate(L"example.com/search?q={q}"));        // no scheme
+        CHECK(!web::validTemplate(L"ftp://example.com/s?q={q}"));        // not http(s)
+        CHECK(!web::validTemplate(L"https://"));
+        CHECK(!web::validTemplate(L"https://example.com/s?q={q} extra"));  // a blank in a URL
+        CHECK(!web::validTemplate(L"https://example.com/" + std::wstring(600, L'a')));
+        CHECK(web::webSearchUrl(L"custom", L"for granted", L"https://example.com/s?q={q}") ==
+              L"https://example.com/s?q=for%20granted");
+        CHECK(web::webSearchUrl(L"custom", L"trying", L"https://example.com/s?q={q}&l=en") ==
+              L"https://example.com/s?q=trying&l=en");
+        CHECK(web::webSearchUrl(L"custom", L"trying", L"https://example.com/q/{q}/x/{q}") ==
+              L"https://example.com/q/trying/x/trying");
+        // A template without {q} gets the encoded query appended to its end.
+        CHECK(web::webSearchUrl(L"custom", L"for granted", L"https://www.google.com/search?q=") ==
+              L"https://www.google.com/search?q=for%20granted");
+        CHECK(web::webSearchUrl(L"custom", L"中文", L"https://example.com/find/") ==
+              L"https://example.com/find/%E4%B8%AD%E6%96%87");
+        // 自定义 without a usable template is the 必应 URL, not a dead button.
+        CHECK(web::webSearchUrl(L"custom", L"trying", L"") == web::webSearchUrl(L"bing", L"trying", L""));
+        CHECK(web::webSearchUrl(L"custom", L"trying", L"not a url") ==
+              web::webSearchUrl(L"bing", L"trying", L""));
+
+        // The two entry points read the configured engines.
+        Config config;
+        CHECK(web::searchUrl(config, L"trying") == L"https://www.bing.com/search?q=trying");
+        CHECK(web::encyclopediaUrl(config, L"trying") ==
+              L"https://zh.wikipedia.org/w/index.php?search=trying");
+        config.webSearchEngine = L"cambridge";
+        config.webEncyclopedia = L"baike";
+        CHECK(web::searchUrl(config, L"trying") ==
+              L"https://dictionary.cambridge.org/dictionary/english/trying");
+        CHECK(web::encyclopediaUrl(config, L"trying") ==
+              L"https://baike.baidu.com/search/word?word=trying");
+        config.webSearchEngine = L"custom";
+        config.webSearchTemplate = L"https://example.com/s?q={q}";
+        CHECK(web::searchUrl(config, L"for granted") == L"https://example.com/s?q=for%20granted");
+        // A value that is not a search engine is replaced by the default, not used as is.
+        config.webSearchEngine = L"wiki_zh";
+        CHECK(web::searchUrl(config, L"trying") == L"https://www.bing.com/search?q=trying");
+        config.webEncyclopedia = L"bing";
+        CHECK(web::encyclopediaUrl(config, L"trying") ==
+              L"https://zh.wikipedia.org/w/index.php?search=trying");
+    }
+
+    // --- 阶段 4: webSearchEngine / webEncyclopedia / webSearchTemplate in config.json ---
+    {
+        const Config defaults;
+        CHECK(defaults.webSearchEngine == L"bing");
+        CHECK(defaults.webEncyclopedia == L"wiki_zh");
+        CHECK(defaults.webSearchTemplate.empty());
+        const std::string text = serializeConfig(defaults);
+        CHECK(text.find("\"webSearchEngine\": \"bing\"") != std::string::npos);
+        CHECK(text.find("\"webEncyclopedia\": \"wiki_zh\"") != std::string::npos);
+        CHECK(text.find("\"webSearchTemplate\": \"\"") != std::string::npos);
+
+        // A config written by an older build has none of the three keys: the defaults apply.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.webSearchEngine == L"bing");
+        CHECK(legacy.webEncyclopedia == L"wiki_zh");
+        CHECK(legacy.webSearchTemplate.empty());
+        CHECK(parseConfigJson("{}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{broken", defaults).webEncyclopedia == L"wiki_zh");
+
+        // Stored values are adopted and round-trip.
+        const Config chosen = parseConfigJson(
+            "{\"webSearchEngine\":\"google\",\"webEncyclopedia\":\"wiki_en\","
+            "\"webSearchTemplate\":\"https://example.com/s?q={q}\"}", defaults);
+        CHECK(chosen.webSearchEngine == L"google");
+        CHECK(chosen.webEncyclopedia == L"wiki_en");
+        CHECK(chosen.webSearchTemplate == L"https://example.com/s?q={q}");
+        const Config back = parseConfigJson(serializeConfig(chosen), defaults);
+        CHECK(back.webSearchEngine == L"google");
+        CHECK(back.webEncyclopedia == L"wiki_en");
+        CHECK(back.webSearchTemplate == L"https://example.com/s?q={q}");
+        // 词典 engines belong to the 搜索 key as well.
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"youdao\"}", defaults).webSearchEngine == L"youdao");
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"custom\"}", defaults).webSearchEngine == L"custom");
+
+        // An engine of the wrong group, an unknown key and a wrong type keep the default.
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"wiki_zh\"}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"baike\"}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"altavista\"}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{\"webSearchEngine\":\"\"}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{\"webSearchEngine\":7}", defaults).webSearchEngine == L"bing");
+        CHECK(parseConfigJson("{\"webEncyclopedia\":\"google\"}", defaults).webEncyclopedia == L"wiki_zh");
+        CHECK(parseConfigJson("{\"webEncyclopedia\":\"custom\"}", defaults).webEncyclopedia == L"wiki_zh");
+        CHECK(parseConfigJson("{\"webEncyclopedia\":\"\"}", defaults).webEncyclopedia == L"wiki_zh");
+        CHECK(parseConfigJson("{\"webEncyclopedia\":7}", defaults).webEncyclopedia == L"wiki_zh");
+        // A template that is not a usable URL base is dropped (empty = 必应).
+        CHECK(parseConfigJson("{\"webSearchTemplate\":\"not a url\"}", defaults).webSearchTemplate.empty());
+        CHECK(parseConfigJson("{\"webSearchTemplate\":\"example.com/s?q={q}\"}", defaults)
+                  .webSearchTemplate.empty());
+        CHECK(parseConfigJson("{\"webSearchTemplate\":7}", defaults).webSearchTemplate.empty());
+    }
+
+    // --- 阶段 4: validateWebSettings (the settings page's 保存设置) ---
+    {
+        SettingsValues values;
+        std::wstring error;
+        CHECK(validateWebSettings(L"bing", L"wiki_zh", L"", &values, &error));
+        CHECK(values.webSearchEngine == L"bing" && values.webEncyclopedia == L"wiki_zh");
+        CHECK(values.webSearchTemplate.empty());
+        CHECK(error.empty());
+        CHECK(validateWebSettings(L"youdao", L"baike", L"", &values, &error));
+        CHECK(values.webSearchEngine == L"youdao" && values.webEncyclopedia == L"baike");
+        // 自定义 with a usable template; the template is stored trimmed.
+        CHECK(validateWebSettings(L"custom", L"wiki_en", L"  https://example.com/s?q={q}  ", &values, &error));
+        CHECK(values.webSearchTemplate == L"https://example.com/s?q={q}");
+        // 自定义 needs a template.
+        CHECK(!validateWebSettings(L"custom", L"wiki_zh", L"", &values, &error));
+        CHECK(error.find(L"自定义模板") != std::wstring::npos);
+        CHECK(!validateWebSettings(L"custom", L"wiki_zh", L"example.com/?q={q}", &values, &error));
+        CHECK(!validateWebSettings(L"custom", L"wiki_zh", L"https://example.com/a b?q={q}", &values, &error));
+        // With a built-in engine the template is not checked: a leftover invalid value is
+        // dropped instead of being written back, a valid one stays for the next 自定义.
+        CHECK(validateWebSettings(L"bing", L"wiki_zh", L"not a url", &values, &error));
+        CHECK(values.webSearchTemplate.empty());
+        CHECK(validateWebSettings(L"bing", L"wiki_zh", L"https://example.com/s?q={q}", &values, &error));
+        CHECK(values.webSearchTemplate == L"https://example.com/s?q={q}");
+        // Engines of the wrong group are refused with a message of their own.
+        CHECK(!validateWebSettings(L"wiki_zh", L"wiki_zh", L"", &values, &error));
+        CHECK(error.find(L"搜索引擎") != std::wstring::npos);
+        CHECK(!validateWebSettings(L"bing", L"bing", L"", &values, &error));
+        CHECK(error.find(L"百科引擎") != std::wstring::npos);
+        CHECK(!validateWebSettings(L"", L"", L"", &values, &error));
+    }
+
+    // --- 阶段 5: silentStart / preloadModel / closeToTray in config.json ---
+    {
+        const Config defaults;
+        CHECK(defaults.silentStart && defaults.preloadModel && defaults.closeToTray);
+        const std::string text = serializeConfig(defaults);
+        CHECK(text.find("\"silentStart\": true") != std::string::npos);
+        CHECK(text.find("\"preloadModel\": true") != std::string::npos);
+        CHECK(text.find("\"closeToTray\": true") != std::string::npos);
+
+        // A config written by an older build has no such keys: every switch starts on.
+        const Config legacy = parseConfigJson("{\"hotkey\":\"ctrl+alt+q\"}", defaults);
+        CHECK(legacy.silentStart && legacy.preloadModel && legacy.closeToTray);
+        CHECK(parseConfigJson("{}", defaults).silentStart);
+        CHECK(parseConfigJson("{broken", defaults).closeToTray);
+
+        // Stored values are adopted one by one and round-trip through the file.
+        const Config off = parseConfigJson(
+            "{\"silentStart\":false,\"preloadModel\":false,\"closeToTray\":false}", defaults);
+        CHECK(!off.silentStart && !off.preloadModel && !off.closeToTray);
+        const Config back = parseConfigJson(serializeConfig(off), defaults);
+        CHECK(!back.silentStart && !back.preloadModel && !back.closeToTray);
+        CHECK(serializeConfig(off).find("\"silentStart\": false") != std::string::npos);
+        const Config mixed = parseConfigJson("{\"silentStart\":false}", defaults);
+        CHECK(!mixed.silentStart && mixed.preloadModel && mixed.closeToTray);
+        // A missing / wrong type keeps the default instead of turning a switch off.
+        CHECK(parseConfigJson("{\"silentStart\":0}", defaults).silentStart);
+        CHECK(parseConfigJson("{\"preloadModel\":\"false\"}", defaults).preloadModel);
+        CHECK(parseConfigJson("{\"closeToTray\":null}", defaults).closeToTray);
+        // 开机自动启动 is not a config key at all: the registry is its only source of truth.
+        CHECK(serializeConfig(defaults).find("autostart") == std::string::npos);
+        CHECK(parseConfigJson("{\"autostart\":false}", defaults).silentStart);
+    }
+
+    // --- 阶段 5: 开机自动启动 (app/startup.h, registry Run key) ---
+    {
+        // The command line always quotes the path, so a folder with spaces stays one argument.
+        CHECK(autostartCommand(L"C:\\Apps\\ReadingAssistant.exe") ==
+              L"\"C:\\Apps\\ReadingAssistant.exe\" --autostart");
+        CHECK(autostartCommand(L"C:\\Program Files\\Reading Assistant\\ReadingAssistant.exe") ==
+              L"\"C:\\Program Files\\Reading Assistant\\ReadingAssistant.exe\" --autostart");
+        CHECK(autostartCommand(L"").empty());
+        CHECK(!currentExePath().empty());
+        CHECK(autostartCommand(currentExePath()).find(L"\" --autostart") != std::wstring::npos);
+
+        // The key path defaults to the real Run key, and READING_ASSISTANT_RUN_KEY moves it
+        // below HKCU so this test never reads or writes the user's own startup entry.
+        wchar_t oldKey[1024]{};
+        const DWORD oldLen = GetEnvironmentVariableW(L"READING_ASSISTANT_RUN_KEY", oldKey, 1024);
+        const std::wstring testKey =
+            L"Software\\ReadingAssistantTest\\Run-" + std::to_wstring(GetCurrentProcessId());
+        SetEnvironmentVariableW(L"READING_ASSISTANT_RUN_KEY", testKey.c_str());
+        CHECK(autostartKeyPath() == testKey);
+        CHECK(autostartKeyDisplay() == L"HKCU\\" + testKey);
+        // A path pasted from regedit with the HKCU\ prefix still points below HKCU.
+        SetEnvironmentVariableW(L"READING_ASSISTANT_RUN_KEY", (L"HKCU\\" + testKey).c_str());
+        CHECK(autostartKeyPath() == testKey);
+
+        // Nothing there yet, then off / on / off against the real registry API.
+        CHECK(!isAutostartEnabled());
+        CHECK(autostartStoredCommand().empty());
+        CHECK(setAutostart(true));
+        CHECK(isAutostartEnabled());
+        CHECK(autostartStoredCommand() == autostartCommand(currentExePath()));
+        CHECK(autostartStoredCommand().find(L" --autostart") != std::wstring::npos);
+        // Publishing a different command line (an old folder) is refreshed in place.
+        {
+            HKEY handle{};
+            CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, testKey.c_str(), 0, KEY_SET_VALUE, &handle) == ERROR_SUCCESS);
+            const std::wstring stale = L"\"D:\\old\\ReadingAssistant.exe\" --autostart";
+            CHECK(RegSetValueExW(handle, kRunValueName, 0, REG_SZ,
+                                 reinterpret_cast<const BYTE*>(stale.c_str()),
+                                 DWORD((stale.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
+            RegCloseKey(handle);
+            CHECK(autostartStoredCommand() == stale);
+            CHECK(isAutostartEnabled());          // any non-empty value counts as switched on
+            CHECK(refreshAutostart());            // the moved package fixes its own path
+            CHECK(autostartStoredCommand() == autostartCommand(currentExePath()));
+            CHECK(!refreshAutostart());           // already current: nothing is written
+        }
+        CHECK(setAutostart(false));
+        CHECK(!isAutostartEnabled());
+        CHECK(autostartStoredCommand().empty());
+        CHECK(setAutostart(false));               // switching off twice is not an error
+        CHECK(!refreshAutostart());               // off: nothing to refresh
+        // Clean up the throwaway key below HKCU.
+        RegDeleteKeyW(HKEY_CURRENT_USER, testKey.c_str());
+        const auto parent = testKey.find_last_of(L'\\');
+        if (parent != std::wstring::npos)
+            RegDeleteKeyW(HKEY_CURRENT_USER, testKey.substr(0, parent).c_str());
+        if (oldLen) {
+            const std::wstring old(oldKey, oldLen);
+            SetEnvironmentVariableW(L"READING_ASSISTANT_RUN_KEY", old.c_str());
+        } else {
+            SetEnvironmentVariableW(L"READING_ASSISTANT_RUN_KEY", nullptr);
+        }
+        // Back on the default key path: the real Run key is what isAutostartEnabled reads now.
+        CHECK(autostartKeyPath() == L"Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     }
 
     std::cout << checks << " settings checks passed\n";

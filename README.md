@@ -20,9 +20,10 @@ Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看
 完整操作、托盘与错误处理见[使用手册](docs/user-manual.md)；打包内容、模型/运行时校验与已知限制见[发布说明](docs/release.md)；断网验证步骤见[离线验收](docs/offline-acceptance.md)。
 
 1. 在 Edge / Chrome 里用鼠标选中英文（先用 `tests/fixtures/reading.html` 试）；也可不划选、把鼠标停在单词上直接按快捷键（悬停取词，见 [悬停取词](docs/hover-lookup.md)）。
-2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；模式行为 单词 / 短语 / 句子 │ 细读 / 概念（悬停有说明），底部固定单行工具栏：左侧「固定」「⋯」（查看原句 / 迷你查词 / 打开生词本），右侧「复制」与唯一主按钮（收藏 / 已收藏 ✓ / 停止 / 重试 / 加载模型）；耗时与「缓存命中」显示在正文下方右侧。浮窗不抢焦点，获得焦点后 Esc 关闭、Ctrl+C 复制。「生词本」窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
-3. 右键托盘图标可「迷你查词…」「设置…」「暂停取词」「卸载模型」「退出」；迷你查词热键默认 `Ctrl+M`（独立于暂停取词）。`Ctrl+M` 打开迷你查词窗口：标题行五个图标（设置 / 粘贴 / 收藏 / 固定 / 关闭）+ 单行输入行 + 放大镜，结果画在同一个窗口下半部，输入行留在顶部可接着查下一个词；有选区时会把选区和整句带进输入框，按一次 `Enter` 即可。主窗口头部常驻一个搜索框（占位「输入单词、短语或句子」）：打字回车就切到「查词」分区，**同一页流式显示 AI 详解 + 离线词典**（大词头、英/美音标点击朗读、收藏、复制、网页搜索、百科、重新查询/停止/加载模型），切到别的分区再回来结果还在；概览页顶部的大搜索条和查词页空态里的搜索条都只负责聚焦这个输入框。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（取词默认 `ctrl+alt+q`、悬停取词、迷你查词默认 `ctrl+m`）、运行模式（始终就绪 / 空闲时释放显存 / 手动加载）和收在「高级」里的温度（0–2），保存即生效。
-4. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts），也可直接编辑文件；离线词典放到 `%APPDATA%\ReadingAssistant\dictionary.json`（格式见 [离线词典格式](docs/dictionary-format.md)，未放置时省略 IPA/基础释义），学习数据保存在同目录 `learning.db`。
+2. 按 `Ctrl+Alt+Q`。选区旁出现浮窗，显示中文释义；模式行为 单词 / 短语 / 句子 │ 细读 / 概念（悬停有说明），底部固定单行工具栏：左侧「固定」「⋯」（查看原句 / 迷你查词 / 网页搜索 / 百科 / 打开生词本），右侧「复制」与唯一主按钮（收藏 / 已收藏 ✓ / 停止 / 重试 / 加载模型）；耗时与「缓存命中」显示在正文下方右侧。浮窗不抢焦点，获得焦点后 Esc 关闭、Ctrl+C 复制。「生词本」窗口可查看/编辑生词、开启或清空历史、设置是否保存原句、导出 CSV。
+3. 右键托盘图标可「迷你查词…」「设置…」「暂停取词」「卸载模型」「退出」；迷你查词热键默认 `Ctrl+M`（独立于暂停取词）。`Ctrl+M` 打开迷你查词窗口：标题行五个图标（设置 / 粘贴 / 收藏 / 固定 / 关闭）+ 单行输入行 + 放大镜，结果画在同一个窗口下半部，输入行留在顶部可接着查下一个词；有选区时会把选区和整句带进输入框，按一次 `Enter` 即可。主窗口头部常驻一个搜索框（占位「输入单词、短语或句子」）：打字回车就切到「查词」分区，**同一页流式显示 AI 详解 + 离线词典**（大词头、英/美音标点击朗读、收藏、复制、网页搜索、百科、重新查询/停止/加载模型），切到别的分区再回来结果还在；概览页顶部的大搜索条和查词页空态里的搜索条都只负责聚焦这个输入框。「卸载模型」会取消当前查询并释放自管服务，睡眠恢复后也不会自动重载，下一次明确查询再按需加载；恢复时还会重新检查模型和快捷键。快捷键被占用时会有托盘气泡提示；在「设置…」里可修改快捷键（取词默认 `ctrl+alt+q`、悬停取词、迷你查词默认 `ctrl+m`）、运行模式（始终就绪 / 空闲时释放显存 / 手动加载）、收在「高级」里的温度（0–2）、**网页搜索 / 百科的引擎与自定义模板**，保存即生效。设置页最下面的「启动与常规」卡片有四个开关（开机自动启动、静默启动、启动时加载模型、关闭主窗口最小化到托盘），**点一下立即生效并写盘**；概览页有「开机自启 / 静默启动」两个快捷开关，与设置页同一状态。
+4. **网页搜索 / 百科**：查词页的两个按钮与浮窗（含迷你查词）「⋯」菜单里的同名项，都只把拼好的网址交给默认浏览器（应用自身不联网）。引擎分三组可切换：搜索 必应（默认）/ Google / 百度 / 自定义模板，词典 有道 / 剑桥，百科 维基中文（默认）/ 维基英文 / 百度百科；开机自启动写注册表 `HKCU\…\Run` 的值 `ReadingAssistant`（不写 `config.json`），便携包挪目录后启动一次会自动修正路径。
+5. 配置：`%APPDATA%\ReadingAssistant\config.json`（hotkey、temperature、engine、vendor、model、prompts、webSearchEngine / webEncyclopedia / webSearchTemplate、silentStart / preloadModel / closeToTray 等），也可直接编辑文件；离线词典放到 `%APPDATA%\ReadingAssistant\dictionary.json`（格式见 [离线词典格式](docs/dictionary-format.md)，未放置时省略 IPA/基础释义），学习数据保存在同目录 `learning.db`。
    日志：`%LOCALAPPDATA%\ReadingAssistant\app.log`（只有耗时、状态、模板名、token 数，不含阅读正文）。
 
 常用入口：`build\Release\ReaderProbe.exe`（UIA 取词探针）、`build\Release\ReaderAsk.exe --text "He took her silence for [granted]." [--mode nuance|concept] [--dict tests\fixtures\dictionary-sample.json]`（命令行整条查询链路；`--payload-only` 只看载荷）。
@@ -50,6 +51,7 @@ python -m unittest discover -s tests -v # 仅仓库测试（含 tools/import_eud
 .\scripts\popup_shots.ps1               # 浮窗五态 + 迷你查词输入态截图到 docs\design-brief\images\round2（仅测试钩子，不取词不加载模型）
 pwsh -STA -File .\scripts\mini_shots.ps1 # 迷你查词 E2E：Ctrl+M 开窗、输入提交、出结果、最近查词、真实热键与划词带入（-NoModel 不加载模型）
 pwsh -File .\scripts\home_search_shots.ps1 # 主界面查词 E2E：头部搜索框输入回车、流式 AI 详解 + 词典、发音 WAV、收藏落库、切分区保留结果（截图到 docs\design-brief\images\round3）
+pwsh -File .\scripts\stage45_shots.ps1  # 阶段 4+5 E2E：设置页「网页搜索 / 启动与常规」卡片、四个开关与自启注册表键、网页搜索 URL、静默启动 / 不预加载 / 关闭即退出（截图到 docs\design-brief\images\round4）
 .\scripts\home_shots.ps1                # 主窗口概览/历史/设置截图到同目录（首次使用与已查词两态，沙盒 APPDATA）
 ```
 

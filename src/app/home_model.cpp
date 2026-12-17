@@ -287,20 +287,8 @@ bool showIdleMinutes(LifecycleMode mode) { return mode == LifecycleMode::Eco; }
 // ---------- 查词 page ----------
 
 std::wstring searchQuery(const std::wstring& input) {
-    std::wstring out;
-    bool pendingSpace = false;
-    for (wchar_t c : input) {
-        if (c == L'\r' || c == L'\n' || c == L'\t' || std::iswspace(c)) {
-            pendingSpace = !out.empty();
-            continue;
-        }
-        if (pendingSpace) {
-            out += L' ';
-            pendingSpace = false;
-        }
-        out += c;
-    }
-    return out;
+    // One cleaning rule for a lookup and for a 网页搜索 URL (app/weblink.h owns it).
+    return web::webQueryText(input);
 }
 
 std::string searchModeKey(const std::wstring& query) {
@@ -403,32 +391,42 @@ std::wstring dictionaryEmptyNote(const std::wstring& query, Mode mode) {
     return L"离线词典里没有「" + text + L"」：看 AI 详解，或到网页查一查";
 }
 
-std::wstring percentEncode(const std::wstring& text) {
-    std::string bytes;
-    try { bytes = utf8(text); } catch (...) { return {}; }
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    std::wstring out;
-    for (unsigned char c : bytes) {
-        const bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                           c == '-' || c == '_' || c == '.' || c == '~';
-        if (plain) {
-            out += wchar_t(c);
-        } else if (c == ' ') {
-            out += L"%20";
-        } else {
-            out += L'%';
-            out += wchar_t(kHex[c >> 4]);
-            out += wchar_t(kHex[c & 0x0F]);
-        }
+const wchar_t* webGroupLabel(web::Group group) {
+    switch (group) {
+    case web::Group::Search: return L"搜索";
+    case web::Group::Dictionary: return L"词典";
+    case web::Group::Encyclopedia: return L"百科";
     }
-    return out;
+    return L"搜索";
 }
 
-std::wstring webSearchUrl(const std::wstring& query) {
-    return L"https://www.bing.com/search?q=" + percentEncode(searchQuery(query));
+std::wstring webEngineSummary(const std::wstring& searchEngineKey,
+                              const std::wstring& encyclopediaKey) {
+    return L"网页搜索用「" + web::engineLabel(searchEngineKey) + L"」，百科用「" +
+           web::engineLabel(encyclopediaKey) + L"」";
 }
 
-std::wstring webEncyclopediaUrl(const std::wstring& query) {
-    return L"https://zh.wikipedia.org/w/index.php?search=" + percentEncode(searchQuery(query));
+const wchar_t* startupLabel(StartupSwitch which) {
+    switch (which) {
+    case StartupSwitch::Autostart: return L"开机自动启动";
+    case StartupSwitch::SilentStart: return L"静默启动";
+    case StartupSwitch::PreloadModel: return L"启动时加载模型";
+    case StartupSwitch::CloseToTray: return L"关闭主窗口最小化到托盘";
+    }
+    return L"";
+}
+
+std::wstring startupHint(StartupSwitch which, bool on) {
+    switch (which) {
+    case StartupSwitch::Autostart:
+        return on ? L"登录 Windows 后自动运行" : L"登录 Windows 后不会自动运行";
+    case StartupSwitch::SilentStart:
+        return on ? L"启动后只在托盘，不弹出主界面" : L"启动后直接显示主界面";
+    case StartupSwitch::PreloadModel:
+        return on ? L"启动时就绪，第一次查词不用等" : L"第一次查词时才加载模型";
+    case StartupSwitch::CloseToTray:
+        return on ? L"点 ✕ 只隐藏到托盘，程序继续在后台" : L"点 ✕ 直接退出程序";
+    }
+    return {};
 }
 } // namespace reader::app::home

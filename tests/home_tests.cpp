@@ -419,22 +419,43 @@ int main() {
         CHECK(dictionaryEmptyNote(L"for granted", Mode::Phrase) != sentence);
     }
 
-    // --- 查词 page: 网页搜索 / 百科 URLs (UTF-8 percent encoding, blanks cleaned) ---
+    // --- 查词 page: 网页搜索 / 百科 URLs. Stage 4 moved the URL builder into app/weblink.h
+    // (its engines, percent encoding and the custom template are covered by settings_tests);
+    // what stays here are the 网页搜索 card's own texts. ---
     {
-        CHECK(percentEncode(L"for granted") == L"for%20granted");
-        CHECK(percentEncode(L"trying") == L"trying");
-        CHECK(percentEncode(L"中文") == L"%E4%B8%AD%E6%96%87");
-        CHECK(percentEncode(L"a-b_c.d~e") == L"a-b_c.d~e");        // unreserved bytes stay as they are
-        CHECK(percentEncode(L"50%") == L"50%25");
-        CHECK(percentEncode(L"") == L"");
+        CHECK(webGroupLabel(web::Group::Search) == std::wstring(L"搜索"));
+        CHECK(webGroupLabel(web::Group::Dictionary) == std::wstring(L"词典"));
+        CHECK(webGroupLabel(web::Group::Encyclopedia) == std::wstring(L"百科"));
+        // The card's summary names both engines of the moment.
+        CHECK(webEngineSummary(L"bing", L"wiki_zh") == L"网页搜索用「必应」，百科用「维基中文」");
+        CHECK(webEngineSummary(L"youdao", L"baike") == L"网页搜索用「有道」，百科用「百度百科」");
+        CHECK(webEngineSummary(L"custom", L"wiki_en") == L"网页搜索用「自定义」，百科用「维基英文」");
+        CHECK(webEngineSummary(L"nope", L"nope") == L"网页搜索用「nope」，百科用「nope」");
+    }
 
-        const std::wstring search = webSearchUrl(L"  for granted  ");
-        CHECK(search.find(L"https://www.bing.com/search?q=") == 0);
-        CHECK(search == L"https://www.bing.com/search?q=for%20granted");
-        const std::wstring wiki = webEncyclopediaUrl(L"trying");
-        CHECK(wiki.find(L"zh.wikipedia.org") != std::wstring::npos);
-        CHECK(wiki.find(L"search=trying") != std::wstring::npos);
-        CHECK(webEncyclopediaUrl(L"中文").find(L"%E4%B8%AD%E6%96%87") != std::wstring::npos);
+    // --- 启动与常规 card + 概览 shortcuts: labels and the state-dependent hints ---
+    {
+        CHECK(startupLabel(StartupSwitch::Autostart) == std::wstring(L"开机自动启动"));
+        CHECK(startupLabel(StartupSwitch::SilentStart) == std::wstring(L"静默启动"));
+        CHECK(startupLabel(StartupSwitch::PreloadModel) == std::wstring(L"启动时加载模型"));
+        CHECK(startupLabel(StartupSwitch::CloseToTray) == std::wstring(L"关闭主窗口最小化到托盘"));
+        // Every switch says what it does right now, and on / off never read the same.
+        const StartupSwitch all[4] = {StartupSwitch::Autostart, StartupSwitch::SilentStart,
+                                      StartupSwitch::PreloadModel, StartupSwitch::CloseToTray};
+        for (StartupSwitch which : all) {
+            const std::wstring on = startupHint(which, true);
+            const std::wstring off = startupHint(which, false);
+            CHECK(!on.empty() && !off.empty());
+            CHECK(on != off);
+            CHECK(on.find(L'✕') == std::wstring::npos || which == StartupSwitch::CloseToTray);
+        }
+        CHECK(startupHint(StartupSwitch::SilentStart, true).find(L"托盘") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::SilentStart, false).find(L"主界面") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::PreloadModel, false).find(L"第一次查词") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::CloseToTray, false).find(L"退出") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::CloseToTray, true).find(L"托盘") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::Autostart, true).find(L"自动运行") != std::wstring::npos);
+        CHECK(startupHint(StartupSwitch::Autostart, false).find(L"不会自动") != std::wstring::npos);
     }
 
     std::cout << checks << " home checks passed\n";

@@ -191,7 +191,11 @@ try {
     # hint, driven with real popup messages instead of a state injection.
     Inject-State 1
     # "…" button: left click toggles the menu (WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202).
-    $more = [IntPtr](274 -shl 16 -bor 104)
+    # 420x336 at 96 dpi: the footer rule is at 281 and the button row 32 px tall right under
+    # it, so the "…" button (second slot from the left) is centred around (104, 305). The old
+    # 274 came from the pre-pronunciation-row layout (footer 32 px higher) and never opened
+    # the menu.
+    $more = [IntPtr](305 -shl 16 -bor 104)
     [void][Shots]::PostMessage($popup, 0x0201, [UIntPtr]1, $more)
     [void][Shots]::PostMessage($popup, 0x0202, [UIntPtr]0, $more)
     Start-Sleep -Milliseconds 600

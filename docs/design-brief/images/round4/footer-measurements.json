@@ -1,0 +1,68 @@
+[
+  {
+    "shot": "popup-word",
+    "scenario": 1,
+    "width": 420,
+    "height": 336,
+    "clientWidth": 420,
+    "clientHeight": 336,
+    "footerRuleY": 281,
+    "accentTop": 290,
+    "accentBottom": 321
+  },
+  {
+    "shot": "popup-sentence",
+    "scenario": 2,
+    "width": 420,
+    "height": 336,
+    "clientWidth": 420,
+    "clientHeight": 336,
+    "footerRuleY": 281,
+    "accentTop": 290,
+    "accentBottom": 321
+  },
+  {
+    "shot": "popup-generating",
+    "scenario": 3,
+    "width": 420,
+    "height": 336,
+    "clientWidth": 420,
+    "clientHeight": 336,
+    "footerRuleY": 281,
+    "accentTop": 290,
+    "accentBottom": 321
+  },
+  {
+    "shot": "popup-error",
+    "scenario": 4,
+    "width": 420,
+    "height": 336,
+    "clientWidth": 420,
+    "clientHeight": 336,
+    "footerRuleY": 281,
+    "accentTop": 290,
+    "accentBottom": 321
+  },
+  {
+    "shot": "popup-saved",
+    "scenario": 5,
+    "width": 420,
+    "height": 336,
+    "clientWidth": 420,
+    "clientHeight": 336,
+    "footerRuleY": 281,
+    "accentTop": 290,
+    "accentBottom": 321
+  },
+  {
+    "shot": "popup-mini-input",
+    "scenario": 10,
+    "width": 470,
+    "height": 460,
+    "clientWidth": 470,
+    "clientHeight": 460,
+    "footerRuleY": -1,
+    "accentTop": 53,
+    "accentBottom": 88
+  }
+]

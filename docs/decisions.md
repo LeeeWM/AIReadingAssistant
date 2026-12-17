@@ -86,3 +86,11 @@
 - **窗口结构**：`HomeWindow`（`home_window.*`）只做绘制、命中与数据展示，设置应用、热键切换、打开手动查询都经 `HomeHooks` 回调交回 `main.cpp`，校验仍用 `settings.cpp` 的纯函数 `validateSettings`；可单测的文案/筛选逻辑放在 `home_model.*`（`home_tests`）。原来的 `SettingsWindow` 与 `LearningWindow` 由这一窗口取代，`Popup` 用 `setLibraryOpener` / `setDataChanged` 两个回调对接。
 - **托盘行为**：`WM_LBUTTONUP` / `WM_LBUTTONDBLCLK` 打开主界面；菜单首项「打开主界面」设为默认项；「设置…」打开主界面设置分区。关窗只隐藏到托盘，Esc 同效。
 - **不做的**：不引入 WebView2/Direct2D 迁移、不加动画；主窗口不常驻内存，首次打开时才创建。
+
+## 网页搜索与启动设置（2026-12-17）
+
+- **一张引擎表，三个入口**：`src/app/weblink.h` 是唯一一份 URL 构造（UTF-8 百分号编码 + `{q}` 模板替换），查词页按钮、浮窗「⋯」菜单、迷你查词结果态共用它；`home_model` 不再留自己的编码/URL 副本。未知引擎、放错组的键与不可用的自定义模板一律回落默认（必应 / 维基中文），保证按钮不会变成死键；`webSearchEngine` 可以选搜索组或词典组，`webEncyclopedia` 只能选百科组。
+- **应用不联网**：三个入口只把拼好的 URL 交给 `ShellExecuteW(L"open", …)`，不内嵌 WebView、不加网络依赖。日志先记 `web open kind=… engine=… url=…`、再记 shell 的返回值（>32 为被接受），自动跑用 `READING_ASSISTANT_NO_BROWSER=1` 关掉真实启动，真实点击只做人工确认。
+- **开机自启只认注册表**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的值 `ReadingAssistant` 是唯一来源，`config.json` 里不存这个开关（存了就会和 Windows 实际启动的东西不一致）。命令行总是 `"<exe 完整路径>" --autostart`（带引号，路径含空格仍是一个参数），便携包挪目录后由正常启动时的 `refreshAutostart()` 自动修正。子键路径可用 `READING_ASSISTANT_RUN_KEY` 覆盖，自动测试因此不碰用户真正的自启项。
+- **启动类开关即点即存**：静默启动 / 预加载 / 关闭到托盘三项取代「保存设置」流程，点一下立刻写 `config.json` 并生效（写盘失败就在窗口底部报错、开关不翻转，并重新读真实状态），因为它们是「立刻能验证效果」的开关，留在保存按钮后面只会让人点了没反应。`--autostart` 一律静默：登录时没人看得到窗口。
+- **测试实例不自己弹窗**：`READING_ASSISTANT_TEST_HOOK=1` 的实例即使 `silentStart=false` 也不在启动时打开主界面，其它阶段的截图脚本仍从空桌面开始；静默启动这一项因此只能用一次非 test hook 的正常启动来核对（脚本里就是这么做的）。

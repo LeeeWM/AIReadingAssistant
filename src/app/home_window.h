@@ -28,6 +28,15 @@ struct HomeHooks {
     // 网页搜索 / 百科 of the 查词 page: opens the query in the default browser.
     std::function<void(const std::wstring&)> openWebSearch;
     std::function<void(const std::wstring&)> openEncyclopedia;
+    // 启动与常规 card: a switch is written and applied the moment it is clicked. False (with
+    // the reason in *error) leaves the switch where it was — the registry refused the write.
+    std::function<bool(StartupSwitch which, bool on, std::wstring* error)> applySwitch;
+    // 开机自动启动 comes from the registry, never from config.json: read it whenever the
+    // window reloads (opening the settings or overview page shows the truth).
+    std::function<bool()> autostartEnabled;
+    // ✕ of the main window: hide to the tray (关闭主窗口最小化到托盘 on) or quit the whole app
+    // (off). Esc always just hides, so there is still a way back to the tray from the keyboard.
+    std::function<void()> closeWindow;
     HICON icon{};
 };
 
@@ -49,10 +58,11 @@ public:
     // Swaps the text-to-speech backend (tests inject a recorder, the app uses bestBackend()).
     void setSpeechBackend(std::shared_ptr<speech::Backend> backend);
     // Test hook: the hub answers RegisterWindowMessage("ReadingAssistant.HomeCmd") with the
-    // command id in wParam, so an automated run can press 收藏 / a 音标 chip / 重新查询 without
-    // guessing at pixel coordinates. Only active with READING_ASSISTANT_TEST_HOOK=1.
+    // command id in wParam and its data in lParam, so an automated run can press 收藏 / a 音标
+    // chip / 重新查询 / an engine chip without guessing at pixel coordinates. Only active with
+    // READING_ASSISTANT_TEST_HOOK=1.
     void enableTestHook() { testHook_ = true; }
-    void testCommand(int cmd);
+    void testCommand(int cmd, int data = -1);
 
 private:
     struct Theme {
@@ -81,7 +91,11 @@ private:
         CmdNavSearch, CmdSearchSubmit, CmdSearchFocus,
         CmdSearchSpeakUk, CmdSearchSpeakUs,
         CmdSearchSave, CmdSearchCopy, CmdSearchWeb, CmdSearchWiki,
-        CmdSearchRetry, CmdSearchStop, CmdSearchLoad
+        CmdSearchRetry, CmdSearchStop, CmdSearchLoad,
+        // 网页搜索 card (engine chips carry the engine list index as data) + the four switches
+        // of the 启动与常规 card.
+        CmdPickWebEngine, CmdPickWebEncyclopedia,
+        CmdToggleAutostart, CmdToggleSilentStart, CmdTogglePreloadModel, CmdToggleCloseToTray
     };
     enum ButtonKind { BtnPrimary, BtnSecondary, BtnGhost, BtnDanger };
     enum ScrollArea { ScrollNone = 0, ScrollVocabList, ScrollVocabDetail, ScrollHistoryList, ScrollHistoryDetail, ScrollSettings, ScrollSearch, ScrollAreaCount };
@@ -190,6 +204,8 @@ private:
     void exportCurrent();
     void openConfigFolder();
     void setHistoryEnabled(bool on);
+    // 启动与常规 card / overview quick switches: write and apply one switch at once.
+    void applyStartupSwitch(StartupSwitch which, bool on);
     void flash(const std::wstring& message, bool error = false);
     std::wstring editText(HWND edit) const;
 
@@ -213,9 +229,12 @@ private:
     HWND editSearch_{}, editNote_{}, editSource_{}, editHotkey_{}, editHover_{}, editMini_{}, editTemp_{}, editIdle_{};
     // 查词: the header search box, on screen in every section (the window's only lookup input).
     HWND editQuery_{};
-    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rMini_{}, rTemp_{}, rIdle_{}, rQuery_{};
+    // 网页搜索 card: the 自定义 template box (shown only while 自定义 is the chosen engine).
+    HWND editWebTemplate_{};
+    RECT rSearch_{}, rNote_{}, rSource_{}, rHotkey_{}, rHover_{}, rMini_{}, rTemp_{}, rIdle_{}, rQuery_{}, rWebTemplate_{};
     bool showSearch_{}, showNote_{}, showSource_{}, showHotkey_{}, showHover_{}, showMini_{}, showTemp_{}, showIdle_{};
     bool showQuery_{};
+    bool showWebTemplate_{};
     bool idleEnabled_{};
     int focusedEdit_{};
 
@@ -252,6 +271,11 @@ private:
     SettingsValues settingsCurrent_{};
     LifecycleMode pendingLifecycle_{LifecycleMode::Resident};
     ReadAloud pendingReadAloud_{ReadAloud::Click};
+    // 网页搜索 card: the engine chips of the two buttons. Picked here and written by 保存设置.
+    std::wstring pendingWebEngine_{L"bing"};
+    std::wstring pendingWebEncyclopedia_{L"wiki_zh"};
+    // 开机自动启动: read from the registry, never from config.json.
+    bool autostartOn_{};
     std::wstring settingsError_;
     // 欧路词典 index (词源 + 综合): entry counts, only for the status line of the settings card.
     int eudicEtymology_{};

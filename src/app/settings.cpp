@@ -1,5 +1,6 @@
 #include "app/settings.h"
 #include "app/config.h"
+#include "app/weblink.h"
 #include <cwctype>
 #include <cstdlib>
 #include <cwchar>
@@ -117,6 +118,44 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
         out->temperature = temp;
         out->lifecycle = lifecycle;
         out->idleUnloadMinutes = idleMinutes;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool validateWebSettings(const std::wstring& searchEngineKey, const std::wstring& encyclopediaKey,
+                         const std::wstring& templateText, SettingsValues* out,
+                         std::wstring* error) {
+    const std::wstring engine = web::webQueryText(searchEngineKey);
+    if (!web::isSearchEngineKey(engine)) {
+        if (error) *error = L"搜索引擎无效：请从列表里选择（必应、Google、百度、自定义、有道、剑桥）。";
+        return false;
+    }
+    const std::wstring encyclopedia = web::webQueryText(encyclopediaKey);
+    if (!web::isEncyclopediaKey(encyclopedia)) {
+        if (error) *error = L"百科引擎无效：请从列表里选择（维基中文、维基英文、百度百科）。";
+        return false;
+    }
+    // Trim by hand: the template is a URL, a trailing blank would break it.
+    std::wstring templ;
+    for (wchar_t c : templateText) {
+        if (!std::iswspace(c) || !templ.empty()) templ += c;
+    }
+    while (!templ.empty() && std::iswspace(templ.back())) templ.pop_back();
+    if (engine == L"custom") {
+        if (!web::validTemplate(templ)) {
+            if (error) *error = L"自定义模板需以 http:// 或 https:// 开头、不含空格，并用 {q} 表示关键词。";
+            return false;
+        }
+    } else if (!web::validTemplate(templ)) {
+        // The field is hidden for a built-in engine: a leftover value that is not a URL is
+        // dropped instead of being written back, so config.json only ever holds usable text.
+        templ.clear();
+    }
+    if (out) {
+        out->webSearchEngine = engine;
+        out->webEncyclopedia = encyclopedia;
+        out->webSearchTemplate = templ;
     }
     if (error) error->clear();
     return true;

@@ -764,7 +764,8 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     if (menuOpen_) {
         const int itemH = sc(32), padY = sc(6);
         std::vector<std::pair<int, const wchar_t*>> items = {
-            {CmdContext, L"查看原句"}, {CmdManual, L"迷你查词"}, {CmdLearning, L"打开生词本"}};
+            {CmdContext, L"查看原句"}, {CmdManual, L"迷你查词"}, {CmdWebSearch, L"网页搜索"},
+            {CmdWiki, L"百科"}, {CmdLearning, L"打开生词本"}};
         const bool customSize = (sizeW_ > 0 && sizeW_ != kPopupWidthDefault) ||
                                 (sizeH_ > 0 && sizeH_ != kPopupHeightDefault);
         if (customSize) items.push_back({CmdResetSize, L"重置窗口大小"});
@@ -778,7 +779,12 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         int iy = L.menu.top + padY;
         for (const auto& [cmd, label] : items) {
             const RECT r{L.menu.left + sc(4), iy, L.menu.right - sc(4), iy + itemH};
-            L.hits.push_back({r, cmd, label, cmd != CmdContext || hasContextExtra()});
+            // 查看原句 needs context beyond the selection, 网页搜索 / 百科 need a word to look
+            // up: without one there is nothing to search the web for.
+            const bool enabled = cmd == CmdContext      ? hasContextExtra()
+                                 : cmd == CmdWebSearch || cmd == CmdWiki ? !webQuery().empty()
+                                                                        : true;
+            L.hits.push_back({r, cmd, label, enabled});
             iy += itemH;
         }
     }
@@ -1650,7 +1656,7 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
             break;
         }
         case CmdSave: case CmdStop: case CmdRetry: case CmdLoad: drawPill(dc, hit, true); break;
-        case CmdContext: case CmdManual: case CmdLearning:
+        case CmdContext: case CmdManual: case CmdLearning: case CmdWebSearch: case CmdWiki:
             if (menuOpen_) drawMenuItem(dc, hit);
             break;
         default: break;
@@ -1688,6 +1694,16 @@ void Popup::execute(int cmd) {
         saveVocabulary();
         break;
     case CmdLearning: menuOpen_ = false; openLearning(); break;
+    // 网页搜索 / 百科: the default browser opens the configured engine for this word. Nothing
+    // is fetched inside the app; the query is the word of the answer, or the 迷你查词 input.
+    case CmdWebSearch:
+    case CmdWiki: {
+        menuOpen_ = false;
+        const std::wstring query = webQuery();
+        if (!query.empty() && webOpener_) webOpener_(cmd == CmdWiki, query);
+        refresh();
+        break;
+    }
     case CmdContext: menuOpen_ = false; contextOpen_ = !contextOpen_; refresh(); break;
     case CmdMore: menuOpen_ = !menuOpen_; refresh(); break;
     case CmdCopy: {
@@ -1966,6 +1982,15 @@ std::wstring Popup::contextText() const {
 }
 
 bool Popup::inputEmpty() const { return trimBlanks(inputText()).empty(); }
+
+// The word 网页搜索 / 百科 look up: the word the answer is about, and in 迷你查词 — where the
+// input row is right above the answer — the word the user has typed there. The floating
+// window has no input row, so it never borrows the mini one.
+std::wstring Popup::webQuery() const {
+    const std::wstring selected = trimBlanks(snapshot_.selected);
+    if (!selected.empty()) return selected;
+    return miniForm() ? trimBlanks(inputText()) : std::wstring();
+}
 
 // Puts the two fields of the mini window in place: the input row and the (optional) 原句 /
 // 上下文 box, which opens on its own when a sentence comes with the lookup.

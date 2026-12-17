@@ -34,7 +34,10 @@ constexpr UINT kEditSource = 307;
 constexpr UINT kEditMini = 308;
 // 查词: the header search box.
 constexpr UINT kEditQuery = 309;
+// 网页搜索 card: the 自定义 template box.
+constexpr UINT kEditWebTemplate = 310;
 constexpr wchar_t kSearchPrompt[] = L"输入单词、短语或句子";
+constexpr wchar_t kWebTemplatePrompt[] = L"https://example.com/search?q={q}";
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr DWORD DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 #endif
@@ -277,14 +280,16 @@ bool HomeWindow::create() {
     editIdle_ = makeEdit(kEditIdle, ES_LEFT | ES_NUMBER);
     // 查词: the header search box, on screen in every section.
     editQuery_ = makeEdit(kEditQuery, ES_LEFT);
+    // 网页搜索: the 自定义 template box (only on screen while 自定义 is selected).
+    editWebTemplate_ = makeEdit(kEditWebTemplate, ES_LEFT);
     // Own placeholder painting (no comctl32 v6 manifest needed).
     for (HWND edit : {editSearch_, editNote_, editSource_, editHotkey_, editHover_, editMini_,
-                      editTemp_, editIdle_, editQuery_})
+                      editTemp_, editIdle_, editQuery_, editWebTemplate_})
         if (edit) SetWindowSubclass(edit, &HomeWindow::editSubclass, 1, DWORD_PTR(this));
     // Controller updates of a 查词 lookup come to this window; the popup keeps its own.
     if (controller_) controller_->setHomeNotify(hwnd_);
     return editSearch_ && editNote_ && editSource_ && editHotkey_ && editHover_ && editMini_ &&
-           editTemp_ && editIdle_ && editQuery_;
+           editTemp_ && editIdle_ && editQuery_ && editWebTemplate_;
 }
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
@@ -316,8 +321,10 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
             const bool hover = h == self->editHover_;
             const bool mini = h == self->editMini_;
             const bool query = h == self->editQuery_;
+            const bool webTemplate = h == self->editWebTemplate_;
             const wchar_t* hint = search ? L"搜索单词或释义"
                                : query  ? kSearchPrompt
+                               : webTemplate ? kWebTemplatePrompt
                                : note   ? L"写点笔记，例如记忆方法或例句"
                                : source ? L"可选，例如书名、文章或课程名"
                                : hover  ? L"留空即共用主快捷键"
@@ -382,6 +389,9 @@ void HomeWindow::refreshData() {
         }
     }
     if (hooks_.loadSettings) settingsCurrent_ = hooks_.loadSettings();
+    // 开机自动启动: the registry is its only source of truth (config.json has no such key), so
+    // the overview and settings pages always show what Windows would start.
+    autostartOn_ = hooks_.autostartEnabled ? hooks_.autostartEnabled() : false;
     // 欧路词典 index: only its two entry counts are needed here (status line of the card).
     // The index instance is the 查词 page's one (DictView), opened on first use.
     auto& index = dictView_.index();
@@ -678,8 +688,9 @@ void HomeWindow::paint(HDC target) {
     hits_.clear();
     showSearch_ = showNote_ = showSource_ = showHotkey_ = showHover_ = showMini_ = showTemp_ = showIdle_ = false;
     showQuery_ = false;
+    showWebTemplate_ = false;
     idleEnabled_ = true;
-    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rMini_ = rTemp_ = rIdle_ = rQuery_ = RECT{0, 0, 0, 0};
+    rSearch_ = rNote_ = rSource_ = rHotkey_ = rHover_ = rMini_ = rTemp_ = rIdle_ = rQuery_ = rWebTemplate_ = RECT{0, 0, 0, 0};
     listView_ = detailView_ = RECT{0, 0, 0, 0};
     for (int i = 0; i < ScrollAreaCount; ++i) { thumb_[i] = track_[i] = RECT{0, 0, 0, 0}; }
 
@@ -732,6 +743,7 @@ void HomeWindow::syncEdits() {
     sync(editMini_, rMini_, showMini_, true);
     sync(editTemp_, rTemp_, showTemp_, true);
     sync(editIdle_, rIdle_, showIdle_, idleEnabled_);
+    sync(editWebTemplate_, rWebTemplate_, showWebTemplate_, showWebTemplate_);
 }
 
 void HomeWindow::drawSidebar(HDC dc, const RECT& side) {
@@ -890,7 +902,27 @@ void HomeWindow::drawOverview(HDC dc, const RECT& area) {
 
     // --- stat tiles: three equal widths, 12 px apart ---
     const int tileGap = sc(12);
+    // --- two quick switches (开机自启 / 静默启动): the very same state and the very same
+    //     handler as the 启动与常规 card of the settings page ---
     y = c1.bottom + tileGap;
+    {
+        const RECT strip{x, y, right, y + sc(48)};
+        card(dc, strip);
+        const struct { StartupSwitch which; bool on; int cmd; const wchar_t* label; } quicks[2] = {
+            {StartupSwitch::Autostart, autostartOn_, CmdToggleAutostart, L"开机自启"},
+            {StartupSwitch::SilentStart, settingsCurrent_.silentStart, CmdToggleSilentStart, L"静默启动"},
+        };
+        const int cellW = sc(196);
+        for (int i = 0; i < 2; ++i) {
+            const int cx = x + sc(22) + i * cellW;
+            toggleSwitch(dc, RECT{cx, strip.top + sc(12), cx + sc(42), strip.top + sc(36)}, quicks[i].on,
+                         quicks[i].cmd);
+            text(dc, fontBold_, quicks[i].label,
+                 RECT{cx + sc(54), strip.top + sc(12), cx + cellW - sc(10), strip.top + sc(36)},
+                 theme_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        y = strip.bottom + tileGap;
+    }
     const home::TileRow row = home::overviewTiles(x, right, y, sc(88), tileGap);
     const RECT* tiles = row.tiles;
     auto tile = [&](const RECT& r, const std::wstring& caption, const std::wstring& main,
@@ -1532,12 +1564,97 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
          RECT{x + sc(22), c5.top + sc(110), right - sc(22), c5.top + sc(130)}, theme_.faint,
          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
+    // card 6: 网页搜索 — the engines of the two buttons on the 查词 page, in three groups
+    // (搜索 / 词典 / 百科). 自定义 also shows its template box. Written by 保存设置.
+    y = c5.bottom + sc(12);
+    const bool customWeb = pendingWebEngine_ == L"custom";
+    const int webRowH = sc(40);
+    const RECT c6{x, y, right, y + sc(60) + 3 * webRowH + (customWeb ? sc(48) : 0) + sc(12)};
+    card(dc, c6);
+    text(dc, fontCard_, L"网页搜索", RECT{x + sc(22), c6.top + sc(14), x + sc(300), c6.top + sc(36)},
+         theme_.ink, DT_LEFT | DT_SINGLELINE);
+    text(dc, fontSmall_, home::webEngineSummary(pendingWebEngine_, pendingWebEncyclopedia_),
+         RECT{x + sc(22), c6.top + sc(38), right - sc(22), c6.top + sc(56)}, theme_.muted,
+         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    {
+        const int chipH = sc(30);
+        const int webGroupW = sc(44);
+        const auto& list = web::engines();
+        const web::Group groups[3] = {web::Group::Search, web::Group::Dictionary,
+                                      web::Group::Encyclopedia};
+        for (int g = 0; g < 3; ++g) {
+            const int rowY = c6.top + sc(60) + g * webRowH;
+            text(dc, fontSmall_, home::webGroupLabel(groups[g]),
+                 RECT{x + sc(22), rowY, x + sc(22) + webGroupW, rowY + webRowH}, theme_.muted,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            const bool encyclopedia = groups[g] == web::Group::Encyclopedia;
+            const std::wstring& current = encyclopedia ? pendingWebEncyclopedia_ : pendingWebEngine_;
+            int cx = x + sc(22) + webGroupW;
+            for (int i = 0; i < int(list.size()); ++i) {
+                if (list[size_t(i)].group != groups[g]) continue;
+                const std::wstring label = list[size_t(i)].label;
+                const int w = textWidth(dc, fontBold_, label) + sc(28);
+                const RECT r{cx, rowY + (webRowH - chipH) / 2, cx + w, rowY + (webRowH - chipH) / 2 + chipH};
+                if (r.right > right - sc(22)) break;   // narrow window: the row just ends earlier
+                button(dc, r, label, encyclopedia ? CmdPickWebEncyclopedia : CmdPickWebEngine,
+                       current == list[size_t(i)].key ? BtnPrimary : BtnSecondary, true, i);
+                cx += w + sc(6);
+            }
+        }
+    }
+    if (customWeb) {
+        const int ty = c6.top + sc(60) + 3 * webRowH + sc(8);
+        text(dc, fontSmall_, L"模板", RECT{x + sc(22), ty, x + sc(22) + sc(44), ty + sc(30)},
+             theme_.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const RECT box{x + sc(22) + sc(44), ty, right - sc(22), ty + sc(30)};
+        fieldBox(dc, box, focusedEdit_ == kEditWebTemplate);
+        rWebTemplate_ = RECT{box.left + sc(10), box.top + sc(5), box.right - sc(10), box.bottom - sc(5)};
+        showWebTemplate_ = true;
+    }
+
+    // card 7: 启动与常规 — four switches. Each one is applied and written the moment it is
+    // clicked (no 保存设置), so the card says so in one line and has no button of its own.
+    y = c6.bottom + sc(12);
+    const int swRowH = sc(42);
+    const RECT c7{x, y, right, y + sc(60) + 4 * swRowH + sc(10)};
+    card(dc, c7);
+    text(dc, fontCard_, L"启动与常规", RECT{x + sc(22), c7.top + sc(14), x + sc(300), c7.top + sc(36)},
+         theme_.ink, DT_LEFT | DT_SINGLELINE);
+    text(dc, fontSmall_, L"点一下立即生效并写入磁盘，不用点「保存设置」",
+         RECT{x + sc(22), c7.top + sc(38), right - sc(22), c7.top + sc(56)}, theme_.muted,
+         DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    {
+        const struct { StartupSwitch which; bool on; int cmd; } rows[4] = {
+            {StartupSwitch::Autostart, autostartOn_, CmdToggleAutostart},
+            {StartupSwitch::SilentStart, settingsCurrent_.silentStart, CmdToggleSilentStart},
+            {StartupSwitch::PreloadModel, settingsCurrent_.preloadModel, CmdTogglePreloadModel},
+            {StartupSwitch::CloseToTray, settingsCurrent_.closeToTray, CmdToggleCloseToTray},
+        };
+        const int labelX = x + sc(22) + sc(42) + sc(12);
+        const int swLabelW = sc(232);
+        for (int i = 0; i < 4; ++i) {
+            const int rowY = c7.top + sc(60) + i * swRowH;
+            toggleSwitch(dc, RECT{x + sc(22), rowY + (swRowH - sc(24)) / 2, x + sc(22) + sc(42),
+                                  rowY + (swRowH - sc(24)) / 2 + sc(24)},
+                         rows[i].on, rows[i].cmd);
+            text(dc, fontBold_, home::startupLabel(rows[i].which),
+                 RECT{labelX, rowY, labelX + swLabelW, rowY + swRowH}, theme_.ink,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, fontSmall_, home::startupHint(rows[i].which, rows[i].on),
+                 RECT{labelX + swLabelW + sc(12), rowY, right - sc(22), rowY + swRowH}, theme_.muted,
+                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
     // The scrolling band ends here: clip, then drop the hits that scrolled out of sight.
-    const int contentEnd = c5.bottom;
+    const int contentEnd = c7.bottom;
     RestoreDC(dc, savedDc);
+    // `y` already carries the scroll offset, so the content height has to add it back: without
+    // it the bar (and the scroll clamp) shrinks by exactly what was scrolled, which stops the
+    // page half way down and makes scrolling creep back and forth.
     drawScrollbar(dc, ScrollSettings,
                   RECT{right + sc(6), bandTop, right + sc(14), bandBottom}, bandBottom - bandTop,
-                  contentEnd - bandTop);
+                  contentEnd + scroll - bandTop);
     const int contentTop = bandTop;
     hits_.erase(std::remove_if(hits_.begin(), hits_.end(),
                                [&](const Hit& h) {
@@ -1568,6 +1685,7 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
     const int x = area.left + sc(kPad), right = area.right - sc(kPad), cw = right - x;
     const int bandTop = area.top + sc(kHeaderH);
     const int bandBottom = area.bottom - sc(8);
+    const int searchScroll = clampedScroll(ScrollSearch);
     const size_t hitsBefore = hits_.size();
     const int savedDc = SaveDC(dc);
     IntersectClipRect(dc, area.left, bandTop, area.right, bandBottom);
@@ -1584,7 +1702,7 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
         return;
     }
 
-    int y = bandTop + sc(4) - clampedScroll(ScrollSearch);
+    int y = bandTop + sc(4) - searchScroll;
 
     // ---- 大词头 + 模式 chip ----
     {
@@ -1802,8 +1920,10 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
 
     const int contentEnd = y;
     RestoreDC(dc, savedDc);
+    // The content height has to add the scroll offset back (see drawSettings): otherwise a
+    // long 详解 only scrolls half way down and the clamp creeps back and forth.
     drawScrollbar(dc, ScrollSearch, RECT{right + sc(6), bandTop, right + sc(14), bandBottom},
-                  bandBottom - bandTop, contentEnd - bandTop);
+                  bandBottom - bandTop, contentEnd + searchScroll - bandTop);
     // Buttons that scrolled out of sight are not clickable (everything before hitsBefore — the
     // sidebar, the header, the window buttons — is untouched).
     hits_.erase(std::remove_if(hits_.begin() + std::ptrdiff_t(hitsBefore), hits_.end(),
@@ -2077,6 +2197,12 @@ void HomeWindow::loadSettingsFields() {
     settingsCurrent_ = current;
     pendingLifecycle_ = current.lifecycle;
     pendingReadAloud_ = current.readAloud;
+    // 网页搜索 / 百科: the engine chips and the 自定义 template round-trip through the config.
+    pendingWebEngine_ = current.webSearchEngine;
+    pendingWebEncyclopedia_ = current.webEncyclopedia;
+    if (editWebTemplate_) SetWindowTextW(editWebTemplate_, current.webSearchTemplate.c_str());
+    // 开机自动启动 is not in config.json: the registry answers, every time the page opens.
+    autostartOn_ = hooks_.autostartEnabled ? hooks_.autostartEnabled() : false;
     SetWindowTextW(editHotkey_, current.hotkey.c_str());
     // 悬停取词: an empty field is the feature switched off, so an empty value round-trips.
     if (editHover_) SetWindowTextW(editHover_, current.hoverHotkey.c_str());
@@ -2098,10 +2224,21 @@ void HomeWindow::saveSettings() {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    // 网页搜索 / 百科: the engine chips are picked here (data, not text), the template is typed.
+    if (!validateWebSettings(pendingWebEngine_, pendingWebEncyclopedia_, editText(editWebTemplate_),
+                             &values, &error)) {
+        settingsError_ = error;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     // validateSettings only reads the text fields; the 朗读 values are picked here rather than
-    // typed, so they are copied over from the segmented control.
+    // typed, so they are copied over from the segmented control. The 启动与常规 switches are
+    // applied on click and are carried over so a 保存设置 never puts an old value back.
     values.readAloud = pendingReadAloud_;
     values.voice = settingsCurrent_.voice;
+    values.silentStart = settingsCurrent_.silentStart;
+    values.preloadModel = settingsCurrent_.preloadModel;
+    values.closeToTray = settingsCurrent_.closeToTray;
     if (hooks_.applySettings && !hooks_.applySettings(values, &error)) {
         settingsError_ = error.empty() ? L"保存失败" : error;
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2181,6 +2318,28 @@ void HomeWindow::exportCurrent() {
 void HomeWindow::openConfigFolder() {
     const std::wstring dir = appDataDir();
     ShellExecuteW(hwnd_, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// 启动与常规 (and the two overview quick switches): one click, applied and written at once.
+// The window only flips its own state when the hook reports success, so a registry write that
+// was refused (or a config.json that could not be saved) leaves the switch where it was.
+void HomeWindow::applyStartupSwitch(StartupSwitch which, bool on) {
+    std::wstring error;
+    if (hooks_.applySwitch && !hooks_.applySwitch(which, on, &error)) {
+        flash(error.empty() ? L"没能修改这一项，请检查磁盘权限。" : error, true);
+        // The checkbox state is whatever is still true: re-read the registry / config.
+        refreshData();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    switch (which) {
+    case StartupSwitch::Autostart: autostartOn_ = on; break;
+    case StartupSwitch::SilentStart: settingsCurrent_.silentStart = on; break;
+    case StartupSwitch::PreloadModel: settingsCurrent_.preloadModel = on; break;
+    case StartupSwitch::CloseToTray: settingsCurrent_.closeToTray = on; break;
+    }
+    flash(on ? L"已开启" : L"已关闭");
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void HomeWindow::setHistoryEnabled(bool on) {
@@ -2372,7 +2531,8 @@ void HomeWindow::execute(int cmd, int data) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
     case CmdMinimize: ShowWindow(hwnd_, SW_MINIMIZE); break;
-    case CmdClose: hide(); break;
+    // ✕: hide to the tray or quit, whichever 关闭主窗口最小化到托盘 says (Esc always hides).
+    case CmdClose: if (hooks_.closeWindow) hooks_.closeWindow(); else hide(); break;
     case CmdManual: if (hooks_.openManual) hooks_.openManual(); break;
     case CmdLoadModel:
         if (controller_) controller_->requestLoad();
@@ -2419,6 +2579,34 @@ void HomeWindow::execute(int cmd, int data) {
         break;
     case CmdReadAloudClick: pendingReadAloud_ = ReadAloud::Click; InvalidateRect(hwnd_, nullptr, FALSE); break;
     case CmdReadAloudAuto: pendingReadAloud_ = ReadAloud::Auto; InvalidateRect(hwnd_, nullptr, FALSE); break;
+    // 网页搜索 card: pick the 搜索 (or 词典) engine and the 百科 engine; 保存设置 writes them.
+    case CmdPickWebEngine:
+        if (data >= 0 && data < int(web::engines().size()) &&
+            web::isSearchEngineKey(web::engines()[size_t(data)].key)) {
+            pendingWebEngine_ = web::engines()[size_t(data)].key;
+            logEvent(L"web pick engine=" + pendingWebEngine_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    case CmdPickWebEncyclopedia:
+        if (data >= 0 && data < int(web::engines().size()) &&
+            web::isEncyclopediaKey(web::engines()[size_t(data)].key)) {
+            pendingWebEncyclopedia_ = web::engines()[size_t(data)].key;
+            logEvent(L"web pick encyclopedia=" + pendingWebEncyclopedia_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        break;
+    // 启动与常规: the four switches apply themselves (no 保存设置 involved).
+    case CmdToggleAutostart: applyStartupSwitch(StartupSwitch::Autostart, !autostartOn_); break;
+    case CmdToggleSilentStart:
+        applyStartupSwitch(StartupSwitch::SilentStart, !settingsCurrent_.silentStart);
+        break;
+    case CmdTogglePreloadModel:
+        applyStartupSwitch(StartupSwitch::PreloadModel, !settingsCurrent_.preloadModel);
+        break;
+    case CmdToggleCloseToTray:
+        applyStartupSwitch(StartupSwitch::CloseToTray, !settingsCurrent_.closeToTray);
+        break;
     case CmdSaveSettings: saveSettings(); break;
     case CmdOpenFolder: openConfigFolder(); break;
     case CmdVocabItem:
@@ -2451,9 +2639,9 @@ void HomeWindow::toggleMaximize() {
     ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
 }
 
-void HomeWindow::testCommand(int cmd) {
+void HomeWindow::testCommand(int cmd, int data) {
     if (!testHook_) return;
-    execute(cmd, -1);
+    execute(cmd, data);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
