@@ -511,7 +511,7 @@ Capture captureHover(HWND source, CaptureInfo* diagnostics) {
 namespace {
 // One implementation behind capture() and captureSelection(): the selection read is the same,
 // only the "no selection → read the word under the pointer" fallback is optional.
-Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback) {
+Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback, const POINT* at = nullptr) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
@@ -529,8 +529,8 @@ Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback) {
     // under the mouse pointer with its surrounding sentence context. Never runs on its own.
     if (hoverFallback &&
         (result.selection.issue == Issue::Empty || result.selection.issue == Issue::Unsupported)) {
-        POINT point{};
-        if (GetCursorPos(&point)) {
+        POINT point = at ? *at : POINT{};
+        if (at || GetCursorPos(&point)) {
             CaptureInfo hoverInfo;
             auto hover = captureHoverAt(source, point, &hoverInfo);
             if (hover.selection.issue == Issue::Ok ||
@@ -551,8 +551,8 @@ Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback) {
 }
 } // namespace
 
-Capture capture(HWND source, CaptureInfo* diagnostics) {
-    return captureWith(source, diagnostics, true);
+Capture capture(HWND source, CaptureInfo* diagnostics, const POINT* at) {
+    return captureWith(source, diagnostics, true, at);
 }
 
 Capture captureSelection(HWND source, CaptureInfo* diagnostics) {

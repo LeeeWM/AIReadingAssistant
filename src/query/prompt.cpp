@@ -229,6 +229,23 @@ ResultLabels chineseResultLabels() {
     return {{L"英文", L"释义", L"例句"}, L"英文"};
 }
 
+// The local model sometimes echoes the exact source term as its first label.
+// Never guess from an example or an unrelated label in the rest of the answer.
+void normalizeEnglishLabel(Text& body, View query) {
+    query = trim(query);
+    if (query.empty() || !containsHan(query) || query.find_first_of(L"\r\n：:") != View::npos) return;
+    const View line = trim(body);
+    if (!line.starts_with(query) || line.size() <= query.size()) return;
+    const wchar_t sep = line[query.size()];
+    if (sep != L'：' && sep != L':') return;
+    body.replace(0, size_t(line.data() - body.data()) + query.size() + 1, L"英文：");
+}
+
+View vocabularyTarget(const Snapshot& snapshot, View english) {
+    const bool term = snapshot.mode == Mode::Word || snapshot.mode == Mode::Phrase;
+    return term && containsHan(snapshot.selected) ? trim(english) : trim(snapshot.selected);
+}
+
 std::wstring chineseAnswerEnglish(View body, bool complete) {
     size_t pos = 0;
     while (pos < body.size()) {

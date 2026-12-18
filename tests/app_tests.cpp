@@ -226,6 +226,20 @@ int main() {
         CHECK(chineseAnswerEnglish(L"英文：新柏拉图主义\n", true).empty());
         CHECK(chineseAnswerEnglish(L"释义：只有释义没有英文", true).empty());
         CHECK(chineseAnswerEnglish(L"", true).empty());
+        Text echoed = L" 贡献：contribution";
+        normalizeEnglishLabel(echoed, L"贡献");
+        CHECK(chineseAnswerEnglish(echoed, false).empty());
+        echoed += L"\n释义：贡献";
+        CHECK(chineseAnswerEnglish(echoed, false) == L"contribution");
+        Text unrelated = L"例句：This is a sentence.";
+        normalizeEnglishLabel(unrelated, L"贡献");
+        CHECK(chineseAnswerEnglish(unrelated, true).empty());
+        auto cnWord = bare(L"贡献").snapshot;
+        CHECK(vocabularyTarget(cnWord, L"").empty());
+        CHECK(vocabularyTarget(cnWord, L"contribution") == L"contribution");
+        CHECK(vocabularyTarget(bare(L"trying").snapshot, L"old") == L"trying");
+        cnWord.mode = Mode::Sentence;
+        CHECK(vocabularyTarget(cnWord, L"contribution") == L"贡献");
     }
 
     // --- SSE splitting ---

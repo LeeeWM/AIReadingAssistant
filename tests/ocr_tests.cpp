@@ -152,15 +152,38 @@ int main() {
         CHECK(!below.ok && below.issue == Issue::Empty);
     }
 
+    {
+        // Nonzero origin and odd pixel boundaries must survive 2x conversion.
+        auto scan = parseTsv(word(1, 1, 1, 1, 21, 41, 80, 20, L"92", L"tiny"),
+                             {-85, 227}, {-100, 200}, true);
+        CHECK(scan.ok && scan.targetText == L"tiny");
+        CHECK(scan.targetRect.left == -90 && scan.targetRect.right == -49);
+        CHECK(scan.targetRect.top == 220 && scan.targetRect.bottom == 231);
+        std::vector<unsigned char> paper(48 * 60, 255);
+        CHECK(!smallPrint(paper.data(), 16, 60, 48, {4,10}));
+        for (int y = 5; y < 14; ++y) paper[(59-y)*48 + 13] = 0;
+        CHECK(smallPrint(paper.data(), 16, 60, 48, {4,10}));
+        CHECK(!smallPrint(paper.data(), 16, 60, 48, {4,50}));
+        for (int y = 14; y < 28; ++y) paper[(59-y)*48 + 13] = 0;
+        CHECK(!smallPrint(paper.data(), 16, 60, 48, {4,10}));
+    }
     // --- 低置信度的目标词不算成功，但置信度要带回来 ---
     {
         const OcrScanResult low =
             parseTsv(word(1, 1, 1, 1, 10, 10, 50, 20, L"31.5", L"wor1d"), {20, 15}, {0, 0});
         CHECK(!low.ok && low.issue == Issue::Empty);
         CHECK(low.targetConf == 31.5);
+        CHECK(!ocrSelection(low) && ocrSelection(low).snapshot.selected == L"wor1d");
+        CHECK(ocrSelection(low).snapshot.context.empty());
+        unsigned char pixels[8]{255,255,255,0,255,255,255,0};
+        CHECK(flatCrop(pixels, 1, 2, 4));
+        pixels[6] = 0;
+        CHECK(!flatCrop(pixels, 1, 2, 4));
         CHECK(low.targetText == L"wor1d" && aligned(low));
         const OcrScanResult passing =
             parseTsv(word(1, 1, 1, 1, 10, 10, 50, 20, L"40.0", L"world"), {20, 15}, {0, 0});
+        CHECK(ocrSelection(passing) && ocrSelection(passing).snapshot.level == Level::None);
+        CHECK(ocrSelection(passing).snapshot.selected == L"world");
         CHECK(passing.ok && passing.issue == Issue::Ok && passing.targetConf == 40.0);
     }
 

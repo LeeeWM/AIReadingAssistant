@@ -1,0 +1,21 @@
+# 取词与纠错体验对照
+
+Windows 原生窗口，深色主题，100% 缩放。两次都用测试场景 13、10、1，不载入私人词典。迷你结果尺寸均设为 360×574，浮窗 340×542。
+
+| 场景 | 修改前 | 修改后 |
+| --- | --- | --- |
+| 同样的五条最近查词 | ![旧的迷你窗口](images/round6/mini-before.png) | ![新的迷你窗口](images/round6/mini-after.png) |
+| 输入 trying 并展开同一段原句 | ![旧的原句框](images/round6/context-before.png) | ![新的原句框](images/round6/context-after.png) |
+| 同一句里的 trying | ![原浮窗](images/round6/result-before.png) | ![带编辑入口的浮窗](images/round6/result-after.png) |
+
+## 验收时可以试的三个操作
+
+1. 点左上角的 trying，输入 Persistent。按 Esc 后原结果仍在同一位置。再次编辑并回车，原位显示新结果。
+2. 在有干扰线的英文图上取词。低置信度候选先选中，核对后再查。
+3. 在白底空图上取词。输入框可直接打字，最近查询仍可点。
+
+| 就地编辑 | 候选待确认 | 没有识别到文字 |
+| --- | --- | --- |
+| ![原位输入](images/round6/editing.png) | ![待确认的候选](images/round6/uncertain.png) | ![空白图片提示](images/round6/no-text.png) |
+
+用 `python scripts/lookup_smoke.py --shots build/lookup-review` 可重现前三组修改后的界面和就地编辑。最后两张来自本地引擎的构造图片实测。

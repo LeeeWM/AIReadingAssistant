@@ -173,6 +173,7 @@ private:
     // IPA, the reading and the 词典 card follow; the Chinese text is never read aloud.
     bool searchChineseLookup() const;
     std::wstring searchEnglishTerm() const;
+    void syncSavedSearch();
     void syncReverseSearch();
     // 收藏 / 朗读 / 复制 / 网页搜索 / 重新查询 of the 查词 page.
     void saveSearchWord();

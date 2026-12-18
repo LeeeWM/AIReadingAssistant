@@ -141,6 +141,7 @@ uint64_t Controller::beginCapture(HWND source) {
         currentTarget_ = nullptr;                 // the popup owns the capture answers
         Job job;
         job.type = Job::Type::Capture;
+        job.hasPoint = GetCursorPos(&job.point) != FALSE;
         job.id = id;
         job.source = source;
         pending_ = job;
@@ -387,10 +388,10 @@ void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_r
     const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - start).count();
     logEvent(L"ocr issue=" + std::to_wstring(int(recognized.selection.issue)) + L" ms=" +
-             std::to_wstring(ms) + L" words=" + std::to_wstring(ocr.words));
-    if (!recognized.selection) return; // 仍然失败：保留原来的 issue，弹手动输入
-    // hover = true 让现有的词典短语扩展对 OCR 结果同样生效。
-    recognized.hover = true;
+             std::to_wstring(ms) + L" words=" + std::to_wstring(ocr.words) +
+             (ocr.doubled ? L" scale=2" : L" scale=1"));
+    // Retain tentative candidates without starting a query. Successful OCR already
+    // carries the hover flag used for dictionary phrase expansion.
     recognized.ocr = true;
     capture_result = std::move(recognized);
 }
@@ -717,12 +718,13 @@ void Controller::worker() {
         if (job.type == Job::Type::Capture) {
             const auto start = Clock::now();
             CaptureInfo info;
-            Capture capture_result = capture(job.source, &info);
+            const POINT* at = job.hasPoint ? &job.point : nullptr;
+            Capture capture_result = capture(job.source, &info, at);
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             if (job.id != generation_.load()) continue;
             logEvent(L"capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
             // 选区与悬停都取不到文字时，用指针周围的屏幕截图 + 本地 OCR 兜底。
-            if (!capture_result.selection) ocrFallback(job.source, nullptr, capture_result);
+            if (!capture_result.selection) ocrFallback(job.source, at, capture_result);
             if (job.id != generation_.load()) continue;
             if (!capture_result.selection) {
                 Update u;
@@ -730,6 +732,7 @@ void Controller::worker() {
                 u.id = job.id;
                 u.issue = capture_result.selection.issue;
                 u.snapshot = capture_result.selection.snapshot;
+                u.ocr = capture_result.ocr;
                 post(new Update(u));
                 continue;
             }
@@ -749,6 +752,7 @@ void Controller::worker() {
                 u.kind = UpdateKind::Begin;
                 u.id = job.id;
                 u.snapshot = capture_result.selection.snapshot;
+                u.ocr = capture_result.ocr;
                 u.hasAnchor = capture_result.hasRect();
                 u.anchor = capture_result.rect;
                 post(new Update(u));
@@ -773,6 +777,7 @@ void Controller::worker() {
                 u.id = job.id;
                 u.issue = capture_result.selection.issue;
                 u.snapshot = capture_result.selection.snapshot;
+                u.ocr = capture_result.ocr;
                 post(new Update(u));
                 continue;
             }
@@ -784,6 +789,7 @@ void Controller::worker() {
                 u.kind = UpdateKind::Begin;
                 u.id = job.id;
                 u.snapshot = capture_result.selection.snapshot;
+                u.ocr = capture_result.ocr;
                 u.hasAnchor = capture_result.hasRect();
                 u.anchor = capture_result.rect;
                 post(new Update(u));

@@ -77,13 +77,17 @@ struct OcrScanResult {
 };
 // 解析 TSV 并选出指针下的目标词。origin 是裁剪图左上角的屏幕坐标；cursor 用屏幕坐标。
 // 纯函数：不碰桌面、不启进程，测试直接喂 TSV 文本即可。
-OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin);
+OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin, bool doubled = false);
+bool smallPrint(const unsigned char* bits, int width, int height, size_t stride, POINT offset);
+Selection ocrSelection(const OcrScanResult& scan);
+bool flatCrop(const void* bits, int width, int height, size_t stride);
 
 // 一次 OCR 兜底的关键诊断（不含任何识别文字），调用方据此写日志。
 struct OcrInfo {
     bool attempted{};
     bool engineFound{};
     bool timedOut{};
+    bool doubled{};
     unsigned long exitCode{};
     size_t words{};
     long long captureMs{-1};   // 截屏 + 写临时 BMP

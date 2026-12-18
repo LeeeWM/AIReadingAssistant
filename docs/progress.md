@@ -549,3 +549,12 @@
 
 - README 和 AGENTS 共用当前状态页，旧计划标注历史范围。首轮链接检查发现状态页尚未创建，补齐后 Release CTest 14/14、Python 78/78 通过。
 - 便携包 413 个文件校验通过，主程序与 Release 哈希一致。ZIP SHA-256 为 1a6acbe314179a8c19772ecf79effe6398b4c526bf0796800ad64086b1261b58，模型需单独配置。
+
+## 2026-12-18 查词浮窗、迷你窗口和 OCR 纠错
+
+- 输入与期望。迷你窗口使用相同的五条构造记录和 trying 原句，收起多余空白，输入框居中且边框完整。点浮窗词头全选，空格不能提交，Esc 撤销，换成 Persistent 后原位重查一次。[同输入前后截图与复现步骤](design-brief/round6.md)。
+- 复现与处理。旧版已识别独立 Persistent 却因缺原句放弃。小号英文初测把 persistent 读成 pasatant，2 倍放大后正确。新版保留独立词并按指针附近字高决定是否放大。第一轮位图被上层窗口覆盖，丢弃该轮数据，并在程序中加入截图前后来源检查。原生输入框漏角、长音标侵入右侧按钮及空的用法行也已修复。
+- 浏览器与原生文本。Chrome 独立配置打开 `tests/fixtures/reading.html`，按 1 选中 trying，实际本句义为「令人厌烦的」，点击词头可编辑。按 P 进密码框，拦截且未启动 OCR。原生 EDIT 选中「新柏拉图主义」得到 Neoplatonism。选区读取前后剪贴板序号不变。接入真实模型，用测试消息走与热键相同的入口。
+- 图片。构造 `Her persistent efforts finally paid off.`、单独 `Persistent`、同句 9 px 小字与白图。初轮优化后 OCR 分别为 118、106、139、6 ms。白图旧版单次 107 ms，新版直接跳过引擎。这里只记录各次 OCR，不含 UIA 和推理，不能当作整体加速比例。点 OCR 词头改成 consistent，收藏中原句为 `Her consistent efforts finally paid off.`。干扰图读成 persist@nt 时输入框已全选，确认前没有请求，改正后只查询一次。
+- 三入口。浮窗「贡献 → Persistent」、迷你「新柏拉图主义 → trying」、主界面「坚持 → charge」。模型出现「贡献：contribution」的首行，旧逻辑漏掉词典和读音，现只接受与查询完全相同的首行标签作为补充。复测 SQLite 中六个收藏依次为 contribution、Persistent、Neoplatonism、trying、persist、charge，均带音标。按词和口音核对六个实际生成的 WAV，时长 0.76 至 1.30 秒。未进行真人听感评价。无语境的 trying 只作多义词查询，语境义单独用网页复核。
+- 验证。Release 构建和 CTest 14/14，通过 `python -m unittest discover -s tests` 79 项与 `python scripts/lookup_smoke.py --shots build/lookup-review`。一度遇到测试场景共用上次展开状态、窗口创建早于其输入控件以及输入框先隐藏后才收到结果的时序、README 另有改写使三项导航检查失败。已隔离场景、等待真实请求、补充入口和维护说明。未覆盖实体键盘与微软拼音的组合输入、混合 DPI 双屏。

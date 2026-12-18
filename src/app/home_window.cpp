@@ -115,7 +115,13 @@ void HomeWindow::speakSelectedVocab(speech::Accent accent) {
         speech_->stop();                 // clicking the reading accent again stops it
         return;
     }
-    const std::wstring word = wideText(vocab_[size_t(vocabSel_)].selected);
+    const auto& entry = vocab_[size_t(vocabSel_)];
+    std::wstring word = wideText(entry.selected);
+    if (containsHan(word)) {
+        auto answer = wideText(entry.answer);
+        normalizeEnglishLabel(answer, word);
+        word = chineseAnswerEnglish(answer, true);
+    }
     if (word.empty()) return;
     vocabActiveAccent_ = accent;
     speech_->speak(word, settingsCurrent_.voice, accent);
@@ -297,9 +303,15 @@ LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, 
     // 查词 box: Enter submits, Esc clears (and closes the window once there is nothing to
     // clear). An input method that is still composing a word owns Enter: 组词 → Enter picks
     // the candidate, a second Enter submits — the same rule 迷你查词 follows.
+    if (self && h == self->editQuery_ && msg == WM_CHAR && (w == 1 || w == 13 || w == 27)) return 0;
     if (self && h == self->editQuery_ && msg == WM_KEYDOWN) {
+        if (imeComposing(h)) return DefSubclassProc(h, msg, w, l);
+        if (w == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(h, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if (w == VK_RETURN) {
-            if (!imeComposing(h)) self->submitSearch();
+            if (!(l & (1LL << 30))) self->submitSearch();
             return 0;
         }
         if (w == VK_ESCAPE) {
@@ -399,13 +411,7 @@ void HomeWindow::refreshData() {
     eudicComprehensive_ = index.entryCount(dictionary::EudicSource::Comprehensive);
     applySearchFilter();
     // 查词 page: a word saved from the popup or deleted here flips the 收藏 button of the page.
-    if (searchStarted_) {
-        searchSaved_ = false;
-        const std::string selected = narrowText(searchText_);
-        for (const auto& entry : vocab_) {
-            if (entry.selected == selected) { searchSaved_ = true; break; }
-        }
-    }
+    if (searchStarted_) syncSavedSearch();
     if (vocabSel_ >= int(vocab_.size())) vocabSel_ = vocab_.empty() ? -1 : int(vocab_.size()) - 1;
     if (vocabSel_ < 0 && !vocab_.empty()) vocabSel_ = int(filtered_.empty() ? 0 : filtered_.front());
     if (historySel_ >= int(history_.size())) historySel_ = history_.empty() ? -1 : int(history_.size()) - 1;
@@ -819,15 +825,19 @@ void HomeWindow::drawHeader(HDC dc, const RECT& content) {
     // 查词: one permanent search box in every section. It is a real EDIT child (IME, selection
     // and clipboard behave natively) and the window's only lookup input; the big prompt on the
     // 概览 page only focuses it.
-    const int boxTop = sc(34), boxH = sc(36);
+    const int boxTop = sc(32), boxH = sc(40);
     const int boxRight = content.right - sc(kPad);
     const RECT box{boxRight - sc(300), boxTop, boxRight, boxTop + boxH};
     fieldBox(dc, box, focusedEdit_ == kEditQuery);
     const RECT glyph{box.right - sc(36), box.top + sc(4), box.right - sc(4), box.bottom - sc(4)};
-    rQuery_ = RECT{box.left + sc(12), box.top + sc(7), glyph.left - sc(2), box.bottom - sc(6)};
+    const int editH = lineHeight(dc, fontBody_);
+    const int editTop = box.top + (boxH - editH) / 2;
+    rQuery_ = RECT{box.left + sc(12), editTop, glyph.left - sc(2), editTop + editH};
     showQuery_ = true;
     const bool glyphHot = mouseInside_ && PtInRect(&glyph, mouse_);
-    drawMagnifier(dc, glyph, glyphHot ? theme_.accent : theme_.muted);
+    const COLORREF fill = glyphHot ? mix(theme_.accent, theme_.onAccent, 20) : theme_.accent;
+    roundBox(dc, glyph, sc(7), fill, fill);
+    drawMagnifier(dc, glyph, theme_.onAccent);
     addHit(glyph, CmdSearchSubmit);
 
     const int textRight = box.left - sc(16);
@@ -1152,7 +1162,7 @@ void HomeWindow::drawVocabulary(HDC dc, const RECT& area) {
             const bool hasIpa = !ipas[i].empty();
             const int labelW = textWidth(dc, fontBold_, labels[i]);
             const int speakerW = sc(22);
-            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(4));
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(10));
             const int ipaW = hasIpa ? std::min(textWidth(dc, fontBody_, ipas[i]), room) : 0;
             const int chipW = sc(4) + labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(6);
             const RECT chip{px, originY + rel, px + chipW, originY + rel + phonH};
@@ -1739,7 +1749,8 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
                              sc(6) + sc(12);
             }
         }
-        const bool canSave = controller_ && controller_->store() && !searchBody_.empty();
+        const bool canSave = controller_ && controller_->store() && searchPhaseNow() == Phase::Done &&
+                             !searchBody_.empty() && !vocabularyTarget(searchSnapshot_, searchReverseTerm_).empty();
         struct Action { const wchar_t* label; int cmd; bool enabled; bool primary; };
         const Action actions[4] = {
             {searchSaved_ ? L"已收藏" : L"收藏", CmdSearchSave, canSave && !searchSaved_, !searchSaved_ && canSave},
@@ -1761,7 +1772,7 @@ void HomeWindow::drawSearch(HDC dc, const RECT& area) {
             const bool hasIpa = !searchIpa_[i].empty();
             const int labelW = textWidth(dc, fontBold_, accentLabels[i]);
             const int speakerW = sc(20);
-            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(4));
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0) - sc(10));
             const int ipaW = hasIpa ? std::min(textWidth(dc, fontBody_, searchIpa_[i]), room) : 0;
             const int chipW = sc(4) + labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(6);
             const RECT accentRect{px, y, px + chipW, y + phonH};
@@ -2011,8 +2022,14 @@ void HomeWindow::prepareSearch(const Snapshot& snapshot) {
     else dictView_.clear();
     refreshSearchPhonetics();
     // 收藏 star: is this word already in the 生词本?
+    syncSavedSearch();
+}
+
+void HomeWindow::syncSavedSearch() {
     searchSaved_ = false;
-    const std::string selected = narrowText(searchText_);
+    const auto target = vocabularyTarget(searchSnapshot_, searchReverseTerm_);
+    if (target.empty()) return;
+    const std::string selected = narrowText(std::wstring(target));
     for (const auto& entry : vocab_) {
         if (entry.selected == selected) { searchSaved_ = true; break; }
     }
@@ -2030,9 +2047,11 @@ std::wstring HomeWindow::searchEnglishTerm() const {
 
 void HomeWindow::syncReverseSearch() {
     if (!searchChineseLookup()) return;
+    normalizeEnglishLabel(searchBody_, searchText_);
     const std::wstring term = searchEnglishTerm();
     if (term == searchReverseTerm_) return;
     searchReverseTerm_ = term;
+    syncSavedSearch();
     const bool wordMode = searchSnapshot_.mode == Mode::Word ||
                           searchSnapshot_.mode == Mode::Phrase;
     if (wordMode && !term.empty()) dictView_.setWord(term);
@@ -2110,13 +2129,14 @@ void HomeWindow::onUpdate(const Update& update) {
 
 void HomeWindow::saveSearchWord() {
     auto* store = controller_ ? controller_->store() : nullptr;
-    if (!store || !searchStarted_ || searchBody_.empty()) {
+    const auto target = vocabularyTarget(searchSnapshot_, searchReverseTerm_);
+    if (!store || !searchStarted_ || searchBody_.empty() || target.empty() || searchPhaseNow() != Phase::Done) {
         flash(L"没有可收藏的内容", true);
         return;
     }
     storage::VocabEntry entry;
     entry.mode = home::searchModeKey(searchText_);
-    entry.selected = narrowText(searchText_);
+    entry.selected = narrowText(std::wstring(target));
     entry.answer = narrowText(searchBody_);
     // 英式 / 美式 音标 kept apart, and the combined field filled for older readers of it.
     if (!searchIpa_[0].empty()) entry.ipaUk = narrowText(searchIpa_[0]);
@@ -2143,6 +2163,7 @@ void HomeWindow::saveSearchWord() {
         entry.partOfSpeech += (i ? " / " : "") + parts[i];
     for (size_t i = 0; i < defs.size(); ++i)
         entry.definition += (i ? "；" : "") + defs[i];
+    if (target != searchText_) entry.definition = narrowText(searchText_);
     if (store->addVocabulary(std::move(entry))) {
         searchSaved_ = true;
         flash(L"已收藏到生词本");
@@ -2421,8 +2442,8 @@ void HomeWindow::onCommand(WPARAM w) {
         if (vocabSel_ >= 0 && vocabSel_ < int(vocab_.size())) loadNoteFromSelection();
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (id == kEditQuery && code == EN_CHANGE) {
-        // 查词 box: only the placeholder / caret needs a repaint, no lookup on typing.
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        // The rest of the page (including long dictionary entries) is unchanged.
+        InvalidateRect(editQuery_, nullptr, TRUE);
     } else if ((id == kEditHotkey || id == kEditHover || id == kEditMini) && code == EN_CHANGE) {
         // The hints next to the 悬停取词 / 迷你查词 fields follow what is typed there (the merge
         // note appears the moment the two shortcuts match, whichever field was edited).

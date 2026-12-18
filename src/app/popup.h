@@ -201,7 +201,7 @@ private:
         CmdRecent0 = 25,                 // .. CmdRecent0 + kMiniRecents - 1
         CmdMiniSave = 30, CmdMiniPin = 31, CmdMiniClose = 32,
         // 网页搜索 / 百科 (the "…" menu of both the floating window and 迷你查词).
-        CmdWebSearch = 33, CmdWiki = 34
+        CmdWebSearch = 33, CmdWiki = 34, CmdEditTitle = 35, CmdKeepContext = 36, CmdCancelEdit = 37
     };
     static constexpr int kMiniRecents = 5;   // 最近查词 kept in memory for this run
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
@@ -335,14 +335,7 @@ private:
     // Speaker glyph of the 朗读 button; a small filled square while it is reading.
     void drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const;
     void drawEllipsis(HDC dc, const RECT& r, COLORREF color) const;
-    // 迷你查词 tool glyphs, drawn instead of typed so no font fallback is involved:
-    // 设置 (gear), 粘贴 (pencil), 收藏 (star, filled once saved), 固定 (pin), 搜索 (magnifier)
-    // and the caret of the 原句 / 上下文 toggle.
-    void drawGear(HDC dc, const RECT& r, COLORREF color) const;
-    void drawPencil(HDC dc, const RECT& r, COLORREF color) const;
-    void drawStar(HDC dc, const RECT& r, COLORREF color, bool filled) const;
-    void drawPin(HDC dc, const RECT& r, COLORREF color, bool active) const;
-    void drawSearch(HDC dc, const RECT& r, COLORREF color) const;
+    void drawIcon(HDC dc, const RECT& r, COLORREF color, const wchar_t* icon) const;
     void drawCaret(HDC dc, const RECT& r, bool open, COLORREF color) const;
     void drawCheck(HDC dc, int left, int centerY, COLORREF color) const;
     void drawPill(HDC dc, const Hit& hit, bool primary);
@@ -410,13 +403,17 @@ private:
     std::shared_ptr<speech::Backend> speech_;
     std::string lastRecordedKey_;
     HWND hwnd_{}, editTarget_{}, editContext_{};
-    HFONT fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{};
+    HFONT fontIcon_{}, fontHeading_{}, fontBody_{}, fontFocus_{}, fontSmall_{}, fontChip_{};
     HBRUSH fieldBrush_{};              // WM_CTLCOLOREDIT background of the manual fields
     COLORREF fieldBrushColor_{};
     UINT dpi_{96};
     static Theme readTheme();
     Theme theme_{};
     bool manualError_{};
+    bool editingTitle_{}, keepContext_{}, ocrSource_{};
+    void editTitle();
+    void cancelEdit();
+    void drawSearchField(HDC dc, const Layout& layout) const;
 
     Screen screen_{Screen::Hidden};
     Snapshot snapshot_{};

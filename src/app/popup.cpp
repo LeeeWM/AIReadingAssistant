@@ -7,7 +7,6 @@
 #include <imm.h>
 #include <windowsx.h>
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string_view>
@@ -276,7 +275,10 @@ HFONT Popup::makeFont(int px, int weight, bool italic) const {
 }
 void Popup::createFonts() {
     destroyFonts();
-    fontHeading_ = makeFont(16, 600);
+    fontHeading_ = makeFont(18, 600);
+    fontIcon_ = CreateFontW(-sc(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH, L"Segoe MDL2 Assets");
     fontBody_ = makeFont(15, 400);
     fontFocus_ = makeFont(17, 400);   // 本句义 / 译文: body colour, one size up
     fontSmall_ = makeFont(12, 400);
@@ -286,7 +288,7 @@ void Popup::createFonts() {
     dictView_.setDpi(int(dpi_));
 }
 void Popup::destroyFonts() {
-    for (HFONT* f : {&fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_}) {
+    for (HFONT* f : {&fontIcon_, &fontHeading_, &fontBody_, &fontFocus_, &fontSmall_, &fontChip_}) {
         if (*f) { DeleteObject(*f); *f = nullptr; }
     }
 }
@@ -383,6 +385,18 @@ bool Popup::hasContextExtra() const {
 
 std::wstring Popup::contextPreview() const {
     const Snapshot& s = snapshot_;
+    if (editingTitle_ && keepContext_ && s.aligned()) {
+        const auto sentence = sentenceView(s);
+        const size_t offset = s.level == Level::Full ? s.sentence.start : 0;
+        if (s.span.start >= offset && s.span.end <= offset + sentence.size()) {
+            const size_t left = s.span.start - offset, right = s.span.end - offset;
+            const Text draft = inputText();
+            const View term = trim(draft);
+            const Text preview = term.empty() ? s.selected : Text(term.substr(0, 48));
+            return Text(sentence.substr(left > 32 ? left - 32 : 0, std::min<size_t>(32, left))) +
+                   L"【" + preview + L"】" + Text(sentence.substr(right, 45));
+        }
+    }
     if (s.span.end > s.context.size() || s.span.start > s.span.end) return s.context;
     return s.context.substr(0, s.span.start) + L"【" +
            s.context.substr(s.span.start, s.span.end - s.span.start) + L"】" + s.context.substr(s.span.end);
@@ -429,6 +443,15 @@ void Popup::parseRows() {
         rows_.push_back({RowPlain, {}, body_});
         return;
     }
+    if (phase_ == Phase::Done && snapshot_.mode == Mode::Word) {
+        for (size_t i = 0; i < parsed.size(); ++i) {
+            if (parsed[i].label == L"用法：" && parsed[i].text.empty() &&
+                (i + 1 == parsed.size() || !parsed[i + 1].label.empty())) {
+                parsed.erase(parsed.begin() + i);
+                break;
+            }
+        }
+    }
     rows_ = std::move(parsed);
 }
 
@@ -474,7 +497,8 @@ std::vector<Popup::Slot> Popup::footerSlots() const {
         primary = {CmdRetry, L"重试", haveSnapshot_ && controller_ != nullptr};
     else if (saved_) primary = {CmdSave, kSavedLabel, false};
     else if (phase_ == Phase::Done)
-        primary = {CmdSave, L"收藏", haveSnapshot_ && store_ != nullptr && !body_.empty()};
+        primary = {CmdSave, L"收藏", haveSnapshot_ && store_ != nullptr && !body_.empty() &&
+                   !vocabularyTarget(snapshot_, reverseTerm_).empty()};
     slots.push_back({CmdCopy, L"复制", !body_.empty() && !busy});
     slots.push_back(primary);
     return slots;
@@ -510,8 +534,8 @@ int Popup::layoutMiniHead(HDC dc, Layout* L, int top) {
     y += rowH + sc(6);
 
     // 2. Input row: the single-line field and the magnifier that submits it.
-    const int inputH = sc(34);
-    const int searchW = sc(34);
+    const int inputH = sc(42);
+    const int searchW = sc(42);
     L->editTarget = {PAD, y, L->width - PAD - searchW - sc(6), y + inputH};
     L->miniSearch = {L->width - PAD - searchW, y, L->width - PAD, y + inputH};
     L->hits.push_back({L->miniSearch, CmdRun, L"搜索", true, true});
@@ -548,7 +572,8 @@ int Popup::layoutMiniHead(HDC dc, Layout* L, int top) {
 // greyed, exactly like the footer's 收藏 slot.
 bool Popup::miniToolEnabled(int cmd) const {
     if (cmd != CmdMiniSave) return true;
-    return screen_ == Screen::Result && haveSnapshot_ && store_ != nullptr && !body_.empty();
+    return screen_ == Screen::Result && phase_ == Phase::Done && haveSnapshot_ && store_ &&
+           !body_.empty() && !vocabularyTarget(snapshot_, reverseTerm_).empty();
 }
 
 Popup::Layout Popup::computeLayout(HDC dc) {
@@ -561,20 +586,17 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         L.height = 2 * PAD + lineHeight(dc, fontBody_);
         return L;
     }
-    // 迷你查词 input state: the head (title row + input row + 原句 toggle), then one line of
-    // help and the lookups of this run. The window keeps the size the mini window has, so the
-    // input row stays exactly where it is when an answer arrives below it.
+    // The idle window is only as tall as its contents. sizeH_ remains the user's
+    // result height, so toggling context or reopening cannot shrink future answers.
     if (screen_ == Screen::Mini) {
         L.width = sizeW_ > 0 ? sc(sizeW_) : sc(kMiniWidthDefault);
-        const int totalH = sizeH_ > 0 ? sc(sizeH_) : sc(kMiniHeightDefault);
         int y = layoutMiniHead(dc, &L, PAD);
-        y += sc(2);
-        const int promptH = lineHeight(dc, fontBody_);
-        // The one line of help belongs to the empty input state; a prefilled or typed word
-        // hides it (the space stays, so nothing jumps while typing).
-        L.prompt = inputEmpty() ? kMiniPrompt : std::wstring();
-        L.miniPrompt = {PAD, y, L.width - PAD, y + promptH};
-        y += promptH + sc(10);
+        if (!recent_.empty()) {
+            y += sc(8);
+            L.prompt = L"最近查词";
+            L.miniPrompt = {PAD, y, L.width - PAD, y + lineHeight(dc, fontSmall_)};
+            y = L.miniPrompt.bottom + sc(6);
+        }
         // 最近查词 of this run: one clickable row each, the newest first.
         for (size_t i = 0; i < recent_.size() && i < size_t(kMiniRecents); ++i) {
             const RECT r{PAD, y, L.width - PAD, y + sc(30)};
@@ -582,7 +604,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
             y += sc(30) + sc(2);
         }
         hits_ = L.hits;
-        L.height = std::max(totalH, y + PAD);
+        L.height = y + (recent_.empty() ? sc(4) : PAD);
         return L;
     }
 
@@ -608,8 +630,25 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int closeSize = sc(32);
     const int closeTop = y + (titleRowH - closeSize) / 2;
     L.close = {L.width - PAD - closeSize, closeTop, L.width - PAD, closeTop + closeSize};
-    if (!miniMode_) L.hits.push_back({L.close, CmdClose, L"", true});
+    if (!miniMode_) L.hits.push_back({L.close, editingTitle_ ? CmdCancelEdit : CmdClose, L"", true});
     L.title = {PAD, y, int(std::max<LONG>(PAD, L.close.left - sc(8))), y + titleRowH};
+    if (editingTitle_) {
+        L.miniSearch = {L.title.right - sc(36), y, L.title.right, y + titleRowH};
+        L.hits.push_back({L.miniSearch, CmdRun, L"搜索", true, true});
+        int end = L.miniSearch.left;
+        if (hasContextExtra()) {
+            RECT toggle{end - sc(64), y + sc(4), end, y + titleRowH - sc(4)};
+            L.hits.push_back({toggle, CmdKeepContext, keepContext_ ? L"保留原句" : L"单独查", true});
+            end = toggle.left;
+        }
+        L.editTarget = {PAD, y, end - sc(6), y + titleRowH};
+    } else {
+        // The unused part of the title bar remains a drag handle.
+        const int badge = sc(ocrSource_ ? 76 : 28);
+        const HFONT font = snapshot_.mode == Mode::Sentence ? fontBody_ : fontHeading_;
+        const int end = std::min<int>(L.title.right, PAD + textWidth(dc, font, snapshot_.selected) + badge);
+        L.hits.push_back({{PAD, y, end, y + titleRowH}, CmdEditTitle, L"编辑查词", true});
+    }
     y += titleRowH + sc(6);
 
     // 1b. Pronunciation row (单词 / 短语 modes only): two accent chips 英 /…/ 🔈  美 /…/ 🔈.
@@ -627,7 +666,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
             const bool hasIpa = !ipas[i]->empty();
             const int labelW = textWidth(dc, fontChip_, labels[i]);
             const int speakerW = sc(22);
-            const int room = std::max(0, half - labelW - sc(6) - speakerW - (hasIpa ? sc(8) : 0));
+            const int room = std::max(0, half - labelW - sc(6) - speakerW - sc(8) - (hasIpa ? sc(8) : 0));
             const int ipaW = hasIpa ? std::min(textWidth(dc, fontSmall_, *ipas[i]), room) : 0;
             const int chipW = labelW + sc(6) + (hasIpa ? ipaW + sc(8) : 0) + speakerW + sc(8);
             L.accent[i] = {px, y, px + chipW, y + phonH};
@@ -660,7 +699,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
             x += sc(8);
         }
         const std::wstring label = modeChipLabel(i);
-        const int w = textWidth(dc, fontChip_, label) + sc(16);
+        const int w = textWidth(dc, fontChip_, label) + sc(24);
         L.chips[i] = {x, pillTop, x + w, pillTop + pillH};
         L.hits.push_back({{x, y, x + w, y + chipRowH}, CmdWord + i, label, true});
         x += w + sc(2);
@@ -675,7 +714,7 @@ Popup::Layout Popup::computeLayout(HDC dc) {
     const int viewportH = std::max(sc(40), totalH - y - belowBody);
     L.body = {PAD, y, L.width - PAD, y + viewportH};
     int cy = 0;
-    if (contextOpen_ && hasContextExtra()) {
+    if ((editingTitle_ ? keepContext_ : contextOpen_) && hasContextExtra()) {
         const std::wstring preview = contextPreview();
         const int h = std::min(textHeight(dc, fontBody_, preview, content, true), sc(84));
         L.blocks.push_back({{0, cy, content, cy + h}, BlockContext});
@@ -734,6 +773,8 @@ Popup::Layout Popup::computeLayout(HDC dc) {
         const int h = textHeight(dc, fontBody_, status, content, true);
         L.blocks.push_back({{0, cy, content, cy + h}, BlockTail});
         cy += h;
+        // Local entries are usable while the model warms up or is unavailable.
+        appendDictBlocks(dc, content, &cy, &L);
     }
     bodyContentH_ = cy;
     bodyVisibleH_ = viewportH;
@@ -869,7 +910,9 @@ void Popup::placeNearCursor(int width, int height) {
     const RECT& work = mi.rcWork;
     const int margin = sc(8);
     int x = clampInt(cursor.x + sc(14), work.left + margin, std::max(work.left + margin, work.right - width - margin));
-    int y = clampInt(cursor.y + sc(18), work.top + margin, std::max(work.top + margin, work.bottom - height - margin));
+    // Leave room below a compact input so Enter need not move it near the screen edge.
+    const int reserve = screen_ == Screen::Mini ? std::max(height, sc(sizeH_)) : height;
+    int y = clampInt(cursor.y + sc(18), work.top + margin, std::max(work.top + margin, work.bottom - reserve - margin));
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
@@ -926,8 +969,7 @@ RECT Popup::workArea() const {
 // path that changes it goes through here: the minimum keeps the title row, the mode row and
 // the footer usable, the maximum is the work area of the current monitor (capped by the hard
 // limits the config file enforces too, so a size that fits the screen can always be stored).
-// 迷你查词 has its own minimums (config.h): the input row plus the smallest result area that
-// still fits every fixed row, which is also all the empty input state ever needs.
+// The saved mini height applies to results only. The idle height follows its contents.
 void Popup::sizeLimits(int* minW, int* minH, int* maxW, int* maxH) const {
     const RECT work = workArea();
     const int floorW = miniForm() ? kMiniWidthMin : kPopupWidthMin;
@@ -952,6 +994,8 @@ void Popup::applySize(int logicalWidth, int logicalHeight) {
 // Switching between the floating result window and 迷你查词 swaps which remembered pair is
 // active, so dragging one form never changes the size of the other.
 void Popup::setMiniMode(bool mini) {
+    editingTitle_ = false;
+    ocrSource_ = false;
     if (miniMode_ == mini) return;
     miniMode_ = mini;
     std::swap(sizeW_, otherSizeW_);
@@ -978,11 +1022,12 @@ int Popup::resizeEdgeFor(POINT client, const RECT& clientRect, int grip) {
 }
 
 int Popup::resizeEdgeAt(POINT client) const {
-    // 迷你查词 is resizable too: the input state drags exactly like a result window.
+    // A compact input can change width. Only a result can set the saved height.
     if (!hwnd_ || (screen_ != Screen::Result && screen_ != Screen::Mini)) return EdgeNone;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    return resizeEdgeFor(client, rc, sc(kResizeGrip));
+    const int edge = resizeEdgeFor(client, rc, sc(kResizeGrip));
+    return screen_ == Screen::Mini ? edge & EdgeRight : edge;
 }
 
 // Grabbing an edge takes the capture instead of entering a non-client move loop: no
@@ -1008,7 +1053,8 @@ void Popup::updateResize() {
     if (resizeEdge_ & EdgeBottom) h += cursor.y - resizeStartCursor_.y;
     // The drag only ever moves the bottom-right corner: the top-left corner stays where the
     // popup was placed next to the selection. applySize clamps, refresh repaints and resizes.
-    applySize(MulDiv(w, 96, int(dpi_)), MulDiv(h, 96, int(dpi_)));
+    applySize(MulDiv(w, 96, int(dpi_)),
+              screen_ == Screen::Mini ? sizeH_ : MulDiv(h, 96, int(dpi_)));
     refresh();
 }
 
@@ -1021,7 +1067,7 @@ void Popup::endResize() {
     // that never moved writes nothing, so a stray click on the edge costs no disk write. The
     // mini window writes miniWidth / miniHeight, the floating window popupWidth / popupHeight.
     const bool moved = sc(sizeW_) != int(resizeStartRect_.right - resizeStartRect_.left) ||
-                       sc(sizeH_) != int(resizeStartRect_.bottom - resizeStartRect_.top);
+                       (screen_ != Screen::Mini && sc(sizeH_) != int(resizeStartRect_.bottom - resizeStartRect_.top));
     if (moved) saveCurrentSize();
     // The capture swallowed the WM_MOUSELEAVE of the drag, so the cursor is evaluated here:
     // releasing the button outside the window closes it like any other leave.
@@ -1043,7 +1089,7 @@ void Popup::resetLeave() {
 Popup::LeaveResult Popup::feedLeave(LeaveEvent event) {
     // Only the floating result window closes itself when the mouse leaves it. 迷你查词 never
     // does: the user keeps typing in it while the pointer is anywhere else.
-    const bool closesOnLeave = screen_ == Screen::Result && !miniMode_;
+    const bool closesOnLeave = screen_ == Screen::Result && !miniMode_ && !editingTitle_;
     const LeaveResult result = leaveEvent(&leave_, event, pinned_, closesOnLeave);
     if (hwnd_) {
         if (result == LeaveArmHide) SetTimer(hwnd_, kLeaveTimer, kLeaveDelayMs, nullptr);
@@ -1060,19 +1106,23 @@ void Popup::hideFromLeave() {
     if (wasResult && busy && controller_) controller_->cancel();
 }
 
-// The two EDIT children of the mini window: the input row is on screen in both states (input
-// and result), the 原句 / 上下文 box only while it is expanded in the input state.
+// Mini and inline lookup share the target EDIT. Only the mini window has a context field.
 void Popup::syncEditVisibility(const Layout& L) {
-    const bool showInput = screen_ == Screen::Mini || (screen_ == Screen::Result && miniMode_);
-    const bool showContext = screen_ == Screen::Mini && miniContextOpen_ &&
+    const bool showInput = screen_ == Screen::Mini || (screen_ == Screen::Result && (miniMode_ || editingTitle_));
+    const bool showContext = miniMode_ && miniContextOpen_ &&
                              L.editContext.bottom > L.editContext.top;
     if (!showInput) {
         ShowWindow(editTarget_, SW_HIDE);
         ShowWindow(editContext_, SW_HIDE);
         return;
     }
-    SetWindowPos(editTarget_, nullptr, L.editTarget.left, L.editTarget.top,
-                 L.editTarget.right - L.editTarget.left, L.editTarget.bottom - L.editTarget.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Inset native, square EDIT children so they cannot overpaint rounded corners.
+    HDC dc = GetDC(hwnd_);
+    const int textH = lineHeight(dc, fontBody_);
+    ReleaseDC(hwnd_, dc);
+    const int top = (L.editTarget.top + L.editTarget.bottom - textH) / 2;
+    SetWindowPos(editTarget_, nullptr, L.editTarget.left + sc(4), top,
+                 L.editTarget.right - L.editTarget.left - sc(4), textH, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(editTarget_, SW_SHOW);
     // A text longer than the field scrolls itself to the caret, and that offset survives the
     // field being resized (划词带入 fills the row before the window has its size): scroll back
@@ -1082,8 +1132,10 @@ void Popup::syncEditVisibility(const Layout& L) {
         ShowWindow(editContext_, SW_HIDE);
         return;
     }
-    SetWindowPos(editContext_, nullptr, L.editContext.left, L.editContext.top,
-                 L.editContext.right - L.editContext.left, L.editContext.bottom - L.editContext.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT inner = L.editContext;
+    InflateRect(&inner, -sc(4), -sc(7));
+    SetWindowPos(editContext_, nullptr, inner.left, inner.top,
+                 inner.right - inner.left, inner.bottom - inner.top, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(editContext_, SW_SHOW);
 }
 
@@ -1163,138 +1215,15 @@ void Popup::drawCheck(HDC dc, int left, int centerY, COLORREF color) const {
     DeleteObject(pen);
 }
 
-// Speaker glyph of the 朗读 button: a driver box plus a cone, with two sound arcs while it is
-// idle. While the word is being read the button shows a stop square instead, because clicking
-// it again stops the reading.
+// Windows 10+ system icons keep stroke weights consistent across DPI settings.
+void Popup::drawIcon(HDC dc, const RECT& r, COLORREF color, const wchar_t* icon) const {
+    drawText(dc, fontIcon_, icon, r, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
 void Popup::drawSpeaker(HDC dc, const RECT& r, COLORREF color, bool reading) const {
+    if (!reading) return drawIcon(dc, r, color, L"\uE767");
     const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    if (reading) {
-        const RECT stop{cx - sc(4), cy - sc(4), cx + sc(4) + 1, cy + sc(4) + 1};
-        fillRound(dc, stop, sc(2), color);
-        return;
-    }
-    HBRUSH brush = CreateSolidBrush(color);
-    HPEN pen = CreatePen(PS_SOLID, 1, color);
-    const HGDIOBJ oldBrush = SelectObject(dc, brush);
-    const HGDIOBJ oldPen = SelectObject(dc, pen);
-    const RECT box{cx - sc(8), cy - sc(3), cx - sc(4), cy + sc(3)};
-    FillRect(dc, &box, brush);
-    POINT cone[3] = {{cx - sc(5), cy}, {cx + sc(1), cy - sc(7)}, {cx + sc(1), cy + sc(7)}};
-    Polygon(dc, cone, 3);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-    DeleteObject(brush);
-    // Sound arcs to the right of the cone.
-    HPEN arcPen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
-    const HGDIOBJ oldArc = SelectObject(dc, arcPen);
-    for (int i = 0; i < 2; ++i) {
-        const int span = sc(4 + i * 4);
-        const RECT box2{cx + sc(1), cy - span, cx + sc(1) + span * 2, cy + span};
-        Arc(dc, box2.left, box2.top, box2.right, box2.bottom, box2.left, cy - span / 2,
-            box2.left, cy + span / 2);
-    }
-    SelectObject(dc, oldArc);
-    DeleteObject(arcPen);
-}
-
-// ---------- 迷你查词 tool glyphs (drawn, never typed: no font fallback involved) ----------
-
-// 设置 / 更多: a cog — one ring and eight teeth around it.
-void Popup::drawGear(HDC dc, const RECT& r, COLORREF color) const {
-    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    const int ring = sc(5), tooth = sc(8);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
-    const HGDIOBJ old = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Ellipse(dc, cx - ring, cy - ring, cx + ring + 1, cy + ring + 1);
-    for (int i = 0; i < 8; ++i) {
-        const double angle = i * 3.14159265358979 / 4.0;
-        const int dx = int(tooth * std::cos(angle));
-        const int dy = int(tooth * std::sin(angle));
-        const int ix = int((ring - 1) * std::cos(angle)), iy = int((ring - 1) * std::sin(angle));
-        MoveToEx(dc, cx + ix, cy + iy, nullptr);
-        LineTo(dc, cx + dx, cy + dy);
-    }
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, old);
-    DeleteObject(pen);
-    // The hub: a filled dot, so the cog reads as a cog even at 16 px.
-    fillRound(dc, RECT{cx - sc(1), cy - sc(1), cx + sc(1) + 1, cy + sc(1) + 1}, sc(1), color);
-}
-
-// 粘贴 / 编辑: a pencil pointing up-right with its tip at the bottom-left.
-void Popup::drawPencil(HDC dc, const RECT& r, COLORREF color) const {
-    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    const int d = sc(6);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(2)), color);
-    const HGDIOBJ old = SelectObject(dc, pen);
-    MoveToEx(dc, cx - d, cy + d, nullptr);
-    LineTo(dc, cx + d, cy - d);
-    const int e = sc(3);
-    MoveToEx(dc, cx - d, cy + d, nullptr);
-    LineTo(dc, cx - d + e, cy + d);
-    MoveToEx(dc, cx - d, cy + d, nullptr);
-    LineTo(dc, cx - d, cy + d - e);
-    SelectObject(dc, old);
-    DeleteObject(pen);
-}
-
-// 收藏当前词: a five-pointed star, hollow until the answer is in the vocabulary book.
-void Popup::drawStar(HDC dc, const RECT& r, COLORREF color, bool filled) const {
-    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    const double outer = double(sc(8)), inner = double(sc(7)) / 2.0;
-    POINT points[10]{};
-    for (int i = 0; i < 10; ++i) {
-        const double angle = -3.14159265358979 / 2.0 + i * 3.14159265358979 / 5.0;
-        const double radius = (i % 2 == 0) ? outer : inner;
-        points[i] = {cx + int(radius * std::cos(angle)), cy + int(radius * std::sin(angle))};
-    }
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
-    const HGDIOBJ oldPen = SelectObject(dc, pen);
-    HBRUSH brush = filled ? CreateSolidBrush(color) : nullptr;
-    const HGDIOBJ oldBrush = SelectObject(dc, brush ? brush : GetStockObject(NULL_BRUSH));
-    Polygon(dc, points, 10);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    if (brush) DeleteObject(brush);
-    DeleteObject(pen);
-}
-
-// 固定: a push pin — head bar, tapered body and the needle going down.
-void Popup::drawPin(HDC dc, const RECT& r, COLORREF color, bool active) const {
-    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    const int head = sc(6), waist = sc(3), top = cy - sc(8);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(1)), color);
-    const HGDIOBJ oldPen = SelectObject(dc, pen);
-    HBRUSH brush = active ? CreateSolidBrush(color) : nullptr;
-    const HGDIOBJ oldBrush = SelectObject(dc, brush ? brush : GetStockObject(NULL_BRUSH));
-    const POINT body[4] = {{cx - head, top}, {cx + head, top}, {cx + waist, top + sc(7)},
-                           {cx - waist, top + sc(7)}};
-    Polygon(dc, body, 4);
-    SelectObject(dc, oldBrush);
-    MoveToEx(dc, cx - head, top, nullptr);          // the head bar of the pin
-    LineTo(dc, cx + head + 1, top);
-    MoveToEx(dc, cx, top + sc(7), nullptr);         // the needle
-    LineTo(dc, cx, top + sc(12));
-    SelectObject(dc, oldPen);
-    if (brush) DeleteObject(brush);
-    DeleteObject(pen);
-}
-
-// 搜索: the magnifier of the input row.
-void Popup::drawSearch(HDC dc, const RECT& r, COLORREF color) const {
-    const int cx = (r.left + r.right) / 2 - sc(1), cy = (r.top + r.bottom) / 2 - sc(1);
-    const int radius = sc(5);
-    HPEN pen = CreatePen(PS_SOLID, std::max(1, sc(2)), color);
-    const HGDIOBJ old = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Ellipse(dc, cx - radius, cy - radius, cx + radius + 1, cy + radius + 1);
-    MoveToEx(dc, cx + radius - sc(1), cy + radius - sc(1), nullptr);
-    LineTo(dc, cx + radius + sc(4), cy + radius + sc(4));
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, old);
-    DeleteObject(pen);
+    fillRound(dc, {cx - sc(4), cy - sc(4), cx + sc(4), cy + sc(4)}, sc(2), color);
 }
 
 // Caret of the 原句 / 上下文 toggle: pointing right while collapsed, down while open.
@@ -1314,7 +1243,7 @@ void Popup::drawCaret(HDC dc, const RECT& r, bool open, COLORREF color) const {
 // Three nested diagonal strokes in the bottom-right corner: the only hint that the result
 // window can be dragged bigger. Drawn inside the padding, so it never touches a button.
 void Popup::drawResizeGrip(HDC dc, const RECT& client) const {
-    if (screen_ != Screen::Result && screen_ != Screen::Mini) return;
+    if (screen_ != Screen::Result) return;
     const int inset = sc(4), step = sc(3);
     HPEN pen = CreatePen(PS_SOLID, 1, theme_.line);
     const HGDIOBJ old = SelectObject(dc, pen);
@@ -1382,14 +1311,10 @@ void Popup::drawPill(HDC dc, const Hit& hit, bool primary) {
 
 void Popup::drawChip(HDC dc, const RECT& pill, const std::wstring& label, bool active, int cmd) {
     const bool hovered = cmd == hoverCmd_;
-    if (cmd == pressedCmd_) fillRound(dc, pill, sc(8), theme_.pressed);
-    else if (active || hovered) fillRound(dc, pill, sc(8), theme_.hover);
+    if (active || cmd == pressedCmd_) fillRound(dc, pill, sc(8), theme_.pressed);
+    else if (hovered) fillRound(dc, pill, sc(8), theme_.hover);
     drawText(dc, fontChip_, label, pill, active ? theme_.accent : (hovered ? theme_.ink : theme_.muted),
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    if (active) {
-        RECT underline{pill.left + sc(8), pill.bottom - sc(2), pill.right - sc(8), pill.bottom};
-        fillRound(dc, underline, sc(1), theme_.accent);
-    }
 }
 
 void Popup::drawMenuItem(HDC dc, const Hit& hit) {
@@ -1432,15 +1357,21 @@ void Popup::paint(HDC target) {
     } else if (screen_ == Screen::Mini) {
         // 空输入态: the head, one line of help and the lookups of this run.
         drawMiniHead(dc, L);
-        if (L.miniPrompt.right > L.miniPrompt.left)
-            drawText(dc, fontBody_, L.prompt, L.miniPrompt, theme_.muted,
+        if (!L.prompt.empty()) {
+            const int y = L.miniPrompt.top - sc(8);
+            fillRound(dc, {PAD, y, L.width - PAD, y + sc(1)}, 0, theme_.line);
+            drawText(dc, fontSmall_, L.prompt, L.miniPrompt, theme_.muted,
                      DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        }
         for (const Hit& hit : L.hits) {
             if (hit.cmd < CmdRecent0 || hit.cmd >= CmdRecent0 + kMiniRecents) continue;
             if (hit.cmd == hoverCmd_) fillRound(dc, hit.r, sc(6), theme_.hover);
             RECT text = hit.r;
             text.left += sc(8);
-            text.right -= sc(8);
+            text.right -= sc(32);
+            RECT arrow{text.right, text.top, hit.r.right, text.bottom};
+            drawText(dc, fontChip_, L"↗", arrow, hit.cmd == hoverCmd_ ? theme_.accent : theme_.subtle,
+                     DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             drawText(dc, fontBody_, hit.label, text, theme_.ink,
                      DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
@@ -1458,6 +1389,17 @@ void Popup::paint(HDC target) {
 // Head of the 迷你查词 window: 「迷你查词」, the five tool buttons, the input field (and the
 // 原句 / 上下文 box while it is open) and the notice line. The EDIT children themselves are
 // native controls moved by syncEditVisibility(); this paints their rounded frame.
+void Popup::drawSearchField(HDC dc, const Layout& L) const {
+    RECT frame = L.editTarget;
+    frame.right = L.miniSearch.right;
+    drawField(dc, frame, editTarget_);
+    RECT button = L.miniSearch;
+    InflateRect(&button, -sc(4), -sc(4));
+    fillRound(dc, button, sc(7), pressedCmd_ == CmdRun ? theme_.accentPressed :
+              hoverCmd_ == CmdRun ? theme_.accentHover : theme_.accentFill);
+    drawIcon(dc, button, theme_.onAccent, L"\uE721");
+}
+
 void Popup::drawMiniHead(HDC dc, const Layout& L) const {
     if (L.miniRow.bottom > L.miniRow.top) {
         const RECT label{L.miniRow.left + sc(14), L.miniRow.top,
@@ -1465,28 +1407,38 @@ void Popup::drawMiniHead(HDC dc, const Layout& L) const {
         drawText(dc, fontHeading_, L"迷你查词", label, theme_.ink,
                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
-    drawField(dc, L.editTarget, editTarget_);
+    drawSearchField(dc, L);
     if (miniContextOpen_ && L.editContext.bottom > L.editContext.top)
         drawField(dc, L.editContext, editContext_);
     for (const Hit& hit : L.hits) {
         const bool hover = hit.enabled && hit.cmd == hoverCmd_;
         const bool pressed = hit.enabled && hit.cmd == pressedCmd_;
         const COLORREF color = !hit.enabled ? theme_.subtle : (hover ? theme_.ink : theme_.muted);
+        if (hit.cmd < CmdMiniSettings || hit.cmd > CmdMiniClose) continue;
         if (pressed) fillRound(dc, hit.r, sc(8), theme_.pressed);
         else if (hover) fillRound(dc, hit.r, sc(8), theme_.hover);
         switch (hit.cmd) {
-        case CmdMiniSettings: drawGear(dc, hit.r, color); break;
-        case CmdMiniPaste: drawPencil(dc, hit.r, color); break;
-        case CmdMiniSave: drawStar(dc, hit.r, saved_ ? theme_.accent : color, saved_); break;
-        case CmdMiniPin: drawPin(dc, hit.r, pinned_ ? theme_.accent : color, pinned_); break;
+        case CmdMiniSettings: drawIcon(dc, hit.r, color, L"\uE713"); break;
+        case CmdMiniPaste: drawIcon(dc, hit.r, color, L"\uE77F"); break;
+        case CmdMiniSave:
+            drawIcon(dc, hit.r, saved_ ? theme_.accent : color, saved_ ? L"\uE735" : L"\uE734");
+            break;
+        case CmdMiniPin:
+            drawIcon(dc, hit.r, pinned_ ? theme_.accent : color, pinned_ ? L"\uE77A" : L"\uE718");
+            break;
         case CmdMiniClose: drawCross(dc, hit.r, color); break;
-        case CmdRun: drawSearch(dc, hit.r, color); break;
+
         case CmdContextToggle: {
             drawCaret(dc, hit.r, miniContextOpen_, color);
             RECT text = hit.r;
             text.left += sc(22);
             drawText(dc, fontSmall_, std::wstring(kMiniContextLabel), text, color,
                      DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            if (screen_ == Screen::Mini) {
+                const RECT help{hit.r.right + sc(4), hit.r.top, L.width - sc(14), hit.r.bottom};
+                drawText(dc, fontSmall_, miniContextOpen_ ? L"Ctrl + Enter 查询" : L"Enter 查询    Esc 关闭",
+                         help, theme_.muted, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
             break;
         }
         default: break;
@@ -1504,12 +1456,7 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
 
     // ---- title row: the selection runs up to the close button ----
     // In sentence mode the title is body-size and gray so the selected passage keeps focus.
-    if (snapshot_.mode == Mode::Sentence)
-        drawText(dc, fontBody_, snapshot_.selected, L.title, theme_.muted,
-                 DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
-    else
-        drawText(dc, fontHeading_, snapshot_.selected, L.title, theme_.ink,
-                 DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    if (editingTitle_) drawSearchField(dc, L);
     // The 英/美 accent chips are painted by the hit loop below (hover / reading states).
 
     // ---- mode row ----
@@ -1529,6 +1476,7 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
         for (const auto& block : L.blocks) {
             RECT r{block.r.left + L.body.left, block.r.top + offsetY,
                    block.r.right + L.body.left, block.r.bottom + offsetY};
+            if (r.bottom <= L.body.top || r.top >= L.body.bottom) continue;
             switch (block.kind) {
             case BlockContext:
                 drawText(dc, fontBody_, contextPreview(), r, theme_.muted, DT_WORDBREAK);
@@ -1609,6 +1557,10 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
     const std::wstring meta = metaText();
     if (!meta.empty())
         drawText(dc, fontSmall_, meta, L.meta, theme_.subtle, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+    if (editingTitle_ && notice_.empty()) {
+        drawText(dc, fontSmall_, L"Enter 查询 · Esc 取消编辑", L.meta, theme_.muted,
+                 DT_SINGLELINE | DT_VCENTER);
+    }
     if (!notice_.empty()) {
         RECT r = L.meta;
         if (!meta.empty()) r.right -= textWidth(dc, fontSmall_, meta) + sc(10);
@@ -1630,10 +1582,32 @@ void Popup::paintResult(HDC dc, const Layout& L, const RECT& client) {
         switch (hit.cmd) {
         case CmdWord: case CmdPhrase: case CmdSentence: case CmdNuance: case CmdConcept:
             break;   // chips are drawn above
+        case CmdEditTitle: {
+            const bool hover = hoverCmd_ == CmdEditTitle;
+            const bool sentence = snapshot_.mode == Mode::Sentence;
+            RECT title = hit.r;
+            title.right -= sc(ocrSource_ ? 76 : 28);
+            drawText(dc, sentence ? fontBody_ : fontHeading_, snapshot_.selected, title,
+                     hover ? theme_.accent : sentence ? theme_.muted : theme_.ink,
+                     DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+            RECT badge{title.right + sc(4), title.top + sc(5), hit.r.right, title.bottom - sc(5)};
+            if (hover || ocrSource_) fillRound(dc, badge, sc(7), theme_.hover);
+            if (ocrSource_) drawText(dc, fontSmall_, L"OCR 纠错", badge, theme_.accent,
+                                     DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            else drawIcon(dc, badge, hover ? theme_.accent : theme_.muted, L"\uE70F");
+            break;
+        }
+        case CmdKeepContext:
+            if (keepContext_ || hoverCmd_ == CmdKeepContext) fillRound(dc, hit.r, sc(6), theme_.hover);
+            else strokeRound(dc, hit.r, sc(6), theme_.line);
+            drawText(dc, fontSmall_, hit.label, hit.r, keepContext_ ? theme_.accent : theme_.muted,
+                     DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            break;
+        case CmdCancelEdit:
         case CmdClose:
             if (hit.cmd == pressedCmd_) fillRound(dc, hit.r, sc(8), theme_.pressed);
             else if (hit.cmd == hoverCmd_) fillRound(dc, hit.r, sc(8), theme_.hover);
-            drawCross(dc, hit.r, hoverCmd_ == CmdClose ? theme_.ink : theme_.muted);
+            drawCross(dc, hit.r, hoverCmd_ == hit.cmd ? theme_.ink : theme_.muted);
             break;
         case CmdMore:
             if (hit.cmd == pressedCmd_ || menuOpen_) fillRound(dc, hit.r, sc(8), theme_.pressed);
@@ -1688,8 +1662,51 @@ const Popup::Hit* Popup::hitAt(POINT pt) const {
     return nullptr;
 }
 
+void Popup::editTitle() {
+    if (screen_ != Screen::Result || !haveSnapshot_) return;
+    menuOpen_ = false;
+    if (miniMode_) {
+        // Clicking the result is a fresh lookup. A previous sentence stays available
+        // behind its toggle but must not constrain the new term.
+        miniContextOpen_ = false;
+    } else {
+        editingTitle_ = true;
+        stopSpeaking();
+        keepContext_ = ocrSource_ && hasContextExtra();
+        resetLeave();
+    }
+    probeInput_ = snapshot_.selected;
+    refresh();
+    if (!hwnd_) return;
+    SetWindowTextW(editTarget_, snapshot_.selected.c_str());
+    takeMiniFocus();
+    SendMessageW(editTarget_, EM_SETSEL, 0, -1);
+}
+
+void Popup::cancelEdit() {
+    editingTitle_ = false;
+    notice_.clear();
+    resetLeave();
+    if (hwnd_) SetFocus(hwnd_);
+    refresh();
+}
+
 void Popup::execute(int cmd) {
+    if (editingTitle_ && cmd != CmdRun && cmd != CmdKeepContext && cmd != CmdCancelEdit) {
+        // Never apply a result action (especially Save or Speak) to an unsubmitted draft.
+        notice_ = L"Enter 查询 · Esc 取消编辑";
+        if (hwnd_) SetFocus(editTarget_);
+        refresh();
+        return;
+    }
     switch (cmd) {
+    case CmdEditTitle: editTitle(); break;
+    case CmdCancelEdit: cancelEdit(); break;
+    case CmdKeepContext:
+        keepContext_ = !keepContext_;
+        if (hwnd_) SetFocus(editTarget_);
+        refresh();
+        break;
     case CmdWord: switchMode(Mode::Word); break;
     case CmdPhrase: switchMode(Mode::Phrase); break;
     case CmdSentence: switchMode(Mode::Sentence); break;
@@ -1814,7 +1831,7 @@ void Popup::execute(int cmd) {
             // 最近查词: one click looks the word up again, exactly like typing it.
             const size_t index = size_t(cmd - CmdRecent0);
             if (index < recent_.size()) {
-                fillInput(recent_[index], contextText());
+                fillInput(recent_[index], L"");
                 runManual();
             }
         }
@@ -1869,13 +1886,14 @@ void Popup::refreshDictionary() {
 void Popup::syncChineseTerm(bool allowAutoSpeak) {
     if (!chineseLookup()) return;
     const bool complete = phase_ != Phase::Querying && phase_ != Phase::LoadingModel;
+    normalizeEnglishLabel(body_, snapshot_.selected);
     const std::wstring term = chineseAnswerEnglish(body_, complete);
     if (term == reverseTerm_) return;
     const bool fresh = reverseTerm_.empty() && !term.empty();
     refreshDictionary();
     // 一查词就朗读: the Chinese selection cannot be read by the English voices, so the reading
     // waits for the English word and starts once it is known (never the Chinese text).
-    if (allowAutoSpeak && fresh && !reverseTerm_.empty()) maybeAutoSpeak();
+    if (!editingTitle_ && allowAutoSpeak && fresh && !reverseTerm_.empty()) maybeAutoSpeak();
 }
 
 // ---------- 朗读 ----------
@@ -1926,11 +1944,14 @@ void Popup::maybeAutoSpeak() {
 }
 
 void Popup::saveVocabulary() {
-    if (!store_ || !haveSnapshot_ || body_.empty()) return;
+    if (!store_ || !haveSnapshot_ || body_.empty() || phase_ != Phase::Done) return;
+    const View target = vocabularyTarget(snapshot_, reverseTerm_);
+    if (target.empty()) return;
     storage::VocabEntry entry;
     entry.mode = modeKey(snapshot_.mode);
-    try { entry.selected = utf8(snapshot_.selected); } catch (...) { return; }
+    try { entry.selected = utf8(target); } catch (...) { return; }
     try { entry.answer = utf8(body_); } catch (...) { return; }
+    if (target != snapshot_.selected) entry.definition = utf8(snapshot_.selected);
     entry.ipa = joinList(lookup_.ipa, " / ");
     if (entry.ipa.empty()) entry.ipa = joinList(dictView_.entries().ipa(), " / ");
     // 英式 / 美式 音标 kept apart so the vocabulary book can show and read both accents.
@@ -1942,7 +1963,7 @@ void Popup::saveVocabulary() {
             if (!sense.partOfSpeech.empty()) parts.push_back(sense.partOfSpeech);
         return parts;
     }(), " / ");
-    entry.definition = joinList([&] {
+    if (entry.definition.empty()) entry.definition = joinList([&] {
         std::vector<std::string> defs;
         for (const auto& sense : lookup_.senses) {
             const std::string& value = !sense.chinese.empty() ? sense.chinese : sense.definition;
@@ -2061,7 +2082,21 @@ void Popup::rememberLookup(const std::wstring& word) {
 // reports 空 / 过长 as a notice under the row), then the answer lands in the same window below it.
 void Popup::runManual() {
     const std::wstring selected = inputText();
-    const std::wstring context = contextText();
+    if (editingTitle_) {
+        Selection result = revise(snapshot_, selected, keepContext_);
+        if (!result) {
+            notice_ = describe(result.issue);
+            if (hwnd_) SetFocus(editTarget_);
+            refresh();
+            return;
+        }
+        stopSpeaking();
+        rememberLookup(result.snapshot.selected);
+        cancelEdit();
+        if (controller_) controller_->beginSnapshot(result.snapshot);
+        return;
+    }
+    const std::wstring context = miniContextOpen_ ? contextText() : std::wstring();
     DWORD a = 0, b = 0;
     SendMessageW(editContext_, EM_GETSEL, WPARAM(&a), LPARAM(&b));
     std::optional<Span> marked;
@@ -2099,6 +2134,7 @@ void Popup::onClick(POINT pt) {
         execute(hit->cmd);
         return;
     }
+    if (editingTitle_) { SetFocus(editTarget_); return; }
     if (screen_ == Screen::Toast) { hide(); return; }
     if (screen_ == Screen::Result || screen_ == Screen::Mini) {
         if (menuOpen_) { closeMenu(); return; }
@@ -2160,6 +2196,10 @@ void Popup::openMiniWindow(const std::wstring& selected, const std::wstring& con
                            const std::wstring& hint, bool deferFocus) {
     if (!hwnd_) return;
     const bool wasMini = visible() && miniMode_;
+    stopSpeaking();
+    saved_ = false;
+    haveSnapshot_ = false;
+    menuOpen_ = false;
     if (screen_ == Screen::Toast) KillTimer(hwnd_, kToastTimer);
     setMiniMode(true);
     screen_ = Screen::Mini;
@@ -2248,6 +2288,16 @@ void Popup::onUpdate(const Update& u) {
     if (!controller_ || u.id != controller_->currentId()) return;
     switch (u.kind) {
     case UpdateKind::Capture:
+        if (u.ocr && (u.issue == Issue::Empty || u.issue == Issue::Unsupported || u.issue == Issue::Timeout)) {
+            const bool candidate = !u.snapshot.selected.empty();
+            const wchar_t* hint = candidate ? L"OCR 结果不确定，请核对后按 Enter 查询" :
+                u.issue == Issue::Timeout ? L"OCR 超时，可直接输入查词" :
+                u.issue == Issue::Unsupported ? L"OCR 不可用，可直接输入查词" :
+                L"未识别到文字，可直接输入或放大原图后重试";
+            openManual(u.snapshot.selected, L"", hint);
+            if (candidate) SendMessageW(editTarget_, EM_SETSEL, 0, -1);
+            return;
+        }
         if (u.issue == Issue::UntrustedDocument || u.issue == Issue::Unsupported)
             openManual(u.snapshot.selected, u.snapshot.context, std::wstring(describe(u.issue)));
         else showToast(std::wstring(describe(u.issue)));
@@ -2258,6 +2308,10 @@ void Popup::onUpdate(const Update& u) {
         // that comes with an anchor belongs to the floating window beside the selection.
         const bool mini = miniMode_ && !u.hasAnchor;
         setMiniMode(mini);
+        ocrSource_ = u.ocr;
+        manualHint_.clear();
+        manualError_ = false;
+        stopSpeaking();
         snapshot_ = u.snapshot;
         haveSnapshot_ = true;
         lastRecordedKey_.clear();
@@ -2319,7 +2373,9 @@ void Popup::onUpdate(const Update& u) {
         notice_.clear();
         body_ += u.text;
         syncChineseTerm(true);
-        refresh();
+        // WM_PAINT measures the fixed viewport. Coalesce queued tokens instead of
+        // resizing the popup, moving both edits and measuring twice for every token.
+        InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     case UpdateKind::Phase:
         if (u.phase == Phase::LoadingModel || u.phase == Phase::Querying) {
@@ -2365,6 +2421,8 @@ void Popup::testInject(int scenario) {
     totalMs_ = -1; firstMs_ = -1; tokens_ = -1;
     phase_ = Phase::Done;
     saved_ = cacheHit_ = menuOpen_ = contextOpen_ = pinned_ = false;
+    miniContextOpen_ = manualError_ = false;
+    manualHint_.clear();
     hintCmd_ = hoverCmd_ = pressedCmd_ = CmdNone;
     scrollY_ = 0;
     probeInput_.clear();
@@ -2670,17 +2728,40 @@ void Popup::testCommand(int cmd) {
 
 LRESULT CALLBACK Popup::editProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
     auto* self = reinterpret_cast<Popup*>(ref);
+    if (msg == WM_PAINT && h == self->editTarget_ && !GetWindowTextLengthW(h) && !imeComposing(h)) {
+        const LRESULT result = DefSubclassProc(h, msg, w, l);
+        HDC dc = GetDC(h);
+        RECT r{};
+        GetClientRect(h, &r);
+        r.left += self->sc(11);
+        self->drawText(dc, self->fontBody_, kMiniPrompt, r, self->theme_.muted,
+                       DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        ReleaseDC(h, dc);
+        return result;
+    }
     if (msg == WM_KEYDOWN) {
-        if (w == VK_ESCAPE) { self->hide(); return 0; }
+        // An asynchronous result can retire this editor while a key is queued.
+        if (!IsWindowVisible(h)) return 0;
+        if (imeComposing(h)) return DefSubclassProc(h, msg, w, l);
+        if (w == VK_ESCAPE) {
+            if (self->editingTitle_) self->cancelEdit();
+            else self->hide();
+            return 0;
+        }
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         // 迷你查词: Enter submits, except while an input method is composing a word — then the
         // key belongs to the candidate list and is passed on untouched.
-        if (miniSubmitKey(UINT(w), ctrl, h == self->editTarget_, imeComposing(h))) {
+        if (ctrl && w == 'A') {
+            SendMessageW(h, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if (miniSubmitKey(UINT(w), ctrl, h == self->editTarget_, false)) {
+            if (l & (1LL << 30)) return 0;
             self->execute(CmdRun);      // Ctrl+Enter in either field, plain Enter in the input row
             return 0;
         }
     }
-    if (msg == WM_CHAR && (w == 27 || (w == 13 && h == self->editTarget_))) return 0;
+    if (msg == WM_CHAR && (w == 1 || w == 27 || (w == 13 && h == self->editTarget_))) return 0;
     // The field frame belongs to the popup, so focus moving between the two edits repaints it.
     if ((msg == WM_SETFOCUS || msg == WM_KILLFOCUS) && self && self->hwnd_)
         InvalidateRect(self->hwnd_, nullptr, FALSE);
@@ -2709,6 +2790,20 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_COMMAND:
+        if (LOWORD(w) == kEditTargetId && HIWORD(w) == EN_CHANGE) {
+            InvalidateRect(editTarget_, nullptr, TRUE);
+            if (editingTitle_) {
+                notice_.clear();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            if (miniForm() && manualError_) {
+                manualHint_.clear();
+                manualError_ = false;
+                refresh();
+            }
+        }
+        break;
     case WM_CTLCOLOREDIT: {
         // The two manual-query edits are native controls: their background and text colour
         // come from here (no white system field on the dark popup).
@@ -2831,7 +2926,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             switch (w) {
+            case VK_F2: editTitle(); return 0;
             case VK_ESCAPE:
+                if (editingTitle_) { cancelEdit(); return 0; }
                 if (menuOpen_) { closeMenu(); return 0; }
                 hide();
                 return 0;
@@ -2851,10 +2948,12 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSEACTIVATE: {
         // 迷你查词 is a typing window: a click on it activates it, so the input row keeps the
         // keyboard. The floating result window keeps its "works without stealing focus" rule.
-        if (miniForm()) return MA_ACTIVATE;
+        if (miniForm() || editingTitle_) return MA_ACTIVATE;
         if (screen_ == Screen::Toast) return MA_NOACTIVATE;
-        POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-        if (hitAt(pt)) return MA_NOACTIVATE;      // buttons work without stealing focus
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd_, &pt);
+        if (const Hit* hit = hitAt(pt)) return hit->cmd == CmdEditTitle ? MA_ACTIVATE : MA_NOACTIVATE;
         if (resizeEdgeAt(pt)) return MA_NOACTIVATE;   // an edge drag works without focus too
         return MA_ACTIVATE;
     }

@@ -389,6 +389,18 @@ Selection locate(View selected, View context, Span p, bool leftClipped, bool rig
     return {Issue::Ok, std::move(result)};
 }
 
+Selection revise(const Snapshot& original, View input, bool keepContext) {
+    input = trim(input);
+    auto result = bare(input);
+    if (!result || !keepContext || original.level == Level::None ||
+        containsHan(input) != containsHan(original.selected)) return result;
+    if (!original.aligned()) return {Issue::Mismatch};
+    Text context = original.context;
+    const auto [start, end] = original.span;
+    context.replace(start, end - start, input);
+    return locate(input, context, {start, start + input.size()}, false, false, true);
+}
+
 Selection manual(View s, View context, std::optional<Span> marked) {
     if (marked) {
         if (marked->start >= marked->end || marked->end > context.size()) return {Issue::Mismatch};
@@ -423,7 +435,7 @@ View describe(Issue i) {
     case Issue::Multiple: return L"请只选一段连续文字";
     case Issue::Switched: return L"阅读窗口已切换，请重新选中";
     case Issue::Timeout: return L"读取超时，请重试或手动输入";
-    case Issue::Unsupported: return L"无法读取选区，请手动粘贴。暂不支持图片和扫描件。";
+    case Issue::Unsupported: return L"无法读取选区，请直接输入或粘贴查词";
     case Issue::UntrustedDocument: return L"此文档的选区位置可能偏移，请手动复制并粘贴原句";
     case Issue::TooLong: return L"选区过长，请缩短或分段查询";
     case Issue::Ambiguous: return L"原句里有多处匹配，请在原句中划选目标";

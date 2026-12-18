@@ -176,6 +176,28 @@ struct Frame {
     bool valid() const { return width > 0 && height > 0 && !bits.empty(); }
 };
 
+// Bilinear 2x with pixel centres at quarter offsets, preserving BMP bottom-up order.
+Frame enlarge(const Frame& src) {
+    Frame dst;
+    dst.width = 2 * src.width;
+    dst.height = 2 * src.height;
+    dst.stride = bmpStride(dst.width);
+    dst.bits.resize(dst.stride * dst.height);
+    for (int y = 0; y < dst.height; ++y) {
+        const int row = y / 2;
+        const auto* a = src.bits.data() + row * src.stride;
+        const auto* b = src.bits.data() + std::clamp(row + (y % 2 ? 1 : -1), 0, src.height - 1) * src.stride;
+        auto* out = dst.bits.data() + y * dst.stride;
+        for (int x = 0; x < dst.width; ++x) {
+            const int i = (x / 2) * 3;
+            const int j = std::clamp(x / 2 + (x % 2 ? 1 : -1), 0, src.width - 1) * 3;
+            for (int c = 0; c < 3; ++c)
+                *out++ = static_cast<unsigned char>((9*a[i+c] + 3*b[i+c] + 3*a[j+c] + b[j+c] + 8) / 16);
+        }
+    }
+    return dst;
+}
+
 Frame grabFrame(const RECT& rect) {
     Frame frame;
     const int width = int(rect.right - rect.left);
@@ -333,7 +355,7 @@ ProcessResult runProcess(const std::wstring& exe, std::wstring command, const st
 // 让 Tesseract 读一张图片并解析 TSV：命令行固定 tsv / eng / psm 3 / oem 1。
 // 子进程起不来、超时、非零退出都折算成 issue，识别出来的文字不写进任何日志。
 OcrScanResult recognizeImage(const TesseractPaths& engine, const std::wstring& image,
-                             POINT cursor, POINT origin, OcrInfo* diagnostics) {
+                             POINT cursor, POINT origin, OcrInfo* diagnostics, bool doubled = false) {
     const auto start = Clock::now();
     const std::wstring command = quote(engine.exe) + L" " + quote(image) +
         L" stdout --tessdata-dir " + quote(engine.tessdata) + L" -l eng --psm 3 --oem 1 tsv";
@@ -350,7 +372,7 @@ OcrScanResult recognizeImage(const TesseractPaths& engine, const std::wstring& i
         if (diagnostics) diagnostics->recognizeMs = elapsedMs(start);
         return scan;
     }
-    scan = parseTsv(decodeUtf8(run.output), cursor, origin);
+    scan = parseTsv(decodeUtf8(run.output), cursor, origin, doubled);
     if (diagnostics) {
         diagnostics->recognizeMs = elapsedMs(start);
         diagnostics->words = scan.words.size();
@@ -465,7 +487,7 @@ OcrCrop ocrCropAround(POINT point) {
     return crop;
 }
 
-OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin) {
+OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin, bool doubled) {
     OcrScanResult result;
     std::vector<OcrWord> parsed;
     int order = 0;
@@ -502,6 +524,13 @@ OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin) {
         word.conf = confidence;
         word.order = order++;
         if (word.width <= 0 || word.height <= 0) continue; // 空矩形选不中，也不该污染上下文
+        if (doubled) {
+            // Round outwards before hit testing. Slop and anchors stay in screen pixels.
+            word.width = (word.width + (word.left & 1) + 1) / 2;
+            word.height = (word.height + (word.top & 1) + 1) / 2;
+            word.left /= 2;
+            word.top /= 2;
+        }
         // 控制字符会让句子边界与预算判断出错，统一换成空格。
         word.text = Text(column[11]);
         for (wchar_t& c : word.text) if (c < 0x20) c = L' ';
@@ -599,6 +628,62 @@ OcrScanResult parseTsv(View tsv, POINT cursor, POINT origin) {
     return result;
 }
 
+// Solid backgrounds need no temporary file or Tesseract process.
+bool flatCrop(const void* bits, int width, int height, size_t stride) {
+    if (!bits || width <= 0 || height <= 0 || stride < size_t(width) * 3) return true;
+    const auto* first = static_cast<const unsigned char*>(bits);
+    for (int y = 0; y < height; ++y) {
+        const auto* pixel = first + size_t(y) * stride;
+        for (int x = 0; x < width; ++x, pixel += 3)
+            if (pixel[0] != first[0] || pixel[1] != first[1] || pixel[2] != first[2]) return false;
+    }
+    return true;
+}
+
+// Estimate the height of the nearest ink band. Only upscale small, distinct
+// lines, never the whole desktop. Contrast works on light and dark pages.
+bool smallPrint(const unsigned char* bits, int width, int height, size_t stride, POINT offset) {
+    if (!bits || offset.x < 0 || offset.x >= width || offset.y < 0 || offset.y >= height ||
+        stride < size_t(width) * 3) return false;
+    const int left = std::max(0, int(offset.x) - 70);
+    const int right = std::min(width, int(offset.x) + 71);
+    const int top = std::max(0, int(offset.y) - 24);
+    const int bottom = std::min(height, int(offset.y) + 25);
+    int start = -1, nearest = 7, band = 0;
+    for (int y = top; y <= bottom; ++y) {
+        int low = 255, high = 0;
+        if (y < bottom) {
+            const auto* row = bits + size_t(height - 1 - y) * stride;
+            for (int x = left; x < right; ++x) {
+                low = std::min(low, int(row[3*x + 1]));
+                high = std::max(high, int(row[3*x + 1]));
+            }
+        }
+        if (high - low >= 48) {
+            if (start < 0) start = y;
+        } else if (start >= 0) {
+            const int distance = std::max({0, start - int(offset.y), int(offset.y) - y + 1});
+            if (distance < nearest && y - start >= 4) {
+                nearest = distance;
+                band = y - start;
+            }
+            start = -1;
+        }
+    }
+    return band > 0 && band <= 13;
+}
+
+Selection ocrSelection(const OcrScanResult& scan) {
+    if (!scan.ok) {
+        Selection pending{scan.issue};
+        if (scan.issue == Issue::Empty && !scan.targetText.empty() && bare(scan.targetText))
+            pending.snapshot.selected = scan.targetText;
+        return pending;
+    }
+    // Standalone headings are valid even without a sentence.
+    return locate(scan.targetText, scan.context, scan.targetSpan, false, false, true);
+}
+
 Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
     if (diagnostics) *diagnostics = OcrInfo{};
     if (diagnostics) diagnostics->attempted = true;
@@ -611,12 +696,22 @@ Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
     const OcrCrop crop = ocrCropAround(point);
     if (!crop.valid()) return {{Issue::Unsupported}};
 
+    const auto visible = [&] {
+        return GetForegroundWindow() == source && GetAncestor(WindowFromPoint(point), GA_ROOT) == source;
+    };
+    if (!visible()) return {{Issue::Switched}};
     const auto captureStart = Clock::now();
-    const Frame frame = grabFrame(crop.rect);
+    Frame frame = grabFrame(crop.rect);
     if (!frame.valid()) return {{Issue::Unsupported}};
+    if (!visible()) return {{Issue::Switched}};
+    if (flatCrop(frame.bits.data(), frame.width, frame.height, frame.stride)) return {{Issue::Empty}};
     // 全黑通常意味着抓到了受保护内容或抓屏失败，没有可识别的文字。
     if (bmpIsBlack(frame.bits.data(), frame.width, frame.height, frame.stride))
         return {{Issue::Empty}};
+    const bool doubled = smallPrint(frame.bits.data(), frame.width, frame.height, frame.stride,
+                                    {crop.offsetX, crop.offsetY});
+    if (doubled) frame = enlarge(frame);
+    if (diagnostics) diagnostics->doubled = doubled;
     TempFile temp;
     temp.path = tempBmpPath();
     if (temp.path.empty() ||
@@ -625,17 +720,10 @@ Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
     if (diagnostics) diagnostics->captureMs = elapsedMs(captureStart);
 
     const OcrScanResult scan = recognizeImage(engine, temp.path, point,
-                                              {crop.rect.left, crop.rect.top}, diagnostics);
+                                              {crop.rect.left, crop.rect.top}, diagnostics, doubled);
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
-    if (!scan.ok) return {{scan.issue}};
-
-    // OCR 的结果要能落进一句话里才有查询价值：locate() 沿用现有的句子边界、邻句与预算规则
-    // （surround = true 把前后句一并带上）；只能给出 Level::None（孤立词、没有句子上下文）时
-    // 退回 bare() 的裸词同样没有语境，所以直接降级到手动输入，而不是送一个光秃秃的词去查询。
-    const Selection located = locate(scan.targetText, scan.context, scan.targetSpan,
-                                     false, false, true);
-    if (!located || located.snapshot.level == Level::None)
-        return {{located.issue == Issue::Ok ? Issue::Empty : located.issue}};
+    const Selection located = ocrSelection(scan);
+    if (!located) return {located};
 
     Capture result{located};
     result.rect = scan.targetRect;

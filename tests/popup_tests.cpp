@@ -332,6 +332,8 @@ int main() {
         // No state change moves the footer while the answer grows.
         CHECK(word.height == base.height && same(word.footer, base.footer));
 
+        popup.testSetAnswer(L"词性：adj.\n本句义：坚持不懈的\n用法：\n整句：她坚持不懈。");
+        CHECK(popup.testLayout().rows.size() == 3);
         // Same text in the focus row and in a grey row: the focus row is one size up.
         popup.testSetAnswer(L"本句义：同样的文字\n整句：同样的文字");
         auto sized = popup.testLayout();
@@ -454,7 +456,7 @@ int main() {
         popup.testOpenManual(L"trying", L"", L"");
         auto mini = popup.testLayout();
         CHECK(mini.mini);                            // the window really is the mini form
-        CHECK(mini.width == 470 && mini.height == 460);   // miniWidth / miniHeight defaults
+        CHECK(mini.width == 470 && mini.height >= 132 && mini.height < 170);
         CHECK(mini.hint.empty());                    // nothing repeated under the input row
         // The head: 迷你查词 title row with the five tool buttons plus the 原句 toggle.
         CHECK(mini.miniRow.bottom > mini.miniRow.top);
@@ -486,12 +488,11 @@ int main() {
         CHECK(mini.miniSearch.bottom == mini.editTarget.bottom);
         // 原句 / 上下文 is collapsed: no second field until the toggle (or a sentence) opens it.
         CHECK(mini.editContext.right == mini.editContext.left);
-        // The one line of help belongs to the empty input state: with a word already in the
-        // input row (划词带入 / typed) it is gone, and the row keeps its place.
+        // Keyboard help fits beside the context toggle, without a spare row.
         CHECK(mini.prompt.empty());
         popup.testOpenManual(L"", L"", L"");
         auto blank = popup.testLayout();
-        CHECK(blank.prompt == L"输入单词、短语或句子");
+        CHECK(blank.prompt == mini.prompt);
         CHECK(same(blank.editTarget, mini.editTarget));
         CHECK(same(blank.miniPrompt, mini.miniPrompt));
 
@@ -504,7 +505,7 @@ int main() {
         CHECK(same(noticed.editTarget, mini.editTarget));
         CHECK(same(noticed.miniRow, mini.miniRow));
         CHECK(same(find(noticed, cmd::kRun)->rect, search->rect));
-        CHECK(noticed.miniPrompt.top > mini.miniPrompt.top);
+        CHECK(noticed.height > mini.height && noticed.height < kMiniHeightDefault);
         // A context that came with the lookup opens the box on its own.
         CHECK(noticed.editContext.bottom > noticed.editContext.top);
         CHECK(noticed.editContext.top >= noticed.editTarget.bottom);
@@ -515,8 +516,9 @@ int main() {
         popup.testInject(13);                        // empty input state, five recent lookups
         auto empty = popup.testLayout();
         CHECK(empty.mini);
-        CHECK(empty.width == 470 && empty.height == 460);
-        CHECK(empty.prompt == L"输入单词、短语或句子");
+        CHECK(empty.width == 470 && empty.height < kMiniHeightMin);
+        CHECK(IsRectEmpty(&empty.editContext));
+        CHECK(empty.prompt == L"最近查词");
         CHECK(empty.miniPrompt.bottom > empty.miniRow.bottom);
         CHECK(empty.rows.empty());                   // no answer, no answer rows
         CHECK(!find(empty, cmd::kWord));             // …and no mode chips either
@@ -536,6 +538,7 @@ int main() {
             if (i) CHECK(row->rect.top >= find(empty, cmd::kRecent0 + i - 1)->rect.bottom);
         }
         CHECK(countRecents(empty) == 5);
+        CHECK(empty.height > find(empty, cmd::kRecent0 + 4)->rect.bottom);
 
         // 最近查词 keeps five: the sixth push drops the oldest, a repeat moves to the front.
         popup.testRememberLookup(L"duck");
@@ -552,7 +555,8 @@ int main() {
         popup.testSetMode(Mode::Word);
         popup.testSetAnswer(L"词性：adj.\n本句义：令人心烦的");
         auto result = popup.testLayout();
-        CHECK(result.mini);                          // still the mini window, not the float one
+        CHECK(result.mini && result.height == kMiniHeightDefault);
+        CHECK(result.height > empty.height);
         CHECK(same(result.miniRow, empty.miniRow));
         CHECK(same(result.editTarget, empty.editTarget));
         CHECK(same(find(result, cmd::kRun)->rect, find(empty, cmd::kRun)->rect));
@@ -667,6 +671,24 @@ int main() {
         CHECK(popup.testLayout().width == 420 && popup.testLayout().height == 336);
     }
 
+    {
+        popup.testInject(1);
+        auto original = popup.testLayout(340, 336);
+        CHECK(find(original, 35) && !find(original, 15));
+        popup.testCommand(35);
+        auto draft = popup.testLayout(340, 336);
+        CHECK(!draft.mini && draft.editTarget.right > draft.editTarget.left);
+        CHECK(find(draft, 15) && find(draft, 36) && find(draft, 37));
+        CHECK(find(draft, 36)->label == L"单独查");
+        CHECK(same(draft.titleRow, original.titleRow));
+        CHECK(same(draft.footer, original.footer));
+        popup.testCommand(36);
+        CHECK(find(popup.testLayout(), 36)->label == L"保留原句");
+        popup.testLeave(Popup::LeaveEnter);
+        CHECK(popup.testLeave(Popup::LeaveLeave) != Popup::LeaveArmHide);
+        popup.testCommand(37);
+        CHECK(find(popup.testLayout(), 35) && !find(popup.testLayout(), 15));
+    }
     // ---- minimum size: still a usable title row, mode row, viewport and footer ----
     {
         popup.testResize(100, 50);                 // far below the minimum
@@ -755,14 +777,14 @@ int main() {
         popup.testResize(0, 0);
         popup.testOpenManual(L"trying", L"She found his attitude rather trying.", L"");
         auto plain = popup.testLayout();
-        CHECK(resized.width == 470 && resized.height == 460);       // its own defaults
+        CHECK(resized.width == 470 && resized.height < kMiniHeightDefault);
         CHECK(plain.width == resized.width && plain.height == resized.height);
         // The two EDIT children are laid out in the same place: syncEditVisibility() moves
         // them from these very rectangles on every refresh.
         CHECK(same(resized.editTarget, plain.editTarget));
         CHECK(same(resized.editContext, plain.editContext));
         CHECK(resized.editTarget.right == resized.miniSearch.left - 6);
-        CHECK(resized.editContext.bottom <= resized.miniPrompt.top + 200);   // inside the window
+        CHECK(resized.editContext.bottom < resized.height);
         CHECK(find(resized, cmd::kRun)->rect.bottom == resized.editTarget.bottom);
         // A size dragged in the mini window never leaks into the floating result window.
         popup.testResize(640, 560);
@@ -770,6 +792,8 @@ int main() {
         CHECK(popup.testLayout().width == 700 && popup.testLayout().height == 500);
         // …and the other way round: the floating window size never shrinks the mini one.
         popup.testOpenManual(L"", L"", L"");
+        CHECK(popup.testLayout().width == 640 && popup.testLayout().height < 560);
+        popup.testSetAnswer(L"尝试");
         CHECK(popup.testLayout().width == 640 && popup.testLayout().height == 560);
         popup.testResize(0, 0);
         CHECK(popup.testLayout().width == kMiniWidthDefault && popup.testLayout().height == kMiniHeightDefault);
@@ -782,7 +806,7 @@ int main() {
         popup.testInject(13);
         popup.testResize(100, 50);                   // far below the mini minimum
         auto tiny = popup.testLayout();
-        CHECK(tiny.width == kMiniWidthMin && tiny.height == kMiniHeightMin);
+        CHECK(tiny.width == kMiniWidthMin && tiny.height < kMiniHeightMin);
         // The head still fits: five tool buttons, the input row and the magnifier.
         const int toolCmds[5] = {cmd::kMiniSettings, cmd::kMiniPaste, cmd::kMiniSave,
                                  cmd::kMiniPin, cmd::kMiniClose};
@@ -1055,7 +1079,7 @@ int main() {
 
         // 英 / 美 pronunciation row below the title: two accent chips, each with its IPA and
         // a speaker glyph inside one click rect. The old single speaker in the title row is
-        // gone: the title keeps only the word and the close button.
+        // gone: the title offers editing and a close button.
         const Popup::ProbeHit* uk = find(l, cmd::kSpeakUk);
         const Popup::ProbeHit* us = find(l, cmd::kSpeakUs);
         CHECK(uk != nullptr && us != nullptr);
@@ -1074,7 +1098,8 @@ int main() {
         for (const auto& hit : l.hits)
             if (hit.rect.top >= l.titleRow.top && hit.rect.bottom <= l.titleRow.bottom &&
                 hit.cmd != cmd::kClose) ++titleHits;
-        CHECK(titleHits == 0);
+        CHECK(titleHits == 1);
+        CHECK(find(l, 35) != nullptr);
         // A long word ellipsizes in the title; the accent chips keep their own space at 340.
         auto narrow = popup.testLayout(340);
         CHECK(narrow.ipa[0].right > narrow.ipa[0].left && narrow.ipa[0].left >= narrow.phonRow.left);
@@ -1181,6 +1206,11 @@ int main() {
         CHECK(l.ipa[0].right > l.ipa[0].left);     // /ˌkɒntrɪˈbjuːʃən/ from the English word
         CHECK(find(l, cmd::kSpeakUk) != nullptr && find(l, cmd::kSpeakUs) != nullptr);
         CHECK(popup.spokenText() == L"contribution");   // never the Chinese text
+        auto compact = popup.testLayout(340, 336);
+        CHECK(compact.accent[1].right <= compact.width - 14);
+        popup.testSetAnswer(L"贡献：contribution\n释义：贡献");
+        CHECK(popup.spokenText() == L"contribution");
+        CHECK(popup.testLayout().rows[0].label == L"英文：");
         speechFake->spoken.clear();
         speechFake->reading = false;
         popup.testCommand(cmd::kSpeakUs);

@@ -43,6 +43,7 @@ struct Update {
     long long outputTokens{-1};
     bool reasoningSeen{};
     bool cacheHit{};
+    bool ocr{};
 };
 
 inline constexpr UINT WM_APP_UPDATE = WM_APP + 1;
@@ -96,7 +97,8 @@ private:
         enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture, MiniPrefill } type{};
         uint64_t id{};
         HWND source{};
-        POINT point{}; // HoverCapture: screen coordinates of the pointer under the hotkey.
+        POINT point{}; // Freeze the pointer before UIA can delay it.
+        bool hasPoint{};
         Snapshot snapshot{};
         bool hasSnapshot{};
         // Which window this job answers to (null = the popup). A hub-window lookup answers to
@@ -114,7 +116,7 @@ private:
     // thread only, and leaves the capture untouched when no dictionary knows the words.
     void expandHoverPhrase(Capture& capture);
     // OCR 兜底: UIA 既没有选区也没读到悬停文字（扫描 PDF / 图片 / 白板）时，用指针周围的
-    // 屏幕截图 + 本地 Tesseract 识别指针下的单词。point 为空时取当前指针；失败时保持原结果。
+    // 屏幕截图 + 本地 Tesseract 识别指针下的单词。普通失败转为可编辑候选，受保护或切换窗口时停止。
     void ocrFallback(HWND source, const POINT* point, Capture& capture_result);
     // Dictionaries are opened the first time a hover needs them; the worker owns them alone.
     struct HoverDictionary;

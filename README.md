@@ -1,5 +1,13 @@
 # 本地英语阅读助手
 
+## 取词与纠错
+
+打开 `build/Release/ReadingAssistant.exe`，选中文字或把指针放在英文图片上，按 `Ctrl+Alt+Q`。点浮窗左上角的词头即可改字，按 `Enter` 重查，按 `Esc` 取消。想另查一个词，可以直接按 `Ctrl+M`。快捷键以设置页为准。
+
+[当前状态](docs/status.md) · [使用手册](docs/user-manual.md) · [实测记录](docs/progress.md) · [发布说明](docs/release.md)
+
+维护时运行 `./scripts/build.ps1` 完成编译和 CTest（含 project / learning 等 14 组），再运行 `python -m unittest discover -s tests`。应用图标 `src/app/app.ico` 由 `scripts/make_icon.py` 生成。
+
 Windows 原生小工具。在原阅读软件中选中英文，按快捷键查看与选中位置对应的中文释义。推理全部在本机，按次查询；默认不保存阅读历史或结果缓存，生词本只在主动收藏时写入。
 
 - [产品需求与实施指南](docs/产品需求与实施指南.md)

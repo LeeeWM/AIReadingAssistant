@@ -139,10 +139,19 @@ int main() {
     CHECK(classify(L"Wait here!") == Mode::Sentence);
     CHECK(classify(L"He came; she left") == Mode::Sentence);
     CHECK(manual(L"granted", L"He took her silence for granted.").snapshot.span == Span{24,31});
+    const auto repeated = manual(L"form", L"A form came form here.", Span{12,16});
+    const auto fixed = revise(repeated.snapshot, L"  from  ", true);
+    CHECK(fixed && fixed.snapshot.aligned() && fixed.snapshot.context == L"A form came from here.");
+    CHECK(revise(repeated.snapshot, L"come from", true).snapshot.mode == Mode::Phrase);
+    CHECK(revise(repeated.snapshot, L"中文", true).snapshot.level == Level::None);
+    CHECK(revise(repeated.snapshot, L"other", false).snapshot.context == L"other");
+    CHECK(revise(repeated.snapshot, L"  ", true).issue == Issue::Empty);
+    CHECK(revise(repeated.snapshot, Text(1025, L'x'), false).issue == Issue::TooLong);
     CHECK(unsafeDocument({50026, 50030}));
     CHECK(unsafeDocument({50030, 50030, 0, 1, true}));
     CHECK(!unsafeDocument({50030, 50030}));
     CHECK(!unsafeDocument({50004, 50004}));
+    CHECK(describe(Issue::Unsupported).find(L"输入") != View::npos);
     CHECK(describe(Issue::UntrustedDocument).find(L"粘贴") != View::npos);
     std::cout << checks << " selection checks passed\n";
 }

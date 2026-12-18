@@ -48,4 +48,6 @@ bool templateHasLabels(std::string_view text, Mode mode);
 // word is never looked up or read aloud; notes in brackets after the word are cut off. Empty
 // when the answer has no usable 英文 line.
 std::wstring chineseAnswerEnglish(View body, bool complete);
+void normalizeEnglishLabel(Text& body, View query);
+View vocabularyTarget(const Snapshot& snapshot, View english);
 } // namespace reader

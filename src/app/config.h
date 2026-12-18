@@ -30,8 +30,8 @@ constexpr int kPopupHeightMax = 3000;
 // miniHeight). A config.json written by an older build has neither key: the defaults below.
 // The minimum width is the same 340 the floating window needs (five mode chips and the footer
 // still fit); the minimum height is the head (title row, input row, 原句 toggle) plus the fixed
-// rows of the result area with the smallest usable body viewport — measured at 369 logical px,
-// rounded up so a word result never needs more than the floor the window clamps to.
+// rows of the result area with the smallest usable body viewport. Before submission
+// the input window grows to fit its contents and leaves the result height intact.
 constexpr int kMiniWidthDefault = 470;
 constexpr int kMiniHeightDefault = 460;
 constexpr int kMiniWidthMin = 340;

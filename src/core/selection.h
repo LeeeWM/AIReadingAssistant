@@ -65,6 +65,8 @@ View describe(Issue issue);
 View label(Level level);
 View label(Mode mode);
 Selection bare(View text);
+// Only explicit corrections rewrite the selected occurrence in its original context.
+Selection revise(const Snapshot& original, View input, bool keepContext);
 // `modeOverride` replaces the mode classify() would pick (悬停取词 turns a word into the phrase
 // the dictionary knows); span, context and alignment are computed exactly as without it.
 Selection locate(View selected, View context, Span position,
