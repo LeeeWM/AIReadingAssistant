@@ -18,7 +18,7 @@ param(
     [ValidateSet("Debug", "Release")][string]$Config = "Release",
     [string]$BuildDir = "build",
     [string]$OutDir = "dist",
-    [string]$Version = "",
+    [ValidatePattern('^[0-9][0-9A-Za-z.-]*$')][string]$Version = "",
     [switch]$SkipBuild,
     [string]$RuntimeDir = "",
     [string]$VendorDir = "",
@@ -105,9 +105,44 @@ foreach ($name in $exes) { Assert-File (Join-Path $binDir $name) $name }
 
 $packageName = "ReadingAssistant-$Version-win-x64"
 $outRoot = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $root $OutDir }
-$stage = Join-Path $outRoot $packageName
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+$outRoot = (Resolve-Path -LiteralPath $outRoot).Path
+$destination = Join-Path $outRoot $packageName
+$zipPath = Join-Path $outRoot "$packageName.zip"
+
+# 只替换清单完整、没有额外文件的旧包。保留模型、符号链接和用户放入的内容。
+function Assert-ReplaceablePackage([string]$dir) {
+    if ((Resolve-Path -LiteralPath $dir).Path -ne (Join-Path $outRoot $packageName) -or
+        ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "包目录异常，请指定其他 -OutDir。"
+    }
+    $items = Get-ChildItem -LiteralPath $dir -Recurse -Force
+    if ($items | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Extension -eq '.gguf' }) {
+        throw "原包有链接或模型，已保留。请指定其他 -OutDir。"
+    }
+    $old = Get-Content -LiteralPath (Join-Path $dir "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($old.name -ne "ReadingAssistant" -or $old.version -ne $Version -or $old.modelBundled) {
+        throw "原目录不是可替换的同版本程序包，请指定其他 -OutDir。"
+    }
+    foreach ($file in $items) {
+        if ($file.PSIsContainer) { continue }
+        $rel = $file.FullName.Substring($dir.Length + 1).Replace('\', '/')
+        if ($rel -notin @('manifest.json', 'SHA256SUMS.txt') -and !$old.files.PSObject.Properties[$rel]) {
+            throw "原包有额外文件 $rel，已保留。请指定其他 -OutDir。"
+        }
+    }
+    Verify-Package $dir
+}
+if ($Zip -and ((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath "$zipPath.sha256"))) {
+    Assert-File $zipPath "旧压缩包"
+    Assert-File "$zipPath.sha256" "旧压缩包校验码"
+    $expected = Get-Content -LiteralPath "$zipPath.sha256" -Raw -Encoding UTF8
+    if ($expected.Trim() -ne "$(Get-Sha256 $zipPath)  $packageName.zip") {
+        throw "原压缩包校验失败，已保留。请指定其他 -OutDir。"
+    }
+}
+$stage = Join-Path $outRoot "$packageName.new-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $stage | Out-Null
 
 # 1. 程序与提示词模板
 foreach ($name in $exes) { Copy-Item -LiteralPath (Join-Path $binDir $name) -Destination $stage }
@@ -121,13 +156,14 @@ if ($tplCount -lt 10) { throw "提示词模板不足 10 个（实际 $tplCount�
 $docsDir = Join-Path $stage "docs"
 New-Item -ItemType Directory -Path $docsDir -Force | Out-Null
 $docFiles = @("user-manual.md", "release.md", "offline-acceptance.md", "compatibility.md",
-              "dictionary-format.md", "benchmark-results.md")
+              "dictionary-format.md", "benchmark-results.md", "hover-lookup.md", "ocr-benchmark.md",
+              "ocr-support-plan.md", "quality-report.md", "产品需求与实施指南.md")
 foreach ($doc in $docFiles) {
     $src = Join-Path $root "docs\$doc"
     Assert-File $src $doc
     Copy-Item -LiteralPath $src -Destination $docsDir
 }
-foreach ($rootDoc in @("README.md", "THIRD-PARTY-NOTICES.md", "LICENSE")) {
+foreach ($rootDoc in @("THIRD-PARTY-NOTICES.md", "LICENSE")) {
     $src = Join-Path $root $rootDoc
     if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination $stage }
 }
@@ -138,13 +174,11 @@ if (!(Test-Path -LiteralPath (Join-Path $stage "THIRD-PARTY-NOTICES.md"))) {
 # 3. 试用样本（构造数据，不含用户资料）
 $samples = Join-Path $stage "samples"
 New-Item -ItemType Directory -Path $samples -Force | Out-Null
-foreach ($sample in @("tests\fixtures\reading.html", "tests\fixtures\dictionary-sample.json")) {
+foreach ($sample in @("tests\fixtures\reading.html", "tests\fixtures\dictionary-sample.json",
+                      "tests\fixtures\compat\reading-scanned.pdf", "tests\fixtures\compat\reading-scanned-page.png")) {
     $src = Join-Path $root $sample
-    if (Test-Path -LiteralPath $src -PathType Leaf) {
-        $leaf = Split-Path -Leaf $src
-        $destName = if ($leaf -eq "reading.html") { "reading.html" } else { "dictionary-sample.json" }
-        Copy-Item -LiteralPath $src -Destination (Join-Path $samples $destName)
-    }
+    Assert-File $src $sample
+    Copy-Item -LiteralPath $src -Destination $samples
 }
 
 # 4. 可选运行时（llama-server + CUDA 运行库）
@@ -222,10 +256,24 @@ if (Test-Path -LiteralPath (Join-Path $piperSrc "piper.exe") -PathType Leaf) {
     $rtDir = Join-Path $stage "runtime"
     New-Item -ItemType Directory -Path $rtDir -Force | Out-Null
     $piperDst = Join-Path $rtDir "piper"
-    if (Test-Path -LiteralPath $piperDst) { Remove-Item -LiteralPath $piperDst -Recurse -Force }
     Copy-Item -LiteralPath $piperSrc -Destination $piperDst -Recurse
     $piperBundled = $true
     $piperNote = "runtime/piper（piper.exe + 英式 en_GB / 美式 en_US 音色）"
+}
+
+# 5c. 与开发入口相同的本地 OCR。只复制运行文件，避免夹带测试截图。
+$ocrBundled = $false
+$ocrSrc = Join-Path $root 'runtime\tesseract'
+if (Test-Path -LiteralPath (Join-Path $ocrSrc 'tesseract.exe') -PathType Leaf) {
+    $ocrDst = Join-Path $stage 'runtime\tesseract'
+    New-Item -ItemType Directory -Path (Join-Path $ocrDst 'tessdata\configs') -Force | Out-Null
+    foreach ($part in @('tesseract.exe', 'LICENSE-tesseract.txt', 'tessdata\eng.traineddata', 'tessdata\configs\tsv')) {
+        $src = Join-Path $ocrSrc $part
+        Assert-File $src "OCR $part"
+        Copy-Item -LiteralPath $src -Destination (Join-Path $ocrDst $part)
+    }
+    Get-ChildItem -LiteralPath $ocrSrc -File -Filter '*.dll' | Copy-Item -Destination $ocrDst
+    $ocrBundled = $true
 }
 
 # 6. 包内配置助手：把包内运行时/模型/prompts 的绝对路径写入用户配置。
@@ -240,13 +288,10 @@ $cfgDir = Join-Path $env:APPDATA "ReadingAssistant"
 $cfgPath = Join-Path $cfgDir "config.json"
 $cfg = [ordered]@{ hotkey = "ctrl+alt+q"; temperature = 0.2; engine = ""; vendor = ""; model = ""; prompts = (Join-Path $PackageDir "prompts"); lifecycle = "resident"; idle_unload_minutes = 10 }
 if (Test-Path -LiteralPath $cfgPath) {
-    try {
-        $old = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($name in @("hotkey", "temperature", "engine", "vendor", "model", "prompts", "lifecycle", "idle_unload_minutes")) {
-            $prop = $old.PSObject.Properties[$name]
-            if ($prop -and $null -ne $prop.Value -and "$($prop.Value)" -ne "") { $cfg[$name] = $prop.Value }
-        }
-    } catch { }
+    $raw = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8
+    if ($raw -notmatch '^\s*\{') { throw "原配置不是 JSON 对象，已保留原文件。" }
+    $old = $raw | ConvertFrom-Json -ErrorAction Stop
+    foreach ($prop in $old.PSObject.Properties) { $cfg[$prop.Name] = $prop.Value }
 }
 $engine = Join-Path $PackageDir "runtime\llama-server.exe"
 $vendor = Join-Path $PackageDir "runtime\vendor"
@@ -269,7 +314,7 @@ if ($ModelPath) {
 $cfg.prompts = (Join-Path $PackageDir "prompts")
 New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
 $encoding = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), $encoding)
+[System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 32), $encoding)
 Write-Output "已写入 $cfgPath"
 Write-Output "  engine : $($cfg.engine)"
 Write-Output "  vendor : $($cfg.vendor)"
@@ -287,16 +332,21 @@ $runtimeNote = if ($runtimeBundled) { "$runtimeEngineRel + $runtimeVendorRel" } 
 $readme = @"
 # ReadingAssistant $Version 便携包
 
-- 解压/复制整个目录到本地磁盘后运行 `ReadingAssistant.exe`。
-- 首次使用请阅读 `docs\user-manual.md`，离线验收步骤见 `docs\offline-acceptance.md`，发布说明与已知限制见 `docs\release.md`。
+- 解压整个目录到本地磁盘，运行 ReadingAssistant.exe。
+- 选中文字或把指针移到图片上的英文，按 Ctrl+Alt+Q 取词。点击结果左上角的词头或 OCR 纠错，Enter 重查，Esc 取消编辑。
+- 按 Ctrl+M 打开迷你查词，点「框选识别」，拖动圈出英文，核对后按 Enter。实际按键以设置页为准。
+- 用 samples\reading-scanned.pdf 中的两个 duck 试试按语境查词，也可在 samples\reading-scanned-page.png 上框选 for granted。
+- 首次使用请阅读 docs\user-manual.md，离线验收步骤见 docs\offline-acceptance.md，发布说明与已知限制见 docs\release.md。
 - 随包运行时：$runtimeNote
 - 随包语音：$piperNote
+- 随包英文 OCR（Tesseract）：$ocrBundled
 - 随包模型：$modelNote
-- 若使用包内运行时/模型，运行 `powershell -ExecutionPolicy Bypass -File .\configure.ps1 -ModelPath <GGUF路径>` 写入 `%APPDATA%\ReadingAssistant\config.json`（未随包模型时保留现有模型路径）。
-- 校验文件完整性：`powershell -ExecutionPolicy Bypass -File .\verify.ps1` 或对照 `SHA256SUMS.txt`。
-- 提示词模板在 `prompts\`，不要删除；样本在 `samples\`。
+- 若使用包内运行时/模型，运行 powershell -ExecutionPolicy Bypass -File .\configure.ps1 -ModelPath <GGUF路径> 写入 %APPDATA%\ReadingAssistant\config.json（未随包模型时保留现有模型路径）。
+- 校验文件完整性：powershell -ExecutionPolicy Bypass -File .\verify.ps1 或对照 SHA256SUMS.txt。
+- 提示词模板在 prompts\，请保留。样本在 samples\。
 "@
 [System.IO.File]::WriteAllText((Join-Path $stage "README.txt"), $readme, $encoding)
+[System.IO.File]::WriteAllText((Join-Path $stage "README.md"), $readme, $encoding)
 
 $verifyScript = @'
 $ErrorActionPreference = "Stop"
@@ -334,6 +384,7 @@ $manifest = [ordered]@{
     builtAt = $buildDate
     runtimeBundled = $runtimeBundled
     piperBundled = $piperBundled
+    ocrBundled = $ocrBundled
     modelBundled = $modelBundled
     model = $modelNote
     files = $manifestFiles
@@ -341,18 +392,26 @@ $manifest = [ordered]@{
 [System.IO.File]::WriteAllText((Join-Path $stage "manifest.json"), ($manifest | ConvertTo-Json -Depth 6), $encoding)
 $sumLines = foreach ($key in $manifestFiles.Keys) { "$($manifestFiles[$key].sha256)  $key" }
 [System.IO.File]::WriteAllText((Join-Path $stage "SHA256SUMS.txt"), (($sumLines -join "`n") + "`n"), $encoding)
-# manifest.json 与 SHA256SUMS.txt 生成后重新计算它们自身的校验和（附在 .sha256 旁文件或 zip 时使用）。
 $totalBytes = (Get-ChildItem -LiteralPath $stage -Recurse -File | Measure-Object Length -Sum).Sum
-Write-Output "打包完成：$stage"
-Write-Output "  文件数 $($manifestFiles.Count)，总大小 $([math]::Round($totalBytes / 1MB, 1)) MB；运行时随包=$runtimeBundled，语音随包=$piperBundled，模型随包=$modelBundled"
 Verify-Package $stage
-
 if ($Zip) {
-    $zipPath = Join-Path $outRoot "$packageName.zip"
-    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
-    $zipHash = Get-Sha256 $zipPath
-    [System.IO.File]::WriteAllText("$zipPath.sha256", "$zipHash  $packageName.zip`n", $encoding)
+    $newZip = "$stage.zip"
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $newZip -CompressionLevel Optimal
+    $zipHash = Get-Sha256 $newZip
+    [System.IO.File]::WriteAllText("$newZip.sha256", "$zipHash  $packageName.zip`n", $encoding)
+}
+
+# 生成并校验新包后才替换原输出，构建或压缩中途失败时原包仍可用。
+if (Test-Path -LiteralPath $destination) {
+    Assert-ReplaceablePackage $destination
+    Remove-Item -LiteralPath $destination -Recurse -Force
+}
+Move-Item -LiteralPath $stage -Destination $destination
+Write-Output "打包完成：$destination"
+Write-Output "  文件数 $($manifestFiles.Count)，总大小 $([math]::Round($totalBytes / 1MB, 1)) MB，运行时随包=$runtimeBundled，语音随包=$piperBundled，英文 OCR 随包=$ocrBundled，模型随包=$modelBundled"
+if ($Zip) {
+    Move-Item -LiteralPath $newZip -Destination $zipPath -Force
+    Move-Item -LiteralPath "$newZip.sha256" -Destination "$zipPath.sha256" -Force
     Write-Output "ZIP：$zipPath"
     Write-Output "SHA-256：$zipHash"
 }

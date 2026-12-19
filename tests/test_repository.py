@@ -1,6 +1,10 @@
+import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -15,6 +19,96 @@ class RepositoryTests(unittest.TestCase):
         baseline = (ROOT / "docs/产品需求与实施指南.md").read_text(encoding="utf-8")
         self.assertIn("### 11.1", baseline)
         self.assertIn("## 12.", baseline)
+
+    def test_ocr_distribution(self):
+        script = (ROOT / "scripts/package.ps1").read_text(encoding="utf-8")
+        for required in (r"runtime\tesseract", "tesseract.exe", "LICENSE-tesseract.txt",
+                         r"tessdata\eng.traineddata", r"tessdata\configs\tsv",
+                         "reading-scanned.pdf", "reading-scanned-page.png",
+                         "框选识别", "ocrBundled = $ocrBundled"):
+            self.assertIn(required, script)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell configuration helper")
+    def test_configure_preserves_lookup_preferences(self):
+        package = (ROOT / "scripts/package.ps1").read_text(encoding="utf-8")
+        body = package.split("$configureScript = @'\n", 1)[1].split("\n'@", 1)[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "runtime/vendor").mkdir(parents=True)
+            (root / "runtime/llama-server.exe").touch()
+            (root / "prompts").mkdir()
+            model = root / "示例.gguf"
+            model.touch()
+            helper = root / "configure.ps1"
+            helper.write_text(body, encoding="utf-8-sig")
+            cfg = root / "ReadingAssistant/config.json"
+            cfg.parent.mkdir()
+            original = {"miniHotkey": "", "hotkey": "ctrl+f10", "miniWidth": 410,
+                        "readAloud": "click", "silentStart": False, "model": str(model),
+                        "extra": {"settings": {"flags": ["a", "b"]}}}
+            cfg.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+
+            def configure():
+                return subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     str(helper), "-ModelPath", str(model)], cwd=root,
+                    env=dict(os.environ, APPDATA=temp, LOCALAPPDATA=temp),
+                    creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=15)
+
+            result = configure()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            current = json.loads(cfg.read_text(encoding="utf-8-sig"))
+            for key, value in original.items():
+                self.assertEqual(current.get(key), value, key)
+            self.assertEqual(current["engine"], str(root / "runtime/llama-server.exe"))
+            cfg.write_text("{bad", encoding="utf-8")
+            self.assertNotEqual(configure().returncode, 0)
+            self.assertEqual(cfg.read_bytes(), b"{bad")
+
+    @unittest.skipUnless(os.name == "nt", "Windows portable package")
+    def test_offline_ocr_package_and_safe_replace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("scripts/package.ps1", "CMakeLists.txt", "THIRD-PARTY-NOTICES.md",
+                         "tests/fixtures/reading.html", "tests/fixtures/dictionary-sample.json",
+                         "tests/fixtures/compat/reading-scanned.pdf",
+                         "tests/fixtures/compat/reading-scanned-page.png"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            for name in ("docs", "prompts"):
+                (root / name).mkdir()
+                for item in (ROOT / name).glob("*"):
+                    if item.is_file():
+                        shutil.copyfile(item, root / name / item.name)
+            for name in ("build/Release/ReadingAssistant.exe", "build/Release/ReaderAsk.exe",
+                         "build/Release/ReaderProbe.exe", "runtime/tesseract/tesseract.exe",
+                         "runtime/tesseract/LICENSE-tesseract.txt", "runtime/tesseract/required.dll",
+                         "runtime/tesseract/tessdata/eng.traineddata",
+                         "runtime/tesseract/tessdata/configs/tsv", "runtime/tesseract/ignore.png"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(b"fixture")
+
+            def package():
+                return subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     str(root / "scripts/package.ps1"), "-SkipBuild", "-SkipRuntime"],
+                    cwd=root, creationflags=subprocess.CREATE_NO_WINDOW,
+                    capture_output=True, timeout=40)
+
+            result = package()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            stage, = (root / "dist").iterdir()
+            manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8-sig"))
+            self.assertTrue(manifest["ocrBundled"])
+            self.assertFalse(manifest["runtimeBundled"])
+            self.assertIn("runtime/tesseract/required.dll", manifest["files"])
+            self.assertIn("samples/reading-scanned-page.png", manifest["files"])
+            self.assertIn("samples/reading-scanned.pdf", manifest["files"])
+            self.assertFalse((stage / "runtime/tesseract/ignore.png").exists())
+            extra = stage / "my-reading.txt"
+            extra.write_bytes(b"keep")
+            self.assertNotEqual(package().returncode, 0)
+            self.assertEqual(extra.read_bytes(), b"keep")
 
     def test_handoff_navigation(self):
         for name in ("README.md", "AGENTS.md"):

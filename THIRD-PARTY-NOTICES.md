@@ -27,7 +27,7 @@
 | Tesseract OCR（Windows x64） | [UB Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) 5.4.0.20240606 构建（上游 [tesseract-ocr](https://github.com/tesseract-ocr/tesseract)） | Apache-2.0 | 仅在本地 `runtime\tesseract\` 放置（`tesseract.exe`、同目录依赖 DLL、`tessdata\eng.traineddata`），不进入 Git 仓库；随包分发时保留本说明与 `LICENSE-tesseract.txt`。 |
 | tessdata_fast 英文模型（`eng.traineddata`） | [tesseract-ocr/tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) `eng.traineddata` | Apache-2.0 | 4,113,088 B；SHA-256 `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2`。只用英文模型，不装中文包。 |
 
-OCR 仅在 UI Automation 取不到文字时由用户按键触发，用时启动子进程、识别完即退出；临时截图在识别完成后立即删除，日志不记录识别文字。
+按取词键且 UI Automation 取不到文字，或用户主动框选英文时，助手按需启动本地 OCR 子进程。图像通过内存传递，不写临时截图，日志不记录识别文字。
 
 ## 语音合成引擎（可选组件，默认随便携包）
 
