@@ -2,7 +2,9 @@
 #include "capture/automation.h"
 #include "core/selection.h"
 #include <windows.h>
+#include <atomic>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,8 +18,6 @@ inline constexpr int kOcrEdgeSlack = 6;      // 目标词矩形外的容差（�
 inline constexpr int kOcrCenterSlack = 20;   // 目标词中心距离的容差（像素）
 inline constexpr double kOcrMinConfidence = 40.0; // 低于它的目标词不查询，退回手动输入
 inline constexpr int kOcrTimeoutMs = 8000;   // 识别子进程的总超时
-inline constexpr int kOcrBmpHeaderBytes = 54; // BITMAPFILEHEADER(14) + BITMAPINFOHEADER(40)
-
 // Tesseract 运行时位置；找不到时两者都是空字符串。
 struct TesseractPaths {
     std::wstring exe;
@@ -38,13 +38,10 @@ struct OcrCrop {
 };
 OcrCrop ocrCropAround(POINT point);
 
-// --- 24 位 BMP 读写（纯函数便于单测；位图按 BMP 的 bottom-up 顺序存放）---
-// 每行字节数：像素数据后补零到 4 字节对齐。
+// 24-bit bottom-up DIB → in-memory PNG. The calling thread must initialize COM.
 size_t bmpStride(int width);
-// 写 54 字节的 BMP 文件头 + 信息头；height 为正数表示 bottom-up。
-void bmpHeader(unsigned char* header, int width, int height, size_t stride);
-// 把一段 24 位 BGR 位图写成标准 BMP 文件；失败不留半截文件。
-bool writeBmp(const std::wstring& path, const void* bits, int width, int height, size_t stride);
+std::vector<unsigned char> encodeOcrPng(std::span<const unsigned char> bits, int width,
+                                         int height, size_t stride);
 // 抽样检查“全黑/无内容”：找得到任何一个亮像素就返回 false。
 bool bmpIsBlack(const void* bits, int width, int height, size_t stride);
 
@@ -88,16 +85,33 @@ struct OcrInfo {
     bool engineFound{};
     bool timedOut{};
     bool doubled{};
+    bool cancelled{};
     unsigned long exitCode{};
     size_t words{};
-    long long captureMs{-1};   // 截屏 + 写临时 BMP
+    long long captureMs{-1};   // 截屏与内存编码
     long long recognizeMs{-1}; // 子进程 + 解析
 };
 
+struct OcrFrame {
+    std::vector<unsigned char> bits; // bottom-up 24-bit BGR screen pixels
+    int width{}, height{};
+    size_t stride{};
+    bool valid() const {
+        return width > 0 && height > 0 && width <= 4096 && height <= 4096 &&
+               stride == bmpStride(width) && bits.size() == stride * size_t(height);
+    }
+};
+// Same preprocessing and hit testing for live screen capture and offline review fixtures.
+OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, POINT point, POINT origin,
+                                OcrInfo* diagnostics = nullptr, const std::atomic<bool>* cancel = nullptr);
+
 // 在指针处截屏并识别指针下的单词，构造与悬停取词同样的 Capture（hover = true，让 controller
-// 现有的短语扩展也能作用在 OCR 结果上）。任何失败都返回带 issue 的 Capture；临时文件与子进程
-// 在所有路径上都会被清理。找不到 Tesseract 时直接返回 Unsupported。
-Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics = nullptr);
+// 现有的短语扩展也能作用在 OCR 结果上）。截屏仅通过匿名管道传入子进程，不写磁盘。
+Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics = nullptr,
+                     const std::atomic<bool>* cancel = nullptr);
+OcrScanResult recognizeImageBytes(std::span<const unsigned char> image, POINT cursor, POINT origin,
+                                 OcrInfo* diagnostics = nullptr,
+                                 const std::atomic<bool>* cancel = nullptr);
 
 // 对一张现成的图片跑同一遍识别（不截屏）：给冒烟测试和“已经拿到图”的场景用。
 // 找不到 Tesseract 时 ok = false、issue = Unsupported。

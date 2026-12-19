@@ -205,7 +205,7 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 | 其他文本编辑器 / 原生阅读器 | TXT / 其他 | — | 未测试 | 无 TextPattern 时走「无法读取选区」与手动入口 |
 | 悬停取词（Edge 159 / Chrome 159 网页） | 指针停在单词 / 空白 / 输入框 / 密码框 / 图片；有选区时指针在别处 | UIA RangeFromPoint（无选区回退） | 已验证：冷启动首次由 150 ms 重试兜底；有选区优先；密码框拦截；空白/图片不取词 | 独立测试配置 2026-12-16 晚：Edge/Chrome 6 场景全过；Rodel 未测；见「悬停取词边界与冷启动重试」 |
 | 悬停取词（Word 16.0 / Firefox 162 网页） | 指针停在 granted / 选区 trying 指针 granted / 空白；Firefox 另测输入框/密码框 | UIA RangeFromPoint | 部分验证：Word 正常；Firefox 单词悬停可取但语境为整页文本 | Word 未选区取 granted（85.75 ms，verified=true）、选区优先、空白空；Firefox 输入框悬停返回 issue=1（不取词）、密码框 issue=3、整页上下文为限制；见「悬停取词边界与冷启动重试」 |
-| 扫描 PDF（reading-scanned.pdf） | 整页图片 PDF | OCR（待第 3 步） | 未测试 | 夹具已备，按 ocr-support-plan 实施后再测 |
+| 扫描 PDF（reading-scanned.pdf） | 整页图片 PDF | 本地英文 OCR | Chrome 125% 已测 | 两处 duck、granted、trying 命中，见 2026-12-19 记录 |
 | 多显示器 / 混合 DPI | 任意 | — | 未测试（需负责人手动） | 本机仅单屏 1920×1080 100%；不改系统缩放；浮窗定位夹取逻辑未做真实多屏回归 |
 | 真实键盘热键 | 全局 `Ctrl+Alt+Q` 及设置窗口改键 | RegisterHotKey | 未验证（设置窗口单元测试通过） | 本机合成键事件不进入前台窗口，真实按键需人工确认；见 decisions.md |
 
@@ -222,3 +222,16 @@ Chrome 159.0.8154.59，独立配置 `build\chrome-compat`，打开 `tests/fixtur
 | 带干扰线的位图 | persistent | 识别为 persist@nt，先停在确认态，改词后才查询 |
 
 使用助手测试实例向真实前台窗口发起和取词键相同的请求。网页、原生选区读取前后剪贴板序号一致。表内耗时是本机单次取词，不含推理。
+
+## 2026-12-19 Chrome 扫描 PDF
+
+用 Chrome 独立测试配置、启用无障碍树打开 `tests/fixtures/compat/reading-scanned.pdf#zoom=125`。确认指针处属于测试窗口后，用测试消息走同一取词入口。四次剪贴板序号都不变。真实本地模型得到以下结果。
+
+| 目标 | 预期与实际 | 首轮 OCR 耗时 |
+| --- | --- | --- |
+| She saw him **duck** as a duck flew past. | 第一处为动词「低头」，命中 | 344 ms |
+| She saw him duck as a **duck** flew past. | 第二处为名词「鸭子」，命中 | 636 ms |
+| He took her silence for **granted**. | 「视为理所当然」，命中 | 388 ms |
+| She found his attitude rather **trying**. | 「令人厌烦的」，命中 | 325 ms |
+
+本轮刻意不装词典，核对实际指向的单词。装有匹配的短语词典时 granted 可能扩成 for granted。各次 OCR 计时独立于 UIA 与模型首字。

@@ -109,6 +109,10 @@ int main() {
 
     // 悬停取词边界: only a Chromium cold start gets one short retry; every other app keeps
     // its first result, and usable/blocked results are never retried.
+    CHECK(!shouldRetryHover(Issue::Empty, true, true));
+    CHECK(!shouldRetryHover(Issue::Unsupported, true, true));
+    CHECK(!shouldRetryHover(Issue::Protected, true, true));
+    CHECK(shouldRetryHover(Issue::Switched, true, true));
     CHECK(shouldRetryHover(Issue::Empty, true));
     CHECK(shouldRetryHover(Issue::Unsupported, true));
     CHECK(shouldRetryHover(Issue::Switched, true));

@@ -2,9 +2,9 @@
 #include "capture/ocr.h"
 #include "core/selection.h"
 #include <windows.h>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -41,16 +41,17 @@ bool isFile(const std::wstring& path) {
     const DWORD attr = GetFileAttributesW(path.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
-unsigned read16(const std::vector<unsigned char>& data, size_t at) {
-    return unsigned(data[at]) | (unsigned(data[at + 1]) << 8);
-}
-unsigned read32(const std::vector<unsigned char>& data, size_t at) {
-    return unsigned(data[at]) | (unsigned(data[at + 1]) << 8) | (unsigned(data[at + 2]) << 16) |
-           (unsigned(data[at + 3]) << 24);
-}
 } // namespace
 
-int main() {
+int runOcrReview();
+
+int main(int argc, char** argv) {
+    CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
+    if (argc == 2 && std::string_view(argv[1]) == "--review") {
+        const int result = runOcrReview();
+        CoUninitialize();
+        return result;
+    }
     // --- TSV 解析：阅读顺序、词间空格、行间换行 ---
     // 故意把 block 2 写在 block 1 前面，解析结果必须按 (block, paragraph, line) 排序。
     const std::wstring outOfOrder = std::wstring(kHeader) + summary(1, 0, 0, 0) +
@@ -195,7 +196,7 @@ int main() {
         CHECK(parseTsv(overlap, {120, 20}, {0, 0}).targetText == L"inner");  // 只有 inner 覆盖到这里
     }
 
-    // --- BMP：行对齐与文件头 ---
+    // --- DIB 行对齐与内存 PNG 编解码 ---
     CHECK(bmpStride(1) == 4);
     CHECK(bmpStride(3) == 12);
     CHECK(bmpStride(4) == 12);
@@ -203,56 +204,39 @@ int main() {
     CHECK(bmpStride(900) == 2700);
     CHECK(bmpStride(0) == 0 && bmpStride(-1) == 0);
     {
-        // 3 像素宽 → 每行 9 字节补到 12；2 行 → 数据 24 字节，文件 54 + 24 = 78。
-        unsigned char header[kOcrBmpHeaderBytes]{};
-        bmpHeader(header, 3, 2, bmpStride(3));
-        CHECK(header[0] == 'B' && header[1] == 'M');
-        CHECK(header[2] == 78 && header[3] == 0 && header[4] == 0 && header[5] == 0); // 文件长度
-        CHECK(header[10] == 54);            // 像素数据偏移
-        CHECK(header[14] == 40);            // BITMAPINFOHEADER 长度
-        CHECK(header[18] == 3);             // 宽
-        CHECK(header[22] == 2);             // 高（正数 = bottom-up）
-        CHECK(header[26] == 1 && header[28] == 24); // 平面数 / 位深
-        CHECK(header[30] == 0);             // BI_RGB
-        CHECK(header[34] == 24);            // 图像数据长度
-        static_assert(kOcrBmpHeaderBytes == 54);
-    }
-    {
-        // 真的写一个文件，把长度和头部读回来核对。
-        wchar_t temp[MAX_PATH]{};
-        CHECK(GetTempPathW(MAX_PATH, temp) < MAX_PATH);
-        const std::wstring path = std::wstring(temp) + L"ocr-test-" +
-                                  std::to_wstring(GetCurrentProcessId()) + L".bmp";
+        // Use an odd width and three distinct rows. A vertically inverted screenshot
+        // would pick the wrong line even if Tesseract decoded every letter correctly.
+        using Microsoft::WRL::ComPtr;
         const int width = 5, height = 3;
-        const size_t stride = bmpStride(width); // 16
-        std::vector<unsigned char> pixels(stride * size_t(height), 0);
-        for (int y = 0; y < height; ++y)
-            for (int x = 0; x < width; ++x) pixels[size_t(y) * stride + size_t(x) * 3] = 200;
-        CHECK(writeBmp(path, pixels.data(), width, height, stride));
-        std::ifstream file(path, std::ios::binary);
-        CHECK(file.good());
-        std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)),
-                                        std::istreambuf_iterator<char>());
-        file.close();
-        CHECK(data.size() == 54 + stride * size_t(height));
-        CHECK(data[0] == 'B' && data[1] == 'M');
-        CHECK(read32(data, 2) == data.size());
-        CHECK(read32(data, 10) == 54);
-        CHECK(read32(data, 18) == unsigned(width));
-        CHECK(read32(data, 22) == unsigned(height));
-        CHECK(read16(data, 28) == 24);
-        CHECK(read32(data, 34) == stride * size_t(height));
-        CHECK(data[54] == 200); // 第一行第一列的像素
-        // 行尾的补零留在原位，行与行的 4 字节对齐不被破坏。
-        CHECK(data[54 + 15] == 0);
-        CHECK(data[54 + 16] == 200);
-        DeleteFileW(path.c_str());
-        // 步长与宽度不匹配时拒绝写，不留半截文件。
-        CHECK(!writeBmp(path, pixels.data(), width, height, stride + 4));
-        CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
-        CHECK(!writeBmp(L"", pixels.data(), width, height, stride));
-        CHECK(!writeBmp(path, nullptr, width, height, stride));
-        CHECK(!writeBmp(path, pixels.data(), 0, height, stride));
+        const size_t stride = bmpStride(width);
+        std::vector<unsigned char> pixels(stride * height, 0);
+        pixels[0] = 200;
+        pixels[stride + 1] = 150;
+        pixels[2*stride + 2] = 90;
+        auto png = encodeOcrPng(pixels, width, height, stride);
+        const unsigned char signature[]{137,80,78,71,13,10,26,10};
+        CHECK(png.size() > 20 && std::equal(std::begin(signature), std::end(signature), png.begin()));
+        CHECK(encodeOcrPng(pixels, width, height, stride + 4).empty());
+        CHECK(encodeOcrPng(pixels, 0, height, stride).empty());
+        CHECK(encodeOcrPng(pixels, width, height + 1, stride).empty());
+        CHECK(encodeOcrPng({}, width, height, stride).empty());
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(&factory))));
+        CHECK(SUCCEEDED(factory->CreateStream(&stream)));
+        CHECK(SUCCEEDED(stream->InitializeFromMemory(png.data(), DWORD(png.size()))));
+        CHECK(SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
+                                                         WICDecodeMetadataCacheOnLoad, &decoder)));
+        CHECK(SUCCEEDED(decoder->GetFrame(0, &frame)));
+        UINT w{}, h{};
+        CHECK(SUCCEEDED(frame->GetSize(&w, &h)) && w == width && h == height);
+        std::vector<unsigned char> decoded(pixels.size());
+        CHECK(SUCCEEDED(frame->CopyPixels(nullptr, UINT(stride), UINT(decoded.size()), decoded.data())));
+        CHECK(decoded[2] == 90 && decoded[stride + 1] == 150 && decoded[2*stride] == 200);
+        CHECK(decoded[0] == 0 && decoded[2*stride + 2] == 0);
     }
 
     // --- 全黑检测 ---
@@ -296,6 +280,13 @@ int main() {
 
     // --- Tesseract 路径与运行时 ---
     {
+        OcrFrame incomplete{{1,2,3}, 2, 1, 8};
+        CHECK(!incomplete.valid());
+        const TesseractPaths sentinel{L"missing.exe", L"missing"};
+        CHECK(recognizeOcrFrame(sentinel, incomplete, {}, {}).issue == Issue::Unsupported);
+        OcrFrame blank{{255,255,255,0,255,255,255,0}, 1, 2, 4};
+        CHECK(blank.valid());
+        CHECK(recognizeOcrFrame(sentinel, blank, {}, {}).issue == Issue::Empty);
         // 没有前台窗口时直接切换窗口失败，不去截屏。
         CHECK(captureOcrAt(nullptr, {0, 0}).selection.issue == Issue::Switched);
         const TesseractPaths paths = resolveTesseract();
@@ -358,9 +349,25 @@ int main() {
             CHECK(located.snapshot.level != Level::None);
             CHECK(located.snapshot.context.find(L"He took her silence for granted.") != Text::npos);
             CHECK(located.snapshot.mode == Mode::Word);
+            // A previous request can be superseded before launch or mid-transfer.
+            std::vector<unsigned char> bytes(3 * 1024 * 1024, 7);
+            std::atomic<bool> cancel{true};
+            CHECK(recognizeImageBytes(bytes, center, {}, &info, &cancel).issue == Issue::Switched);
+            CHECK(info.cancelled && !info.timedOut && info.words == 0);
+            cancel = false;
+            std::thread next([&] { Sleep(25); cancel = true; });
+            const auto interrupted = recognizeImageBytes(bytes, center, {}, &info, &cancel);
+            next.join();
+            CHECK(!interrupted.ok && interrupted.issue == Issue::Switched);
+            CHECK(info.cancelled && !info.timedOut && info.recognizeMs < kOcrTimeoutMs);
+            CHECK(!recognizeImageBytes({}, center, {}, &info).ok);
+            CHECK(!info.cancelled);
+            CHECK(!recognizeImageBytes(std::span(bytes).first(16), center, {}, &info).ok);
+            CHECK(!info.timedOut);
         }
     }
 
+    CoUninitialize();
     std::cout << checks << " ocr checks passed\n";
     return 0;
 }

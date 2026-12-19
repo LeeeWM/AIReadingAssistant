@@ -36,7 +36,8 @@ struct Capture {
 };
 // Call on a worker initialized with COINIT_MULTITHREADED.
 // capture() is the 取词 entry: a selection wins, otherwise the word under the pointer.
-Capture capture(HWND source, CaptureInfo* diagnostics = nullptr, const POINT* at = nullptr);
+Capture capture(HWND source, CaptureInfo* diagnostics = nullptr, const POINT* at = nullptr,
+                bool recentOcr = false);
 // 迷你查词 划词带入: the current selection only. No pointer fallback and no OCR — an empty
 // selection, an unsupported window or a protected field all simply answer Issue::Empty /
 // Unsupported, and the mini input row stays empty.

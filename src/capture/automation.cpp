@@ -459,12 +459,13 @@ bool unsafeDocument(const CaptureInfo& info) {
     return info.pdf || (info.focused == UIA_GroupControlTypeId && info.provider == UIA_DocumentControlTypeId);
 }
 
-bool shouldRetryHover(Issue issue, bool chromiumSource) {
+bool shouldRetryHover(Issue issue, bool chromiumSource, bool recentOcr) {
+    if (recentOcr && issue != Issue::Switched) return false;
     if (!chromiumSource) return false;
     return issue == Issue::Empty || issue == Issue::Unsupported || issue == Issue::Switched;
 }
 
-Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics) {
+Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics, bool recentOcr) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
@@ -480,7 +481,7 @@ Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics) {
     wchar_t cls[64]{};
     const bool chromium = GetClassNameW(source, cls, 64) > 0 &&
                           std::wstring_view(cls) == L"Chrome_WidgetWin_1";
-    if (shouldRetryHover(result.selection.issue, chromium)) {
+    if (shouldRetryHover(result.selection.issue, chromium, recentOcr)) {
         // One short retry only (no timer, no background polling): gives Chromium time to finish
         // building the accessibility tree after the first UIA call; the pointer never moved.
         Sleep(150);
@@ -511,7 +512,8 @@ Capture captureHover(HWND source, CaptureInfo* diagnostics) {
 namespace {
 // One implementation behind capture() and captureSelection(): the selection read is the same,
 // only the "no selection → read the word under the pointer" fallback is optional.
-Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback, const POINT* at = nullptr) {
+Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback,
+                    const POINT* at = nullptr, bool recentOcr = false) {
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
     ComPtr<IUIAutomation> automation;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
@@ -532,7 +534,7 @@ Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback, c
         POINT point = at ? *at : POINT{};
         if (at || GetCursorPos(&point)) {
             CaptureInfo hoverInfo;
-            auto hover = captureHoverAt(source, point, &hoverInfo);
+            auto hover = captureHoverAt(source, point, &hoverInfo, recentOcr);
             if (hover.selection.issue == Issue::Ok ||
                 hover.selection.issue == Issue::Protected ||
                 hover.selection.issue == Issue::UntrustedDocument ||
@@ -551,8 +553,8 @@ Capture captureWith(HWND source, CaptureInfo* diagnostics, bool hoverFallback, c
 }
 } // namespace
 
-Capture capture(HWND source, CaptureInfo* diagnostics, const POINT* at) {
-    return captureWith(source, diagnostics, true, at);
+Capture capture(HWND source, CaptureInfo* diagnostics, const POINT* at, bool recentOcr) {
+    return captureWith(source, diagnostics, true, at, recentOcr);
 }
 
 Capture captureSelection(HWND source, CaptureInfo* diagnostics) {

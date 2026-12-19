@@ -558,3 +558,11 @@
 - 图片。构造 `Her persistent efforts finally paid off.`、单独 `Persistent`、同句 9 px 小字与白图。初轮优化后 OCR 分别为 118、106、139、6 ms。白图旧版单次 107 ms，新版直接跳过引擎。这里只记录各次 OCR，不含 UIA 和推理，不能当作整体加速比例。点 OCR 词头改成 consistent，收藏中原句为 `Her consistent efforts finally paid off.`。干扰图读成 persist@nt 时输入框已全选，确认前没有请求，改正后只查询一次。
 - 三入口。浮窗「贡献 → Persistent」、迷你「新柏拉图主义 → trying」、主界面「坚持 → charge」。模型出现「贡献：contribution」的首行，旧逻辑漏掉词典和读音，现只接受与查询完全相同的首行标签作为补充。复测 SQLite 中六个收藏依次为 contribution、Persistent、Neoplatonism、trying、persist、charge，均带音标。按词和口音核对六个实际生成的 WAV，时长 0.76 至 1.30 秒。未进行真人听感评价。无语境的 trying 只作多义词查询，语境义单独用网页复核。
 - 验证。Release 构建和 CTest 14/14，通过 `python -m unittest discover -s tests` 79 项与 `python scripts/lookup_smoke.py --shots build/lookup-review`。一度遇到测试场景共用上次展开状态、窗口创建早于其输入控件以及输入框先隐藏后才收到结果的时序、README 另有改写使三项导航检查失败。已隔离场景、等待真实请求、补充入口和维护说明。未覆盖实体键盘与微软拼音的组合输入、混合 DPI 双屏。
+
+## 2026-12-19 内存 OCR、连续取词和扫描 PDF
+
+- 本机同一张构造图上，Tesseract 直接从标准输入接收 BMP 的两组四次中位数为 261 和 259 ms，同时写好的 BMP 文件为 182.5 和 167.5 ms。改传内存 PNG 后四次中位数 165 ms，读取相同 PNG 文件为 167 ms。这是传图与子进程的小样本对照，不包括编码，不能推算整个应用加速幅度。
+- 真实位图窗口再次跑 26 px 句、独立词、9 px 小字和纯白，OCR 分别为 133、125、152、6 ms。前三项命中，纯白转到手动输入。未生成临时截图目录，取消前和传图中的进程中断均有回归用例。见[识别、修改和收藏后原句](design-brief/round6.md)。
+- Chrome 125% 扫描 PDF 逐次指向两处 duck、granted、trying，词头和语境义均已复核。最初测试窗口被其他窗口遮挡，检查未通过便停止，没有读取覆盖窗口上的内容。重新核实测试进程、前台和指针位置并等待 PDF 渲染后再测。[输入和实际结果](compatibility.md)。
+- 在同一页上复测连续取词。首轮 UIA 分别为 482、372、369、319 ms。为刚命中过 OCR 的同一窗口减少额外等待后，UIA 为 423、43、103、65 ms，OCR 另计 298、240、303、310 ms。两轮各四次，不将差值外推到其他浏览器和机器。
+- `build/Release/ocr_tests.exe --review` 绘制 20 张不同样式的 persistent。19 次正确，1 次低分误读停在确认态，详见[OCR 实测](ocr-benchmark.md)。完整 Release 和 CTest 14/14 通过。未验证其他真实扫描件或 Edge 扫描 PDF。

@@ -118,6 +118,10 @@ private:
     // OCR 兜底: UIA 既没有选区也没读到悬停文字（扫描 PDF / 图片 / 白板）时，用指针周围的
     // 屏幕截图 + 本地 Tesseract 识别指针下的单词。普通失败转为可编辑候选，受保护或切换窗口时停止。
     void ocrFallback(HWND source, const POINT* point, Capture& capture_result);
+    bool recentOcr(HWND source) const;
+    // Worker only. Never cache an image or any recognized text.
+    HWND lastOcrWindow_{};
+    std::chrono::steady_clock::time_point lastOcrTime_{};
     // Dictionaries are opened the first time a hover needs them; the worker owns them alone.
     struct HoverDictionary;
     std::unique_ptr<HoverDictionary> hoverDictionary_;

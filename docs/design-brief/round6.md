@@ -19,3 +19,11 @@ Windows 原生窗口，深色主题，100% 缩放。两次都用测试场景 13�
 | ![原位输入](images/round6/editing.png) | ![待确认的候选](images/round6/uncertain.png) | ![空白图片提示](images/round6/no-text.png) |
 
 用 `python scripts/lookup_smoke.py --shots build/lookup-review` 可重现前三组修改后的界面和就地编辑。最后两张来自本地引擎的构造图片实测。
+
+## 识别出的词如何修正
+
+在英文图片 `Her persistent efforts finally paid off.` 上按取词键，确认词头标明 OCR。点左上角，把 persistent 换成 consistent 后回车。在「查看原句」中核对目标已经替换。截图采用同一段构造文字和本地模型，无私人词典。
+
+| 指针取词 | 编辑时预览 | 重新查询并查看原句 |
+| --- | --- | --- |
+| ![图片识别](images/round6/ocr-result.png) | ![修改词头](images/round6/ocr-edit.png) | ![修正后](images/round6/ocr-corrected.png) |

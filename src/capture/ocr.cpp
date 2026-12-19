@@ -1,6 +1,8 @@
 #include "capture/ocr.h"
 #include <algorithm>
-#include <atomic>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <fstream>
 #include <chrono>
 #include <cstdint>
 #include <cwctype>
@@ -50,12 +52,6 @@ std::wstring cwdPath() {
     return (n && n < std::size(buffer)) ? std::wstring(buffer, n) : std::wstring{};
 }
 
-std::wstring absolutePath(const std::wstring& path) {
-    wchar_t buffer[1024]{};
-    const DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(buffer)), buffer, nullptr);
-    return (n && n < std::size(buffer)) ? std::wstring(buffer, n) : std::wstring{};
-}
-
 // 目录或 exe 路径都能接受；tessdata 目录必须存在，否则 Tesseract 什么都识别不了。
 TesseractPaths acceptTesseract(std::wstring candidate) {
     while (candidate.size() >= 2 && candidate.front() == L'"' && candidate.back() == L'"')
@@ -63,11 +59,11 @@ TesseractPaths acceptTesseract(std::wstring candidate) {
     if (candidate.empty()) return {};
     if (isDirectory(candidate)) {
         candidate = joinPath(candidate, L"tesseract.exe");
-    } else if (!isFile(candidate)) {
-        return {};
     }
+    if (!isFile(candidate)) return {};
     const std::wstring tessdata = joinPath(dirOf(candidate), L"tessdata");
-    if (!isDirectory(tessdata)) return {};
+    if (!isFile(joinPath(tessdata, L"eng.traineddata")) ||
+        !isFile(joinPath(tessdata, L"configs\\tsv"))) return {};
     return {candidate, tessdata};
 }
 
@@ -169,16 +165,9 @@ bool ownOverlay(HWND window) {
     return n > 0 && View(cls, size_t(n)) == kOverlayClass;
 }
 
-struct Frame {
-    std::vector<unsigned char> bits; // 24 位 BGR，bottom-up（正是 BMP 的存放顺序）
-    int width{}, height{};
-    size_t stride{};
-    bool valid() const { return width > 0 && height > 0 && !bits.empty(); }
-};
-
 // Bilinear 2x with pixel centres at quarter offsets, preserving BMP bottom-up order.
-Frame enlarge(const Frame& src) {
-    Frame dst;
+OcrFrame enlarge(const OcrFrame& src) {
+    OcrFrame dst;
     dst.width = 2 * src.width;
     dst.height = 2 * src.height;
     dst.stride = bmpStride(dst.width);
@@ -198,8 +187,8 @@ Frame enlarge(const Frame& src) {
     return dst;
 }
 
-Frame grabFrame(const RECT& rect) {
-    Frame frame;
+OcrFrame grabFrame(const RECT& rect) {
+    OcrFrame frame;
     const int width = int(rect.right - rect.left);
     const int height = int(rect.bottom - rect.top);
     // 只抓 kOcrCropWidth × kOcrCropHeight 这一小块；异常尺寸直接放弃，别去分配几十兆。
@@ -237,41 +226,6 @@ Frame grabFrame(const RECT& rect) {
     return frame;
 }
 
-// %LOCALAPPDATA%\ReadingAssistant\tmp\ocr-<pid>-<counter>.bmp，目录不存在则创建。
-std::wstring tempBmpPath() {
-    wchar_t buffer[1024]{};
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, DWORD(std::size(buffer)));
-    std::wstring base = (n && n < std::size(buffer)) ? std::wstring(buffer, n) : std::wstring{};
-    if (base.empty()) {
-        wchar_t temp[MAX_PATH]{};
-        const DWORD m = GetTempPathW(MAX_PATH, temp);
-        if (m && m < std::size(temp)) base.assign(temp, m);
-    }
-    if (base.empty()) return {};
-    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
-    const std::wstring dir = base + L"\\ReadingAssistant\\tmp";
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dir), ec);
-    if (!isDirectory(dir)) return {};
-    static std::atomic<unsigned> counter{0};
-    const unsigned seq = ++counter;
-    return dir + L"\\ocr-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-           std::to_wstring(seq) + L".bmp";
-}
-
-// 临时文件无论成功、失败还是超时都要删掉。
-struct TempFile {
-    std::wstring path;
-    TempFile() = default;
-    TempFile(const TempFile&) = delete;
-    TempFile& operator=(const TempFile&) = delete;
-    ~TempFile() { reset(); }
-    void reset() {
-        if (!path.empty()) DeleteFileW(path.c_str());
-        path.clear();
-    }
-};
-
 bool writeAll(HANDLE file, const void* data, size_t size) {
     const auto* at = static_cast<const unsigned char*>(data);
     while (size) {
@@ -284,91 +238,119 @@ bool writeAll(HANDLE file, const void* data, size_t size) {
     return true;
 }
 
+struct Handle {
+    HANDLE value{};
+    Handle() = default;
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    ~Handle() { reset(); }
+    void reset() {
+        if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        value = nullptr;
+    }
+};
+
 struct ProcessResult {
     bool started{};
     bool timeout{};
-    unsigned long exitCode{};
+    bool cancelled{};
+    unsigned long exitCode{1};
     std::string output;
 };
 
-// 启动 tesseract：CREATE_NO_WINDOW，stdout 走管道单独读，stderr/stdin 指向 NUL。
-// 总超时后 TerminateProcess 并等待退出，不留下孤儿进程；不经过 shell。
-ProcessResult runProcess(const std::wstring& exe, std::wstring command, const std::wstring& cwd,
-                         int timeoutMs) {
+// Only the local engine receives this image. Do not create screenshot files even on
+// failure. A separate writer keeps cancellation and timeout live when stdin is full.
+ProcessResult runProcess(const std::wstring& exe, std::wstring command,
+                         std::span<const unsigned char> png, const std::atomic<bool>* cancel) {
     ProcessResult result;
-    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE readEnd{}, writeEnd{};
-    if (!CreatePipe(&readEnd, &writeEnd, &inherit, 0)) return result;
-    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
-    const HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (nul == INVALID_HANDLE_VALUE) {
-        CloseHandle(readEnd);
-        CloseHandle(writeEnd);
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
         return result;
     }
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    Handle readEnd, writeEnd, input, sender, nul;
+    if (!CreatePipe(&readEnd.value, &writeEnd.value, &inherit, 0) ||
+        !SetHandleInformation(readEnd.value, HANDLE_FLAG_INHERIT, 0) ||
+        !CreatePipe(&input.value, &sender.value, &inherit, 0) ||
+        !SetHandleInformation(sender.value, HANDLE_FLAG_INHERIT, 0)) return result;
+    nul.value = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (nul.value == INVALID_HANDLE_VALUE) return result;
+
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     startup.wShowWindow = SW_HIDE;
-    startup.hStdInput = nul;
-    startup.hStdOutput = writeEnd;
-    startup.hStdError = nul;
+    startup.hStdInput = input.value;
+    startup.hStdOutput = writeEnd.value;
+    startup.hStdError = nul.value;
     PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW, nullptr, cwd.empty() ? nullptr : cwd.c_str(),
-                                        &startup, &process);
-    CloseHandle(writeEnd);
-    CloseHandle(nul);
-    if (!created) {
-        CloseHandle(readEnd);
-        return result;
-    }
-    result.started = true;
-
-    // stdout 由独立线程读空：子进程写满管道也不会卡在写调用上。
-    std::thread reader([&] {
-        char buffer[8192];
-        DWORD got{};
-        while (result.output.size() < (1u << 20) &&
-               ReadFile(readEnd, buffer, DWORD(std::size(buffer)), &got, nullptr) && got)
-            result.output.append(buffer, got);
-    });
-    const DWORD wait = WaitForSingleObject(process.hProcess,
-                                           DWORD(timeoutMs < 0 ? 0 : timeoutMs));
-    if (wait == WAIT_TIMEOUT) {
-        result.timeout = true;
-        TerminateProcess(process.hProcess, 1);
-        WaitForSingleObject(process.hProcess, 3000);
-    }
-    // 子进程已退出或被终止：管道写端没有别的持有者，读线程读到 EOF 后自己结束。
-    reader.join();
-    if (result.timeout) result.exitCode = 1;
-    else if (!GetExitCodeProcess(process.hProcess, &result.exitCode)) result.exitCode = 1;
+    const std::wstring cwd = dirOf(exe);
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                        nullptr, cwd.empty() ? nullptr : cwd.c_str(), &startup, &process)) return result;
+    Handle child;
+    child.value = process.hProcess;
     CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    CloseHandle(readEnd);
+    writeEnd.reset();
+    input.reset();
+    nul.reset();
+    result.started = true;
+    const auto start = Clock::now();
+    bool sent = false;
+    std::thread writer([&] {
+        sent = writeAll(sender.value, png.data(), png.size());
+        sender.reset(); // EOF lets Tesseract start decoding.
+    });
+    // Drain output during recognition and once more after exit, without blocking on
+    // unrelated processes that might have inherited a duplicate pipe handle.
+    const auto drain = [&] {
+        char buffer[8192];
+        DWORD waiting{}, got{};
+        while (PeekNamedPipe(readEnd.value, nullptr, 0, nullptr, &waiting, nullptr) && waiting) {
+            if (result.output.size() + waiting > (1u << 20)) return false;
+            if (!ReadFile(readEnd.value, buffer, std::min<DWORD>(sizeof(buffer), waiting),
+                          &got, nullptr) || !got) break;
+            result.output.append(buffer, got);
+        }
+        return true;
+    };
+    for (;;) {
+        const DWORD wait = WaitForSingleObject(child.value, 25);
+        result.cancelled = cancel && cancel->load();
+        result.timeout = wait == WAIT_TIMEOUT && elapsedMs(start) >= kOcrTimeoutMs;
+        if (wait == WAIT_FAILED || result.timeout || result.cancelled || !drain()) {
+            TerminateProcess(child.value, 1);
+            WaitForSingleObject(child.value, 3000);
+            break;
+        }
+        if (wait == WAIT_OBJECT_0) {
+            GetExitCodeProcess(child.value, &result.exitCode);
+            break;
+        }
+    }
+    if (result.cancelled || result.timeout || result.exitCode != 0)
+        CancelSynchronousIo(writer.native_handle());
+    writer.join();
+    if (!sent) result.exitCode = 1;
     return result;
 }
 
-// 让 Tesseract 读一张图片并解析 TSV：命令行固定 tsv / eng / psm 3 / oem 1。
-// 子进程起不来、超时、非零退出都折算成 issue，识别出来的文字不写进任何日志。
-OcrScanResult recognizeImage(const TesseractPaths& engine, const std::wstring& image,
-                             POINT cursor, POINT origin, OcrInfo* diagnostics, bool doubled = false) {
+OcrScanResult recognizeImage(const TesseractPaths& engine, std::span<const unsigned char> png,
+                             POINT cursor, POINT origin, OcrInfo* diagnostics, bool doubled,
+                             const std::atomic<bool>* cancel) {
     const auto start = Clock::now();
-    const std::wstring command = quote(engine.exe) + L" " + quote(image) +
-        L" stdout --tessdata-dir " + quote(engine.tessdata) + L" -l eng --psm 3 --oem 1 tsv";
-    const ProcessResult run = runProcess(engine.exe, command, dirOf(engine.exe), kOcrTimeoutMs);
+    const std::wstring command = quote(engine.exe) + L" stdin stdout --tessdata-dir " +
+        quote(engine.tessdata) + L" -l eng --psm 3 --oem 1 tsv";
+    const ProcessResult run = runProcess(engine.exe, command, png, cancel);
     if (diagnostics) {
         diagnostics->exitCode = run.exitCode;
         diagnostics->timedOut = run.timeout;
+        diagnostics->cancelled = run.cancelled;
     }
     OcrScanResult scan;
-    if (!run.started || run.timeout || run.exitCode != 0) {
-        scan.issue = !run.started ? Issue::Unsupported
-                   : run.timeout   ? Issue::Timeout
-                                   : Issue::Unsupported;
+    if (run.cancelled || !run.started || run.timeout || run.exitCode != 0) {
+        scan.issue = run.cancelled ? Issue::Switched
+                   : run.timeout ? Issue::Timeout : Issue::Unsupported;
         if (diagnostics) diagnostics->recognizeMs = elapsedMs(start);
         return scan;
     }
@@ -408,45 +390,38 @@ size_t bmpStride(int width) {
     return (size_t(width) * 3 + 3) & ~size_t(3);
 }
 
-void bmpHeader(unsigned char* header, int width, int height, size_t stride) {
-    if (!header) return;
-    const size_t body = stride * size_t(height > 0 ? height : 0);
-    const auto put = [&](size_t at, uint32_t value, int bytes) {
-        for (int i = 0; i < bytes; ++i)
-            header[at + size_t(i)] = static_cast<unsigned char>((value >> (8 * i)) & 0xFF);
-    };
-    put(0, 'B', 1);                       // "BM"
-    put(1, 'M', 1);
-    put(2, uint32_t(kOcrBmpHeaderBytes + body), 4); // 文件长度
-    put(6, 0, 4);                         // 保留
-    put(10, uint32_t(kOcrBmpHeaderBytes), 4); // 像素数据偏移
-    put(14, 40, 4);                       // BITMAPINFOHEADER 长度
-    put(18, uint32_t(width), 4);
-    put(22, uint32_t(height), 4);         // 正数：bottom-up
-    put(26, 1, 2);                        // 平面数
-    put(28, 24, 2);                       // 位深
-    put(30, 0, 4);                        // BI_RGB，不压缩
-    put(34, uint32_t(body), 4);           // 图像数据长度
-    put(38, 2835, 4);                     // 约 72 DPI
-    put(42, 2835, 4);
-    put(46, 0, 4);                        // 调色板颜色数
-    put(50, 0, 4);                        // 重要颜色数
-}
+std::vector<unsigned char> encodeOcrPng(std::span<const unsigned char> bits, int width,
+                                         int height, size_t stride) {
+    if (width <= 0 || height <= 0 || stride != bmpStride(width) || stride > UINT_MAX ||
+        size_t(height) > bits.size() / stride) return {};
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory))) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->SetSize(UINT(width), UINT(height))) || FAILED(frame->SetResolution(72, 72)) ||
+        FAILED(frame->SetPixelFormat(&format)) || format != GUID_WICPixelFormat24bppBGR) return {};
 
-bool writeBmp(const std::wstring& path, const void* bits, int width, int height, size_t stride) {
-    if (path.empty() || !bits || width <= 0 || height <= 0) return false;
-    if (stride != bmpStride(width)) return false;
-    if (stride > SIZE_MAX / size_t(height)) return false;
-    unsigned char header[kOcrBmpHeaderBytes]{};
-    bmpHeader(header, width, height, stride);
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    const bool ok = writeAll(file, header, sizeof(header)) &&
-                    writeAll(file, bits, stride * size_t(height));
-    CloseHandle(file);
-    if (!ok) DeleteFileW(path.c_str());
-    return ok;
+    // The DIB is bottom-up. WIC consumes rows in display order.
+    for (int y = height; y-- > 0;) {
+        auto* row = const_cast<BYTE*>(bits.data() + size_t(y) * stride);
+        if (FAILED(frame->WritePixels(1, UINT(stride), UINT(stride), row))) return {};
+    }
+    STATSTG stat{};
+    if (FAILED(frame->Commit()) || FAILED(encoder->Commit()) ||
+        FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || stat.cbSize.QuadPart > (16u << 20) ||
+        FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) return {};
+    std::vector<unsigned char> png(stat.cbSize.LowPart);
+    ULONG read{};
+    if (FAILED(stream->Read(png.data(), ULONG(png.size()), &read)) || read != png.size()) return {};
+    return png;
 }
 
 bool bmpIsBlack(const void* bits, int width, int height, size_t stride) {
@@ -684,7 +659,32 @@ Selection ocrSelection(const OcrScanResult& scan) {
     return locate(scan.targetText, scan.context, scan.targetSpan, false, false, true);
 }
 
-Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
+OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, POINT point, POINT origin,
+                                OcrInfo* diagnostics, const std::atomic<bool>* cancel) {
+    OcrScanResult scan;
+    const auto start = Clock::now();
+    if (!frame.valid() || !engine.found()) {
+        scan.issue = Issue::Unsupported;
+        return scan;
+    }
+    if (flatCrop(frame.bits.data(), frame.width, frame.height, frame.stride) ||
+        bmpIsBlack(frame.bits.data(), frame.width, frame.height, frame.stride)) return scan;
+    const bool doubled = smallPrint(frame.bits.data(), frame.width, frame.height, frame.stride,
+                                    {point.x - origin.x, point.y - origin.y});
+    if (doubled) frame = enlarge(frame);
+    const auto png = encodeOcrPng(frame.bits, frame.width, frame.height, frame.stride);
+    if (png.empty()) {
+        scan.issue = Issue::Unsupported;
+        return scan;
+    }
+    if (diagnostics) {
+        diagnostics->doubled = doubled;
+        diagnostics->captureMs = std::max(0LL, diagnostics->captureMs) + elapsedMs(start);
+    }
+    return recognizeImage(engine, png, point, origin, diagnostics, doubled, cancel);
+}
+
+Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics, const std::atomic<bool>* cancel) {
     if (diagnostics) *diagnostics = OcrInfo{};
     if (diagnostics) diagnostics->attempted = true;
     if (!source || GetForegroundWindow() != source) return {{Issue::Switched}};
@@ -701,26 +701,12 @@ Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
     };
     if (!visible()) return {{Issue::Switched}};
     const auto captureStart = Clock::now();
-    Frame frame = grabFrame(crop.rect);
+    OcrFrame frame = grabFrame(crop.rect);
     if (!frame.valid()) return {{Issue::Unsupported}};
     if (!visible()) return {{Issue::Switched}};
-    if (flatCrop(frame.bits.data(), frame.width, frame.height, frame.stride)) return {{Issue::Empty}};
-    // 全黑通常意味着抓到了受保护内容或抓屏失败，没有可识别的文字。
-    if (bmpIsBlack(frame.bits.data(), frame.width, frame.height, frame.stride))
-        return {{Issue::Empty}};
-    const bool doubled = smallPrint(frame.bits.data(), frame.width, frame.height, frame.stride,
-                                    {crop.offsetX, crop.offsetY});
-    if (doubled) frame = enlarge(frame);
-    if (diagnostics) diagnostics->doubled = doubled;
-    TempFile temp;
-    temp.path = tempBmpPath();
-    if (temp.path.empty() ||
-        !writeBmp(temp.path, frame.bits.data(), frame.width, frame.height, frame.stride))
-        return {{Issue::Unsupported}};
     if (diagnostics) diagnostics->captureMs = elapsedMs(captureStart);
-
-    const OcrScanResult scan = recognizeImage(engine, temp.path, point,
-                                              {crop.rect.left, crop.rect.top}, diagnostics, doubled);
+    const OcrScanResult scan = recognizeOcrFrame(engine, std::move(frame), point,
+                                                 {crop.rect.left, crop.rect.top}, diagnostics, cancel);
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
     const Selection located = ocrSelection(scan);
     if (!located) return {located};
@@ -736,18 +722,29 @@ Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics) {
     return result;
 }
 
-OcrScanResult recognizeFile(const std::wstring& image, POINT cursor, POINT origin,
-                            OcrInfo* diagnostics) {
+OcrScanResult recognizeImageBytes(std::span<const unsigned char> image, POINT cursor, POINT origin,
+                                 OcrInfo* diagnostics, const std::atomic<bool>* cancel) {
     if (diagnostics) *diagnostics = OcrInfo{};
     if (diagnostics) diagnostics->attempted = true;
     const TesseractPaths engine = resolveTesseract();
     if (diagnostics) diagnostics->engineFound = engine.found();
+    if (engine.found() && !image.empty())
+        return recognizeImage(engine, image, cursor, origin, diagnostics, false, cancel);
     OcrScanResult failed;
     failed.issue = Issue::Unsupported;
-    if (!engine.found() || image.empty()) return failed;
-    // tesseract 的工作目录是它自己的目录，输入的图片必须给绝对路径。
-    const std::wstring full = absolutePath(image);
-    if (full.empty() || !isFile(full)) return failed;
-    return recognizeImage(engine, full, cursor, origin, diagnostics);
+    return failed;
+}
+
+OcrScanResult recognizeFile(const std::wstring& image, POINT cursor, POINT origin,
+                            OcrInfo* diagnostics) {
+    std::ifstream file(std::filesystem::path(image), std::ios::binary | std::ios::ate);
+    const std::streamoff length = file.tellg();
+    std::vector<unsigned char> bytes;
+    if (length > 0 && length <= (16 << 20)) {
+        bytes.resize(size_t(length));
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char*>(bytes.data()), length)) bytes.clear();
+    }
+    return recognizeImageBytes(bytes, cursor, origin, diagnostics);
 }
 } // namespace reader

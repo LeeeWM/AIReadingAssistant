@@ -370,6 +370,10 @@ void Controller::expandHoverPhrase(Capture& capture) {
     if (phrase) capture.selection = std::move(phrase);
 }
 
+bool Controller::recentOcr(HWND source) const {
+    return source && source == lastOcrWindow_ && Clock::now() - lastOcrTime_ < std::chrono::seconds(8);
+}
+
 // OCR 兜底只在 UIA 完全取不到文字时尝试（扫描 PDF / 图片 / 白板）；受保护、切换窗口这些
 // 结果带着明确含义，不能拿截图识别去绕过去。日志只写 issue / 耗时 / 词数，绝不写识别文字。
 void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_result) {
@@ -384,7 +388,8 @@ void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_r
     }
     const auto start = Clock::now();
     OcrInfo ocr;
-    Capture recognized = captureOcrAt(source, at, &ocr);
+    Capture recognized = captureOcrAt(source, at, &ocr, &abort_);
+    if (ocr.cancelled) return;
     const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - start).count();
     logEvent(L"ocr issue=" + std::to_wstring(int(recognized.selection.issue)) + L" ms=" +
@@ -392,6 +397,10 @@ void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_r
              (ocr.doubled ? L" scale=2" : L" scale=1"));
     // Retain tentative candidates without starting a query. Successful OCR already
     // carries the hover flag used for dictionary phrase expansion.
+    if (recognized.selection) {
+        lastOcrWindow_ = source;
+        lastOcrTime_ = Clock::now();
+    }
     recognized.ocr = true;
     capture_result = std::move(recognized);
 }
@@ -719,7 +728,7 @@ void Controller::worker() {
             const auto start = Clock::now();
             CaptureInfo info;
             const POINT* at = job.hasPoint ? &job.point : nullptr;
-            Capture capture_result = capture(job.source, &info, at);
+            Capture capture_result = capture(job.source, &info, at, recentOcr(job.source));
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             if (job.id != generation_.load()) continue;
             logEvent(L"capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
@@ -763,7 +772,7 @@ void Controller::worker() {
             // so a highlighted passage on the page never contaminates the word lookup.
             const auto start = Clock::now();
             CaptureInfo info;
-            Capture capture_result = captureHoverAt(job.source, job.point, &info);
+            Capture capture_result = captureHoverAt(job.source, job.point, &info, recentOcr(job.source));
             const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             if (job.id != generation_.load()) continue;
             logEvent(L"hover capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));

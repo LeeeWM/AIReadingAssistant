@@ -13,15 +13,30 @@
 | RapidOCR / PaddleOCR ONNX | 未引入 | 未测 | 以后若 Tesseract 准确率不够再评估（需多带 ONNX 运行时） |
 | llama.cpp 视觉模型 | 不采用 | — | 违反不加载视觉/显存预算 |
 
-运行时分发说明：`runtime\tesseract\` 总大小约 120 MB（`libtesseract-5.dll` 约 101 MB；其余为 leptonica/图像/压缩依赖），未入库，由 `scripts\package.ps1 -TesseractDir` 在打包时从本机复制；许可证见 `THIRD-PARTY-NOTICES.md`（Tesseract Apache-2.0，tessdata_fast Apache-2.0）。
+运行时分发说明：`runtime\tesseract\` 总大小约 120 MB（`libtesseract-5.dll` 约 101 MB；其余为 leptonica/图像/压缩依赖），未入库，由 `scripts\package.ps1` 打包时从项目的 `runtime\tesseract` 复制；许可证见 `THIRD-PARTY-NOTICES.md`（Tesseract Apache-2.0，tessdata_fast Apache-2.0）。
 
-## 2. 下一步集成口径（已开始实现）
+## 2. 当前集成方式
 
-- 统一取词热键在 UIA 选区与悬停都失败（扫描 PDF、图片、Drawboard 等）时触发：取指针周围约 900×220 物理像素截图 → 临时 BMP → Tesseract TSV → 按阅读顺序重建文本、选指针下的英文词 → `locate(surround)` 生成 Snapshot → 复用现有查询/浮窗/短语扩展链路。
-- 引擎缺失、超时（8 秒）、黑屏、没识别到英文词：保持现有手动查询表单降级并给一行原因；OCR 进程用完即退，临时 BMP 立即删除，日志只记 issue/耗时/词数，不记识别文字。
-- 20 张多字体/双栏/低分辨率样张的完整准确率对照表视为后续扩展项；当前决策依据为可移植性 + 构造扫描页冒烟结果（见上表），不把单张样张的 100% 外推为所有版式结论。
+- 统一取词热键在 UIA 选区与悬停都失败（扫描 PDF、图片、Drawboard 等）时触发：取指针周围约 900×220 物理像素截图 → 内存 PNG → Tesseract 标准输入 → TSV → 按阅读顺序重建文本、选指针下的英文词 → `locate(surround)` 生成 Snapshot → 复用现有查询/浮窗/短语扩展链路。
+- 引擎缺失、超时（8 秒）、黑屏、没识别到英文词：打开迷你查词并说明原因。低置信度候选会全选并等待确认；OCR 进程用完即退，不写临时截图，日志只记 issue、耗时、词数和缩放倍数，不记识别文字。
 
-## 3. 未验证项
+## 3. 2026-12-19 同一词的 20 张构造图复测
 
-- 20 张样张（衬线/无衬线/斜体/小字/双栏/低分辨率/倾斜）的系统准确率与耗时分布：未跑，按需补。
-- 真实扫描 PDF 在 Edge/Chrome 中的指针识别端到端：集成完成后按 `docs/offline-acceptance.md` 条目验证。
+运行 `build/Release/ocr_tests.exe --review`。该命令只绘制构造样张，使用和屏幕取词相同的缩放、内存编码、子进程和命中判断，全程不抓桌面。每张图各跑一次，指针在 `Her persistent efforts finally paid off.` 中的 persistent。记录从得到像素至解析出命中词的时间，不包含 UIA 或推理。
+
+| 样张 | 目标词完全一致 | 需确认 |
+| --- | --- | --- |
+| Arial 9、11、14、24 px | 4/4 | 0 |
+| Times New Roman 10、13、17 px | 3/3 | 0 |
+| Georgia 12、20 px | 2/2 | 0 |
+| Calibri 10、16 px，Consolas 13 px | 2/3 | 1 |
+| Segoe UI 与 Times New Roman 斜体 | 2/2 | 0 |
+| Arial 与 Segoe UI 深底浅字 | 2/2 | 0 |
+| Georgia 与 Arial 双栏 | 2/2 | 0 |
+| Arial 倾斜 1.6°，Calibri 倾斜 −2° | 2/2 | 0 |
+
+本机首次复测共 19/20 完全一致，耗时中位数 234 ms，第 95 百分位 283 ms。Calibri 10 px 的候选拼错，得分约 30.48，进入确认态。这个结果仅说明该词在这些字形下的表现，不能推断任意文档的准确率。未覆盖手写体、其他文字识别语言、复杂表格与混合 DPI 双屏。
+
+## 4. 浏览器扫描页
+
+Chrome 使用单独测试配置，在 125% 缩放下打开 `tests/fixtures/compat/reading-scanned.pdf`。两个 duck、granted 和 trying 都走 OCR，结果见[兼容记录](compatibility.md)。未将此结果外推到其他 PDF 阅读器。
