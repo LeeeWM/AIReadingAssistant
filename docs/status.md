@@ -6,6 +6,7 @@
 
 - 英文阅读：选区优先，未选中时可悬停取词，必要时走 OCR 或手动查询。不同阅读器的能力见[兼容记录](compatibility.md)。
 - 点取词浮窗左上角的词或按 `F2` 原位修改，`Enter` 重查，`Esc` 恢复。英文图片上的词可用同一取词键查询，有原句时支持只替换所指那一处。识别不确定时先核对候选。
+- 迷你窗口的「框选识别」可圈出英文短语或句子，回填后核对再按回车。框选时按 Esc 或点右键可取消。
 - 迷你窗口按内容收起，结果在同一窗口展开。主界面、迷你与取词浮窗均支持中英互查，中文词条的词典、语音和新收藏统一使用译出的英文。见[同一输入前后对照](design-brief/round6.md)。
 - 迷你窗口、主界面搜索、网页引擎和启动设置已实现。旧计划保留决策背景，不能直接当待办。
 
@@ -24,5 +25,6 @@
 
 1. 先看 Git 工作区和最近提交，按需查[决策](decisions.md)与[历次实测](progress.md)。
 2. 在项目根目录运行 `./scripts/build.ps1` 和 `python -m unittest discover -s tests`。取词改动用真实阅读器和 `tests/fixtures/reading.html` 复现。模型改动按[语义质量报告](quality-report.md)分组复核，单独记录新方向的样本。
-3. 运行 `python scripts/lookup_smoke.py --shots build/lookup-review` 核对原生窗口的焦点、回车次数、撤销与位置。截图参数可省略，保存截图需要 Pillow。测试用临时用户目录，只向测试实例发消息。
+3. 运行 `python scripts/lookup_smoke.py --shots build/lookup-review` 核对原生窗口的焦点、回车次数、撤销与位置。截图参数可省略，保存截图需要 Pillow。默认用临时用户目录，只向测试实例发消息。加 `--region` 可在前台验证构造图片，需 Tk 与本地 OCR。仅当命令行无法让测试窗口获得焦点时，`--focus-fixture` 允许在确认归属的测试画布上点击一次。
+   `build/Release/ocr_tests.exe --review` 可在不抓桌面的情况下重绘 20 张构造样张并打印识别结果。
 4. 发布运行 `./scripts/package.ps1 -SkipBuild -Zip`，仅在当前 Release 构建通过后跳过构建。核对清单及 ZIP 旁的 SHA-256 文件。

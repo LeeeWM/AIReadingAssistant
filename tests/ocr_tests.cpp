@@ -74,6 +74,31 @@ int main(int argc, char** argv) {
         CHECK(scan.avgConf > 95.0 && scan.avgConf < 96.0);
     }
 
+    // Explicit selection keeps the whole phrase even when the pointer is in a gap.
+    {
+        CHECK(validOcrRegion({-450,-30,-300,20}));
+        CHECK(validOcrRegion({0,0,8,8}));
+        CHECK(!validOcrRegion({1,2,8,30}));
+        CHECK(!validOcrRegion({1,2,30,7}));
+        CHECK(!validOcrRegion({0,0,2400,600}));
+        CHECK(!validOcrRegion({0,0,200,601}));
+        CHECK(!validOcrRegion({100,100,20,20}));
+        CHECK(captureOcrRegion(nullptr, {0,0,10,10}, nullptr).issue == Issue::Switched);
+        CHECK(checkRegionControls(nullptr, {0,0,100,20}) == Issue::Switched);
+        const auto snippet = regionSelection(parseTsv(outOfOrder, {300,100}, {}));
+        CHECK(snippet && snippet.snapshot.selected == L"Left column second line Right column.");
+        CHECK(snippet.snapshot.aligned());
+        OcrScanResult raw;
+        raw.context = L"  for\n   granted ";
+        CHECK(regionSelection(raw).snapshot.selected == L"for granted");
+        raw.context = L"/// _ 94";
+        CHECK(regionSelection(raw).issue == Issue::Empty);
+        raw.context = L"word"; raw.issue = Issue::Timeout;
+        CHECK(regionSelection(raw).issue == Issue::Timeout);
+        raw.issue = Issue::Protected;
+        CHECK(regionSelection(raw).issue == Issue::Protected);
+    }
+
     // --- 目标词：指针落在词内 + 去掉 OCR 粘上的标点 ---
     {
         const OcrScanResult scan = parseTsv(outOfOrder, {510, 15}, {0, 0}); // 落在 "column." 里

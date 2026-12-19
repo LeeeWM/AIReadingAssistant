@@ -20,7 +20,7 @@ constexpr int kSpeakUk = 20, kSpeakUs = 21;
 constexpr int kMiniSettings = 22, kMiniPaste = 23, kContextToggle = 24, kRecent0 = 25;
 constexpr int kMiniSave = 30, kMiniPin = 31, kMiniClose = 32;
 // 阶段 4: the two browser entries of the "…" menu.
-constexpr int kWebSearch = 33, kWiki = 34;
+constexpr int kWebSearch = 33, kWiki = 34, kRegion = 38;
 } // namespace cmd
 
 namespace {
@@ -477,6 +477,14 @@ int main() {
         CHECK(!tools[2]->enabled);
         CHECK(tools[0]->enabled && tools[1]->enabled && tools[3]->enabled && tools[4]->enabled);
         CHECK(find(mini, cmd::kContextToggle) != nullptr);
+        const auto* region = find(mini, cmd::kRegion);
+        CHECK(region && region->enabled && region->label == L"框选识别");
+        CHECK(region->rect.left > find(mini, cmd::kContextToggle)->rect.right);
+        CHECK(region->rect.right == mini.width - 14);
+        const RECT work{-1200, -50, 0, 750};
+        CHECK(same(RegionPicker::bounds({-50,200}, {-450,80}, work), {-450,80,-50,200}));
+        CHECK(same(RegionPicker::bounds({-1240,30}, {45,790}, work), {-1200,30,0,750}));
+        CHECK(same(RegionPicker::bounds({-42,120}, {-42,120}, work), {-42,120,-42,120}));
         // The input row: the single-line field plus the magnifier that submits it.
         const Popup::ProbeHit* search = find(mini, cmd::kRun);
         CHECK(search != nullptr);
@@ -817,6 +825,7 @@ int main() {
             CHECK(tool->rect.left >= tiny.miniRow.left);
         }
         CHECK(find(tiny, cmd::kRun) != nullptr);
+        CHECK(find(tiny, cmd::kRegion)->rect.left > find(tiny, cmd::kContextToggle)->rect.right);
         CHECK(tiny.editTarget.right > tiny.editTarget.left);
         // A word result laid out at the minimum height never overflows the window.
         popup.testOpenManual(L"trying", L"", L"");

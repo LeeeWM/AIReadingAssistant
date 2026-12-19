@@ -19,7 +19,7 @@ struct Capture; // capture/automation.h
 }
 
 namespace reader::app {
-enum class UpdateKind { Capture, Begin, Delta, Phase, MiniPrefill };
+enum class UpdateKind { Capture, Begin, Delta, Phase, MiniPrefill, Region };
 enum class Phase { LoadingModel, Querying, Done, Cancelled, Truncated, Error, NeedsLoad };
 
 // Heap-allocated and posted to the UI window with WM_APP_UPDATE; the UI deletes it.
@@ -73,6 +73,8 @@ public:
     // UpdateKind::MiniPrefill. It never starts a query, never reads the word under the pointer
     // and never runs OCR; an empty selection simply posts nothing at all.
     uint64_t beginMiniPrefill(HWND source);
+    // A region only prefills the editor. Its contents never trigger a model request.
+    uint64_t beginRegion(HWND source, RECT region);
     void warmup();
     void cancel();
     void requestLoad();
@@ -94,11 +96,12 @@ public:
 
 private:
     struct Job {
-        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture, MiniPrefill } type{};
+        enum class Type { Capture, Snapshot, Warmup, Load, Unload, Resume, HoverCapture, MiniPrefill, Region } type{};
         uint64_t id{};
         HWND source{};
         POINT point{}; // Freeze the pointer before UIA can delay it.
         bool hasPoint{};
+        RECT region{};
         Snapshot snapshot{};
         bool hasSnapshot{};
         // Which window this job answers to (null = the popup). A hub-window lookup answers to

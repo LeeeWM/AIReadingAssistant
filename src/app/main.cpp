@@ -135,6 +135,7 @@ void notify(App& app, const std::wstring& title, const std::wstring& text) {
 // falls back to the word under the pointer (with the dictionary phrase expansion) and, when
 // that is empty too, to OCR. The branch that answered is logged as capture path=… .
 void triggerCapture(App& app) {
+    if (app.popup->pickingRegion()) return;
     logEvent(L"hotkey fired");
     const HWND foreground = GetForegroundWindow();
     if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return; }
@@ -146,6 +147,7 @@ void triggerCapture(App& app) {
 // combination as the 取词 shortcut, the two are one key (see restoreHoverHotkey) and this
 // branch is never registered.
 void triggerHoverCapture(App& app) {
+    if (app.popup->pickingRegion()) return;
     POINT pt{};
     if (!GetCursorPos(&pt)) return;
     const HWND foreground = GetForegroundWindow();

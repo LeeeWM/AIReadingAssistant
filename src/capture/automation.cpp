@@ -454,6 +454,41 @@ Capture inspect(IUIAutomation* automation, HWND source, CaptureInfo& info) {
 }
 } // namespace
 
+Issue checkRegionControls(HWND source, const RECT& region) {
+    if (!source || GetForegroundWindow() != source) return Issue::Switched;
+    ComPtr<IUIAutomation> automation;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&automation)))) return Issue::Unsupported;
+    ComPtr<IUIAutomation2> tuned;
+    if (SUCCEEDED(automation.As(&tuned))) {
+        tuned->put_ConnectionTimeout(700);
+        tuned->put_TransactionTimeout(900);
+    }
+    // Do not use a PDF provider's possibly shifted text offsets. Only inspect the
+    // focused control and controls under the explicit selection for protection.
+    const auto check = [](Element* element) {
+        CONTROLTYPEID type{};
+        if (!element || FAILED(element->get_CurrentControlType(&type))) return Issue::Unsupported;
+        return sensitive(element, type) ? Issue::Protected : Issue::Ok;
+    };
+    ComPtr<Element> focus;
+    if (FAILED(automation->GetFocusedElement(&focus))) return Issue::Unsupported;
+    const Issue focused = check(focus.Get());
+    if (focused != Issue::Ok) return focused;
+    const POINT points[] = {
+        {(region.left + region.right) / 2, (region.top + region.bottom) / 2},
+        {region.left, region.top}, {region.right-1, region.top},
+        {region.left, region.bottom-1}, {region.right-1, region.bottom-1}};
+    for (const auto point : points) {
+        if (GetForegroundWindow() != source) return Issue::Switched;
+        ComPtr<Element> control;
+        if (FAILED(automation->ElementFromPoint(point, &control))) return Issue::Unsupported;
+        const Issue result = check(control.Get());
+        if (result != Issue::Ok) return result;
+    }
+    return GetForegroundWindow() == source ? Issue::Ok : Issue::Switched;
+}
+
 bool unsafeDocument(const CaptureInfo& info) {
     // Edge's PDF page groups returned shifted words even when the UIA range round-tripped.
     return info.pdf || (info.focused == UIA_GroupControlTypeId && info.provider == UIA_DocumentControlTypeId);

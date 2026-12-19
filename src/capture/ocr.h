@@ -102,8 +102,15 @@ struct OcrFrame {
     }
 };
 // Same preprocessing and hit testing for live screen capture and offline review fixtures.
+// A region is chosen explicitly and always returns to the editor for confirmation.
+bool validOcrRegion(const RECT& region);
+Selection regionSelection(const OcrScanResult& scan);
+Selection captureOcrRegion(HWND source, RECT region, OcrInfo* diagnostics,
+                           const std::atomic<bool>* cancel = nullptr);
+
 OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, POINT point, POINT origin,
-                                OcrInfo* diagnostics = nullptr, const std::atomic<bool>* cancel = nullptr);
+                                OcrInfo* diagnostics = nullptr, const std::atomic<bool>* cancel = nullptr,
+                                bool region = false);
 
 // 在指针处截屏并识别指针下的单词，构造与悬停取词同样的 Capture（hover = true，让 controller
 // 现有的短语扩展也能作用在 OCR 结果上）。截屏仅通过匿名管道传入子进程，不写磁盘。

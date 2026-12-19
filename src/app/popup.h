@@ -1,5 +1,6 @@
 #pragma once
 #include "app/controller.h"
+#include "app/region_picker.h"
 #include "app/dict_view.h"
 #include "app/speech.h"
 #include "dictionary/eudic.h"
@@ -61,6 +62,7 @@ public:
     // True while the 迷你查词 window (input state or result) is the form on screen: the hotkey
     // toggles it, and it is never closed by the mouse, by losing focus or by another window
     // coming to the front.
+    bool pickingRegion() const { return choosing_ || regionJob_ != 0; }
     bool miniVisible() const { return visible() && miniMode_; }
     // True when the given window belongs to this popup (main window or edit child).
     bool owns(HWND window) const;
@@ -201,7 +203,7 @@ private:
         CmdRecent0 = 25,                 // .. CmdRecent0 + kMiniRecents - 1
         CmdMiniSave = 30, CmdMiniPin = 31, CmdMiniClose = 32,
         // 网页搜索 / 百科 (the "…" menu of both the floating window and 迷你查词).
-        CmdWebSearch = 33, CmdWiki = 34, CmdEditTitle = 35, CmdKeepContext = 36, CmdCancelEdit = 37
+        CmdWebSearch = 33, CmdWiki = 34, CmdEditTitle = 35, CmdKeepContext = 36, CmdCancelEdit = 37, CmdRegion = 38
     };
     static constexpr int kMiniRecents = 5;   // 最近查词 kept in memory for this run
     struct Hit { RECT r; int cmd; std::wstring label; bool enabled{true}; bool primary{}; };
@@ -409,6 +411,12 @@ private:
     UINT dpi_{96};
     static Theme readTheme();
     Theme theme_{};
+    RegionPicker picker_;
+    uint64_t regionJob_{};
+    bool choosing_{};
+    void beginRegion();
+    void finishRegion(RegionPicker::Result result);
+    void restoreMini(const wchar_t* hint, bool focus);
     bool manualError_{};
     bool editingTitle_{}, keepContext_{}, ocrSource_{};
     void editTitle();

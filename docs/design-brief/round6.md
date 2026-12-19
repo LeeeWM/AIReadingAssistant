@@ -27,3 +27,11 @@ Windows 原生窗口，深色主题，100% 缩放。两次都用测试场景 13�
 | 指针取词 | 编辑时预览 | 重新查询并查看原句 |
 | --- | --- | --- |
 | ![图片识别](images/round6/ocr-result.png) | ![修改词头](images/round6/ocr-edit.png) | ![修正后](images/round6/ocr-corrected.png) |
+
+## 想自己指定识别范围
+
+打开迷你窗口，点「框选识别」，拖动框住 for granted。松开后核对输入框里的完整短语。按 Enter 才会查询。下面仅展示构造词组附近的边框和助手窗口。
+
+| 拖动过程 | 回填待确认 |
+| --- | --- |
+| ![框选范围](images/round6/region-drag.png) | ![核对短语](images/round6/region.png) |

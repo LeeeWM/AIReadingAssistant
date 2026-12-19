@@ -337,10 +337,10 @@ ProcessResult runProcess(const std::wstring& exe, std::wstring command,
 
 OcrScanResult recognizeImage(const TesseractPaths& engine, std::span<const unsigned char> png,
                              POINT cursor, POINT origin, OcrInfo* diagnostics, bool doubled,
-                             const std::atomic<bool>* cancel) {
+                             const std::atomic<bool>* cancel, bool region = false) {
     const auto start = Clock::now();
     const std::wstring command = quote(engine.exe) + L" stdin stdout --tessdata-dir " +
-        quote(engine.tessdata) + L" -l eng --psm 3 --oem 1 tsv";
+        quote(engine.tessdata) + L" -l eng --psm " + (region ? L"6" : L"3") + L" --oem 1 tsv";
     const ProcessResult run = runProcess(engine.exe, command, png, cancel);
     if (diagnostics) {
         diagnostics->exitCode = run.exitCode;
@@ -660,7 +660,7 @@ Selection ocrSelection(const OcrScanResult& scan) {
 }
 
 OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, POINT point, POINT origin,
-                                OcrInfo* diagnostics, const std::atomic<bool>* cancel) {
+                                OcrInfo* diagnostics, const std::atomic<bool>* cancel, bool region) {
     OcrScanResult scan;
     const auto start = Clock::now();
     if (!frame.valid() || !engine.found()) {
@@ -669,8 +669,9 @@ OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, PO
     }
     if (flatCrop(frame.bits.data(), frame.width, frame.height, frame.stride) ||
         bmpIsBlack(frame.bits.data(), frame.width, frame.height, frame.stride)) return scan;
-    const bool doubled = smallPrint(frame.bits.data(), frame.width, frame.height, frame.stride,
-                                    {point.x - origin.x, point.y - origin.y});
+    const bool doubled = (region && frame.height <= 26) ||
+        smallPrint(frame.bits.data(), frame.width, frame.height, frame.stride,
+                   {point.x - origin.x, point.y - origin.y});
     if (doubled) frame = enlarge(frame);
     const auto png = encodeOcrPng(frame.bits, frame.width, frame.height, frame.stride);
     if (png.empty()) {
@@ -681,7 +682,74 @@ OcrScanResult recognizeOcrFrame(const TesseractPaths& engine, OcrFrame frame, PO
         diagnostics->doubled = doubled;
         diagnostics->captureMs = std::max(0LL, diagnostics->captureMs) + elapsedMs(start);
     }
-    return recognizeImage(engine, png, point, origin, diagnostics, doubled, cancel);
+    return recognizeImage(engine, png, point, origin, diagnostics, doubled, cancel, region);
+}
+
+bool validOcrRegion(const RECT& region) {
+    const auto width = int64_t(region.right) - region.left;
+    const auto height = int64_t(region.bottom) - region.top;
+    return width >= 8 && height >= 8 && width <= 2400 && height <= 600 && width * height <= 1200000;
+}
+
+Selection regionSelection(const OcrScanResult& scan) {
+    // parseTsv can miss the centre of a selection (e.g. the space between two
+    // words). For an explicit region every recognized word matters, not just one.
+    if (scan.issue != Issue::Ok && scan.issue != Issue::Empty) return {scan.issue};
+    Text line;
+    bool spaced = false, letters = false;
+    for (wchar_t c : scan.context) {
+        if (iswspace(c)) { spaced = true; continue; }
+        if (!line.empty() && spaced) line += L' ';
+        spaced = false;
+        line += c;
+        if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) letters = true;
+    }
+    return letters ? bare(line) : Selection{Issue::Empty};
+}
+
+Selection captureOcrRegion(HWND source, RECT region, OcrInfo* diagnostics,
+                           const std::atomic<bool>* cancel) {
+    if (diagnostics) { *diagnostics = OcrInfo{}; diagnostics->attempted = true; }
+    if (!validOcrRegion(region)) return {Issue::TooLong};
+    if (!source) return {Issue::Switched};
+    // SetForegroundWindow queues activation on the other application's input
+    // thread. Let it process that message, but never switch to a different source.
+    if (GetForegroundWindow() != source) {
+        DWORD_PTR ignored{};
+        SendMessageTimeoutW(source, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 180, &ignored);
+        if (GetForegroundWindow() != source) return {Issue::Switched};
+    }
+    DWORD pid{}, affinity{};
+    GetWindowThreadProcessId(source, &pid);
+    if (pid == GetCurrentProcessId() ||
+        (GetWindowDisplayAffinity(source, &affinity) && affinity != WDA_NONE))
+        return {Issue::Protected};
+    const TesseractPaths engine = resolveTesseract();
+    if (diagnostics) diagnostics->engineFound = engine.found();
+    if (!engine.found()) return {Issue::Unsupported};
+    const POINT center{region.left + (region.right - region.left) / 2,
+                       region.top + (region.bottom - region.top) / 2};
+    const auto visible = [&] {
+        if ((cancel && cancel->load()) || GetForegroundWindow() != source) return false;
+        for (LONG x : {region.left, center.x, region.right - 1}) {
+            for (LONG y : {region.top, center.y, region.bottom - 1})
+                if (GetAncestor(WindowFromPoint({x,y}), GA_ROOT) != source) return false;
+        }
+        return true;
+    };
+    if (!visible()) return {Issue::Switched};
+    const Issue guard = checkRegionControls(source, region);
+    if (guard != Issue::Ok) return {guard};
+    if (!visible()) return {Issue::Switched};
+    const auto start = Clock::now();
+    OcrFrame frame = grabFrame(region);
+    if (!frame.valid()) return {Issue::Unsupported};
+    if (!visible()) return {Issue::Switched};
+    if (diagnostics) diagnostics->captureMs = elapsedMs(start);
+    auto scan = recognizeOcrFrame(engine, std::move(frame), center, {region.left,region.top},
+                                  diagnostics, cancel, true);
+    if (!visible()) return {Issue::Switched};
+    return regionSelection(scan);
 }
 
 Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics, const std::atomic<bool>* cancel) {

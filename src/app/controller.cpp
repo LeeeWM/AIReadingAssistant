@@ -226,6 +226,25 @@ uint64_t Controller::beginMiniPrefill(HWND source) {
     return id;
 }
 
+uint64_t Controller::beginRegion(HWND source, RECT region) {
+    const uint64_t id = generation_.fetch_add(1) + 1;
+    abort_.store(true);
+    loadAbort_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        pendingLoadSnapshot_.reset();
+        currentTarget_ = nullptr;
+        Job job;
+        job.type = Job::Type::Region;
+        job.id = id;
+        job.source = source;
+        job.region = region;
+        pending_ = job;
+    }
+    cv_.notify_one();
+    return id;
+}
+
 void Controller::warmup() {
     if (lifecycle_.load() == LifecycleMode::Manual) return;
     std::lock_guard lock(mutex_);
@@ -703,6 +722,22 @@ void Controller::worker() {
         }
         if (job.id != generation_.load()) continue;
         abort_.store(false);
+        if (job.type == Job::Type::Region) {
+            const auto start = Clock::now();
+            OcrInfo info;
+            auto selected = captureOcrRegion(job.source, job.region, &info, &abort_);
+            if (job.id != generation_.load()) continue;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start);
+            logEvent(L"ocr region issue=" + std::to_wstring(int(selected.issue)) +
+                     L" ms=" + std::to_wstring(ms.count()) + L" words=" + std::to_wstring(info.words));
+            auto* result = new Update{};
+            result->kind = UpdateKind::Region;
+            result->id = job.id;
+            result->issue = selected.issue;
+            result->snapshot = std::move(selected.snapshot);
+            post(result);
+            continue;
+        }
         if (job.type == Job::Type::MiniPrefill) {
             // 迷你查词 划词带入: read the selection of the window that had the focus when the
             // hotkey was pressed. Nothing is queried, OCR is not involved and the pointer is

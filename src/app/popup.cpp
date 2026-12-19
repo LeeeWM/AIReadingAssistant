@@ -1,6 +1,8 @@
 #include "app/popup.h"
 #include "app/config.h"
 #include "app/log.h"
+#include "capture/ocr.h"
+#include <dwmapi.h>
 #include "core/selection.h"
 #include "query/prompt.h"
 #include <commctrl.h>
@@ -23,6 +25,7 @@ constexpr UINT_PTR kLeaveTimer = 4;
 // takes longer simply leaves the input row empty, as if nothing had been selected.
 constexpr UINT kMiniFocusDelayMs = 300;
 constexpr UINT_PTR kMiniFocusTimer = 5;
+constexpr UINT_PTR kRegionTimer = 6;
 constexpr UINT kEditTargetId = 101;
 constexpr UINT kEditContextId = 102;
 constexpr UINT kHintDelayMs = 300;
@@ -548,6 +551,10 @@ int Popup::layoutMiniHead(HDC dc, Layout* L, int top) {
     const int toggleW = textWidth(dc, fontSmall_, toggleLabel) + sc(30);
     L->hits.push_back({{PAD, y, PAD + toggleW, y + toggleH}, CmdContextToggle, toggleLabel, true});
     L->editContext = {0, 0, 0, 0};
+    const bool busy = screen_ == Screen::Result &&
+                      (phase_ == Phase::Querying || phase_ == Phase::LoadingModel);
+    L->hits.push_back({{L->width - PAD - sc(94), y, L->width - PAD, y + toggleH},
+                       CmdRegion, L"框选识别", !busy});
     y += toggleH;
     if (miniContextOpen_) {
         y += sc(6);
@@ -1414,6 +1421,31 @@ void Popup::drawMiniHead(HDC dc, const Layout& L) const {
         const bool hover = hit.enabled && hit.cmd == hoverCmd_;
         const bool pressed = hit.enabled && hit.cmd == pressedCmd_;
         const COLORREF color = !hit.enabled ? theme_.subtle : (hover ? theme_.ink : theme_.muted);
+        if (hit.cmd == CmdRegion) {
+            if (pressed || hover) fillRound(dc, hit.r, sc(7), pressed ? theme_.pressed : theme_.hover);
+            const COLORREF ink = hit.enabled ? theme_.accent : theme_.subtle;
+            RECT icon = hit.r, label = hit.r;
+            icon.left += sc(6); icon.right = icon.left + sc(19);
+            icon.top += sc(6); icon.bottom -= sc(6);
+            // Four scan corners; do not depend on an optional system glyph.
+            HPEN pen = CreatePen(PS_SOLID, sc(1), ink);
+            const auto oldPen = SelectObject(dc, pen);
+            for (int i : {-1,1}) for (int j : {-1,1}) {
+                const int x = i < 0 ? icon.left : icon.right-1;
+                const int y = j < 0 ? icon.top : icon.bottom-1;
+                MoveToEx(dc, x - i*sc(5), y, nullptr);
+                LineTo(dc, x, y);
+                LineTo(dc, x, y - j*sc(5));
+            }
+            const int mid = (icon.top + icon.bottom) / 2;
+            MoveToEx(dc, icon.left+sc(3), mid, nullptr);
+            LineTo(dc, icon.right-sc(3), mid);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+            label.left = icon.right + sc(7);
+            drawText(dc, fontChip_, hit.label, label, ink, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+            continue;
+        }
         if (hit.cmd < CmdMiniSettings || hit.cmd > CmdMiniClose) continue;
         if (pressed) fillRound(dc, hit.r, sc(8), theme_.pressed);
         else if (hover) fillRound(dc, hit.r, sc(8), theme_.hover);
@@ -1435,9 +1467,11 @@ void Popup::drawMiniHead(HDC dc, const Layout& L) const {
             drawText(dc, fontSmall_, std::wstring(kMiniContextLabel), text, color,
                      DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             if (screen_ == Screen::Mini) {
-                const RECT help{hit.r.right + sc(4), hit.r.top, L.width - sc(14), hit.r.bottom};
-                drawText(dc, fontSmall_, miniContextOpen_ ? L"Ctrl + Enter 查询" : L"Enter 查询    Esc 关闭",
-                         help, theme_.muted, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                const RECT help{hit.r.right + sc(2), hit.r.top, L.width - sc(112), hit.r.bottom};
+                const wchar_t* prompt = miniContextOpen_ ? L"Ctrl+Enter 查询" :
+                    (help.right - help.left >= sc(145) ? L"Enter 查询    Esc 关闭" : L"Enter 查询");
+                drawText(dc, fontSmall_, prompt, help, theme_.muted,
+                         DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             }
             break;
         }
@@ -1798,10 +1832,11 @@ void Popup::execute(int cmd) {
         menuOpen_ = false;
         if (haveSnapshot_ && snapshot_.level != Level::None)
             openManual(snapshot_.selected, std::wstring(sentenceView(snapshot_)), L"");
-        else openManual(L"", L"", L"");
+        else openManual(haveSnapshot_ ? snapshot_.selected : L"", L"", L"");
         break;
     case CmdRun: runManual(); break;
     // ---- 迷你查词 ----
+    case CmdRegion: beginRegion(); break;
     case CmdMiniSettings: openSettings(); break;
     case CmdMiniPaste: {
         // 编辑 / 粘贴: whatever the clipboard holds goes into the input row and the caret is
@@ -2157,6 +2192,67 @@ void Popup::scrollBy(int delta) {
     refresh();
 }
 
+void Popup::beginRegion() {
+    if (!controller_ || !hwnd_ || !miniVisible() || pickingRegion()) return;
+    if (screen_ == Screen::Result && (phase_ == Phase::LoadingModel || phase_ == Phase::Querying)) return;
+    stopSpeaking();
+    KillTimer(hwnd_, kMiniFocusTimer);
+    choosing_ = true;
+    menuOpen_ = false;
+    pressedCmd_ = hoverCmd_ = CmdNone;
+    // Keep both EDITs, context and the previous result intact until a successful scan.
+    if (!picker_.start(instance_, hwnd_)) {
+        restoreMini(L"暂时无法框选，请直接输入", true);
+        return;
+    }
+    ShowWindow(hwnd_, SW_HIDE);
+}
+
+void Popup::restoreMini(const wchar_t* hint, bool focus) {
+    KillTimer(hwnd_, kRegionTimer);
+    picker_.dismiss();
+    regionJob_ = 0;
+    choosing_ = false;
+    if (!miniVisible()) return;
+    if (hint) {
+        manualHint_ = hint;
+        manualError_ = true;
+    }
+    refresh();
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    if (focus) takeMiniFocus();
+}
+
+void Popup::finishRegion(RegionPicker::Result result) {
+    if (regionJob_ && controller_) {
+        if (controller_->currentId() == regionJob_) controller_->cancel();
+        restoreMini(nullptr, result != RegionPicker::LostFocus);
+        return;
+    }
+    if (!choosing_ || !miniVisible() || !controller_) return;
+    if (result != RegionPicker::Accept) {
+        restoreMini(nullptr, result != RegionPicker::LostFocus);
+        return;
+    }
+    const RECT area = picker_.selection();
+    if (!validOcrRegion(area)) {
+        restoreMini(L"请框住一个词、短语或几行英文", true);
+        return;
+    }
+    // Wait for the composition that removed the tint before inspecting the source.
+    DwmFlush();
+    const POINT center{(area.left + area.right) / 2, (area.top + area.bottom) / 2};
+    const HWND source = GetAncestor(WindowFromPoint(center), GA_ROOT);
+    if (!source || owns(source) ||
+        (source != GetForegroundWindow() && !SetForegroundWindow(source))) {
+        restoreMini(L"请在同一个阅读窗口内框选", true);
+        return;
+    }
+    choosing_ = false;
+    regionJob_ = controller_->beginRegion(source, area);
+    SetTimer(hwnd_, kRegionTimer, 260, nullptr);
+}
+
 void Popup::showToast(const std::wstring& message) {
     ShowWindow(editTarget_, SW_HIDE);
     ShowWindow(editContext_, SW_HIDE);
@@ -2196,6 +2292,10 @@ void Popup::openMiniWindow(const std::wstring& selected, const std::wstring& con
                            const std::wstring& hint, bool deferFocus) {
     if (!hwnd_) return;
     const bool wasMini = visible() && miniMode_;
+    KillTimer(hwnd_, kRegionTimer);
+    picker_.dismiss();
+    choosing_ = false;
+    regionJob_ = 0;
     stopSpeaking();
     saved_ = false;
     haveSnapshot_ = false;
@@ -2245,6 +2345,11 @@ void Popup::openMiniWindow(const std::wstring& selected, const std::wstring& con
 
 void Popup::hide() {
     if (screen_ == Screen::Hidden) return;
+    KillTimer(hwnd_, kRegionTimer);
+    picker_.dismiss();
+    choosing_ = false;
+    if (regionJob_ && controller_ && controller_->currentId() == regionJob_) controller_->cancel();
+    regionJob_ = 0;
     stopSpeaking();                         // a closed window must not keep talking
     KillTimer(hwnd_, kToastTimer);
     KillTimer(hwnd_, kNoticeTimer);
@@ -2350,7 +2455,27 @@ void Popup::onUpdate(const Update& u) {
         maybeAutoSpeak();
         return;
     }
+    case UpdateKind::Region: {
+        if (!regionJob_ || regionJob_ != u.id || !miniVisible()) return;
+        regionJob_ = 0;
+        if (u.issue == Issue::Ok && !u.snapshot.selected.empty()) {
+            openManual(u.snapshot.selected, L"", L"框选结果已填入，核对后按 Enter 查询");
+            ShowWindow(hwnd_, SW_SHOW);
+            takeMiniFocus();
+            SendMessageW(editTarget_, EM_SETSEL, 0, -1);
+        } else {
+            const wchar_t* hint = u.issue == Issue::Switched ? L"请在同一个阅读窗口内框选" :
+                u.issue == Issue::Protected ? L"此区域受保护，未识别" :
+                u.issue == Issue::Timeout ? L"识别超时，请缩小选区或直接输入" :
+                u.issue == Issue::TooLong ? L"文字过长，请分段框选" :
+                u.issue == Issue::Unsupported ? L"无法识别此区域，请直接输入" :
+                L"未识别到英文，请重新框选或直接输入";
+            restoreMini(hint, u.issue != Issue::Switched);
+        }
+        return;
+    }
     case UpdateKind::MiniPrefill: {
+        if (pickingRegion()) return;
         // 划词带入: fills the input row of an empty mini window and nothing else — what the
         // user already typed is never overwritten. Whatever the read found, the window now
         // takes the keyboard, so the very next keystroke lands in the input row.
@@ -2831,6 +2956,9 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     case WM_APP + 32:
         if (testHook_) testResize(int(w), int(l));
         return 0;
+    case RegionPicker::finished:
+        finishRegion(static_cast<RegionPicker::Result>(w));
+        return 0;
     case WM_APP_UPDATE: {
         const auto* update = reinterpret_cast<Update*>(l);
         if (update) { onUpdate(*update); delete update; }
@@ -2972,6 +3100,16 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_TIMER:
+        if (w == kRegionTimer) {
+            if (!regionJob_) { KillTimer(hwnd_, kRegionTimer); return 0; }
+            if (!controller_ || regionJob_ != controller_->currentId()) {
+                // The hub may have replaced this OCR job with a different lookup.
+                restoreMini(nullptr, false);
+            } else if (!picker_.active()) {
+                picker_.showProgress(instance_);
+            }
+            return 0;
+        }
         if (w == kToastTimer) {
             KillTimer(hwnd_, kToastTimer);
             if (screen_ == Screen::Toast) hide();

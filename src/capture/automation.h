@@ -19,6 +19,8 @@ struct CaptureInfo {
     bool pdf{};
 };
 bool unsafeDocument(const CaptureInfo& info);
+// Checks focus and the selected area for sensitive controls without reading any selected text.
+Issue checkRegionControls(HWND source, const RECT& region);
 struct Capture {
     Selection selection;
     RECT rect{};
