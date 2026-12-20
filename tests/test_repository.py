@@ -118,6 +118,16 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn(path, status)
             self.assertTrue((ROOT / path).is_file())
 
+    def test_readme_local_links_and_entry_points(self):
+        import re
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        links = re.findall(r"\]\(([^)]+)\)", readme)
+        for required in ("docs/user-manual.md", "docs/release.md", "tests/fixtures/reading.html"):
+            self.assertIn(required, links)
+        for link in links:
+            if "://" not in link and not link.startswith("#"):
+                self.assertTrue((ROOT / link.split("#")[0]).is_file(), link)
+
     def test_mini_screenshot_global_keys_are_opt_in(self):
         script = (ROOT / "scripts/mini_shots.ps1").read_text(encoding="utf-8")
         self.assertIn("[switch]$TestCtrlM,", script)
