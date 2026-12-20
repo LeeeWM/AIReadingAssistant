@@ -36,6 +36,8 @@ struct App {
     Popup* popup{};
     Controller* controller{};
     HomeWindow* home{};
+    HWND shortcutEdit{};
+    UINT swallowedSides{}; // Keep matching releases even if modifiers change.
     HWND host{};
     HINSTANCE instance{};
     HICON icon{};      // window/taskbar icon, loaded at the system large-icon size
@@ -63,6 +65,7 @@ App* g_app{};
 bool g_testHook{};
 UINT g_hookMessage{};
 UINT g_homeMessage{};
+UINT g_sideTestMessage{};
 UINT g_homeCmdMessage{};   // 查词 page: wParam = the command id (收藏 / 音标 / 重新查询 …)
 
 // Loads the embedded application icon (src/app/app.rc) at an exact pixel size.
@@ -193,7 +196,7 @@ std::wstring modelLabel(const App& app) {
     }
 }
 
-bool isMouseHotkeyVk(UINT vk) { return vk == VK_MBUTTON; }
+bool isMouseHotkeyVk(UINT vk) { return vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2; }
 LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l);
 
 // Modifier state for the low-level mouse hook: GetAsyncKeyState is the API documented for
@@ -221,7 +224,7 @@ bool ensureMouseHook(App& app) {
 // Unhooks as soon as neither global shortcut uses a mouse button, so the hook never sits in
 // the mouse path of the whole desktop unless the user asked for a mouse shortcut.
 void maybeReleaseMouseHook(App& app) {
-    const bool needed = (app.hotkeyActive && isMouseHotkeyVk(app.hotkeyVk)) ||
+    const bool needed = app.shortcutEdit || app.swallowedSides || (app.hotkeyActive && isMouseHotkeyVk(app.hotkeyVk)) ||
                         (app.hoverHotkeyActive && isMouseHotkeyVk(app.hoverHotkeyVk)) ||
                         (app.miniHotkeyActive && isMouseHotkeyVk(app.miniHotkeyVk));
     if (!needed && app.mouseHook) {
@@ -231,29 +234,41 @@ void maybeReleaseMouseHook(App& app) {
     }
 }
 
-// A matching ctrl+mbutton (exact modifier set) is swallowed so the app under the pointer does
-// not also handle the middle click (link-in-new-tab, autoscroll, …).
-// Order matters: the 取词 branch comes first, so a 悬停取词 favourite that repeats it would
-// never fire here — which is why the same combination is registered as one key only.
+// Capture side buttons in settings before dispatching any saved shortcut.
 LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && g_app && g_app->controller && (w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL))
         g_app->controller->noteWheel();
-    if (code == HC_ACTION && g_app && w == WM_MBUTTONDOWN) {
+    if (code == HC_ACTION && g_app &&
+        (w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_XBUTTONUP)) {
         App& app = *g_app;
-        const UINT mods = mousePressedModifiers();
-        if (app.hotkeyActive && app.hotkeyVk == VK_MBUTTON && mods == app.hotkeyMods) {
-            PostMessageW(app.host, kMouseHotkeyMessage, kHotkeyId, 0);
-            return 1;
-        }
-        if (!app.hotkeyPaused && app.hoverHotkeyActive && app.hoverHotkeyVk == VK_MBUTTON &&
-            mods == app.hoverHotkeyMods) {
-            PostMessageW(app.host, kMouseHotkeyMessage, kHoverHotkeyId, 0);
-            return 1;
-        }
-        // 迷你查词 stays available while 取词 is paused: no hotkeyPaused check here.
-        if (app.miniHotkeyActive && app.miniHotkeyVk == VK_MBUTTON && mods == app.miniHotkeyMods) {
-            PostMessageW(app.host, kMouseHotkeyMessage, kMiniHotkeyId, 0);
-            return 1;
+        const UINT side = w == WM_MBUTTONDOWN ? 0 : HIWORD(reinterpret_cast<MSLLHOOKSTRUCT*>(l)->mouseData);
+        const UINT vk = side == XBUTTON1 ? VK_XBUTTON1 : side == XBUTTON2 ? VK_XBUTTON2 : VK_MBUTTON;
+        if (w == WM_XBUTTONUP) {
+            if (app.swallowedSides & side) {
+                app.swallowedSides &= ~side;
+                maybeReleaseMouseHook(app);
+                return 1;
+            }
+        } else {
+            const UINT mods = mousePressedModifiers();
+            bool handled = false;
+            if (side && app.shortcutEdit && GetFocus() == app.shortcutEdit && IsWindowVisible(app.shortcutEdit)) {
+                handled = PostMessageW(app.shortcutEdit, kRecordSideButton, mods, vk) != FALSE;
+            } else {
+                UINT id = 0;
+                if (app.hotkeyActive && app.hotkeyVk == vk && mods == app.hotkeyMods)
+                    id = kHotkeyId;
+                else if (!app.hotkeyPaused && app.hoverHotkeyActive && app.hoverHotkeyVk == vk &&
+                         mods == app.hoverHotkeyMods)
+                    id = kHoverHotkeyId;
+                else if (app.miniHotkeyActive && app.miniHotkeyVk == vk && mods == app.miniHotkeyMods)
+                    id = kMiniHotkeyId;
+                if (id) handled = PostMessageW(app.host, kMouseHotkeyMessage, id, 0) != FALSE;
+            }
+            if (handled) {
+                app.swallowedSides |= side;
+                return 1;
+            }
         }
     }
     return CallNextHookEx(g_app ? g_app->mouseHook : nullptr, code, w, l);
@@ -601,6 +616,13 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         showHome(app, HomeSection(section <= int(HomeSection::Search) ? section : 0));
         return 0;
     }
+    // Exercise the real hook in an isolated test instance without injecting desktop input.
+    if (g_testHook && g_sideTestMessage && msg == g_sideTestMessage &&
+        (w == XBUTTON1 || w == XBUTTON2) && app.mouseHook) {
+        MSLLHOOKSTRUCT event{};
+        event.mouseData = DWORD(w << 16);
+        return mouseHookProc(HC_ACTION, l ? WM_XBUTTONUP : WM_XBUTTONDOWN, LPARAM(&event));
+    }
     if (g_testHook && g_homeCmdMessage && msg == g_homeCmdMessage) {
         // wParam = the command id, lParam = its data (an engine chip's list index), so an
         // automated run never has to guess at pixel coordinates.
@@ -712,6 +734,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     app.controller = new Controller(app.config, app.prompts, nullptr);
     HomeHooks hooks;
     hooks.icon = app.icon;
+    hooks.recordShortcut = [&app](HWND edit) {
+        app.shortcutEdit = edit;
+        if (edit) ensureMouseHook(app);
+        else maybeReleaseMouseHook(app);
+    };
     hooks.loadSettings = [&app]() {
         SettingsValues values;
         values.hotkey = app.config.hotkey;
@@ -897,6 +924,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     g_testHook = testHook;
     g_hookMessage = RegisterWindowMessageW(L"ReadingAssistant.TestHook");
     g_homeMessage = RegisterWindowMessageW(L"ReadingAssistant.Home");
+    if (g_testHook) g_sideTestMessage = RegisterWindowMessageW(L"ReadingAssistant.TestSideButton");
     g_homeCmdMessage = RegisterWindowMessageW(L"ReadingAssistant.HomeCmd");
     if (g_testHook) {
         app.popup->enableTestHook();

@@ -42,6 +42,13 @@ int main() {
         CHECK(mods == MOD_CONTROL && vk == VK_MBUTTON);
         CHECK(parseHotkey(L"ctrl+alt+mbutton", &mods, &vk));
         CHECK(mods == (MOD_CONTROL | MOD_ALT) && vk == VK_MBUTTON);
+        CHECK(parseHotkey(L"xbutton1", &mods, &vk));
+        CHECK(mods == 0 && vk == VK_XBUTTON1);
+        CHECK(formatHotkey(0, VK_XBUTTON1) == L"xbutton1");
+        CHECK(parseHotkey(L"Alt + XButton2", &mods, &vk));
+        CHECK(mods == MOD_ALT && vk == VK_XBUTTON2);
+        CHECK(formatHotkey(mods, vk) == L"alt+xbutton2");
+        CHECK(!parseHotkey(L"xbutton3", &mods, &vk));
         CHECK(!parseHotkey(L"mbutton", &mods, &vk));
         CHECK(!parseHotkey(L"ctrl+mbuttonx", &mods, &vk));
         CHECK(!parseHotkey(L"ctrl+lbutton", &mods, &vk));
@@ -216,6 +223,8 @@ int main() {
         CHECK(error.find(L"重复") != std::wstring::npos);
         CHECK(!validate(L"ctrl+m", L"", L" CTRL + M "));
         CHECK(!validate(L"ctrl+m", L"", L"m+ctrl"));
+        CHECK(validate(L"xbutton1", L"xbutton2", L"ctrl+xbutton1"));
+        CHECK(!validate(L"xbutton1", L"", L"XButton1"));
         CHECK(!validate(L"ctrl+mbutton", L"", L"Ctrl + Middle"));
         CHECK(error.find(L"重复") != std::wstring::npos);
         // A hover shortcut that repeats the main one is fine, but mini may not repeat it either.

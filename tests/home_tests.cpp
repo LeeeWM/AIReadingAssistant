@@ -11,6 +11,8 @@ int main() {
     CHECK(hotkeyDisplay(L"ctrl+alt+q") == L"Ctrl + Alt + Q");
     CHECK(hotkeyDisplay(L"ctrl+shift+f5") == L"Ctrl + Shift + F5");
     CHECK(hotkeyDisplay(L"win+space") == L"Win + Space");
+    CHECK(hotkeyDisplay(L"xbutton1") == L"鼠标侧键 4");
+    CHECK(hotkeyDisplay(L"alt+xbutton2") == L"Alt + 鼠标侧键 5");
     CHECK(hotkeyDisplay(L"ctrl+mbutton") == L"Ctrl + 鼠标中键");
     CHECK(hotkeyDisplay(L"ctrl+alt+middle") == L"Ctrl + Alt + 鼠标中键");
     CHECK(hotkeyDisplay(L"") == L"");

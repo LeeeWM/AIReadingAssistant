@@ -379,10 +379,66 @@ def check_region(proc, popup, shots, log, focus_fixture=False):
         surface.destroy()
 
 
+def check_side_buttons(pid, data, log):
+    """Use the test host's hook callback, never send global mouse clicks."""
+    host = find_window(pid, "ReadingAssistantHost")
+    user.SendMessageW(host, user.RegisterWindowMessageW("ReadingAssistant.Home"), 3, 0)
+    home = find_window(pid, "ReadingAssistantHome")
+    msg = user.RegisterWindowMessageW("ReadingAssistant.TestSideButton")
+
+    def focus(window):
+        wait_for(lambda: window and user.IsWindowVisible(window), "settings field not visible")
+        user.SetForegroundWindow(home)
+        user.SendMessageW(window, 0x201, 1, 0x50005)  # local left down/up
+        user.SendMessageW(window, 0x202, 0, 0x50005)
+        wait_for(lambda: user.GetForegroundWindow() == home, "settings not active")
+
+    def click(side):
+        assert user.GetForegroundWindow() == home
+        for release in (0, 1):
+            consumed = user.SendMessageW(host, msg, side, release)
+            assert consumed == 1, (side, release)
+
+    def record(control, side):
+        edit = user.GetDlgItem(home, control)
+        focus(edit)
+        click(side)
+        wait_for(lambda: get_text(edit) == f"xbutton{side}", "side button not recorded")
+
+    record(303, 1)
+    record(306, 2)
+    focus(home)
+    user.SendMessageW(host, user.RegisterWindowMessageW("ReadingAssistant.HomeCmd"), 26, 0)
+    saved = json.loads((data / "config.json").read_text(encoding="utf-8-sig"))
+    assert saved["hotkey"] == "xbutton1" and saved["hoverHotkey"] == "xbutton2"
+    record(303, 2)  # Recording takes precedence over the saved hover action.
+    record(308, 1)
+    assert "hotkey fired" not in log.read_text(encoding="utf-8")
+    x, y, _, _ = rect(home)
+    old = w.POINT()
+    user.GetCursorPos(c.byref(old))
+    try:
+        for side in (1, 2):
+            focus(home)
+            user.SetCursorPos(x + 100, y + 100)
+            assert user.WindowFromPoint(w.POINT(x + 100, y + 100)) == home
+            click(side)
+            wait_for(lambda: log.read_text(encoding="utf-8").count("hotkey fired") == side,
+                     "unexpected lookup count")
+            time.sleep(0.4)
+        events = log.read_text(encoding="utf-8")
+        assert events.count("hotkey fired") == 2 and events.count("hover hotkey fired") == 1
+    finally:
+        user.SetCursorPos(old.x, old.y)
+    print("OK: side button recording, save, priority, down/up and lookup dispatch")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, default=ROOT / "build/Release/ReadingAssistant.exe")
     parser.add_argument("--shots", type=Path)
+    parser.add_argument("--side-buttons", action="store_true",
+                        help="exercise settings and move the pointer temporarily over the test window")
     parser.add_argument("--region", action="store_true", help="test local OCR using a Tk fixture")
     parser.add_argument("--focus-fixture", action="store_true",
                         help="allow a single focus click inside the temporary --region window")
@@ -409,6 +465,8 @@ def main():
                      "test instance did not finish creating its controls")
             popup = wait_for(lambda: find_window(proc.pid, "ReadingAssistantPopup"),
                              "popup missing, check for an existing test instance")
+            if args.side_buttons:
+                check_side_buttons(proc.pid, data, log)
             check_popup(popup, args.shots, log)
             if args.region:
                 check_region(proc, popup, args.shots, log, args.focus_fixture)

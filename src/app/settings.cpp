@@ -62,7 +62,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     const std::wstring hotkey = withoutSpaces(hotkeyText);
     UINT mods = 0, vk = 0;
     if (!parseHotkey(hotkey, &mods, &vk)) {
-        if (error) *error = L"快捷键格式无效：请使用至少一个修饰键加一个按键，例如 ctrl+alt+q 或 ctrl+mbutton。";
+        if (error) *error = L"快捷键格式无效：请按鼠标侧键，或输入带修饰键的组合，例如 ctrl+alt+q 或 ctrl+mbutton。";
         return false;
     }
     const std::wstring mainKey = formatHotkey(mods, vk);
@@ -74,7 +74,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     if (!hoverText.empty()) {
         UINT hoverMods = 0, hoverVk = 0;
         if (!parseHotkey(hoverText, &hoverMods, &hoverVk)) {
-            if (error) *error = L"悬停取词快捷键格式无效：留空与主取词快捷键共用，或使用至少一个修饰键加一个按键，例如 ctrl+alt+h 或 ctrl+mbutton。";
+            if (error) *error = L"悬停取词快捷键格式无效：留空与主取词快捷键共用，或按鼠标侧键，或输入带修饰键的组合，例如 ctrl+alt+h 或 ctrl+mbutton。";
             return false;
         }
         hoverHotkey = formatHotkey(hoverMods, hoverVk);
@@ -86,7 +86,7 @@ bool validateSettings(const std::wstring& hotkeyText, const std::wstring& hoverH
     if (!miniText.empty()) {
         UINT miniMods = 0, miniVk = 0;
         if (!parseHotkey(miniText, &miniMods, &miniVk)) {
-            if (error) *error = L"迷你查词快捷键格式无效：留空关闭迷你查词热键，或使用至少一个修饰键加一个按键，例如 ctrl+m。";
+            if (error) *error = L"迷你查词快捷键格式无效：留空关闭迷你查词热键，或按鼠标侧键，或输入带修饰键的组合，例如 ctrl+m。";
             return false;
         }
         miniHotkey = formatHotkey(miniMods, miniVk);

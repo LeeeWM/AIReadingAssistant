@@ -125,7 +125,7 @@ void loadReadAloud(ReadAloud* mode, std::wstring* voice, std::wstring* accent = 
 // floating window pair and the mini window pair).
 void adoptPopupSize(Config* config);
 // Parses "ctrl+alt+q" / "ctrl+shift+f5" / "win+space" / "ctrl+mbutton" (middle mouse button,
-// alias "middle") style text (at least one modifier).
+// alias "middle") require a modifier. Only xbutton1 and xbutton2 may stand alone.
 bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk);
 // Formats modifiers + key back to the stored lowercase form.
 std::wstring formatHotkey(UINT modifiers, UINT vk);

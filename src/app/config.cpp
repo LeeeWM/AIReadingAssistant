@@ -381,6 +381,8 @@ bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
                 if (n >= 1 && n <= 12 && part.size() == 2 + (n >= 10 ? 1 : 0)) key = VK_F1 + n - 1;
             } else if (part == L"space") key = VK_SPACE;
             else if (part == L"mbutton" || part == L"middle") key = VK_MBUTTON;
+            else if (part == L"xbutton1") key = VK_XBUTTON1;
+            else if (part == L"xbutton2") key = VK_XBUTTON2;
             break;
         }
         if (part == L"ctrl" || part == L"control") mods |= MOD_CONTROL;
@@ -390,14 +392,14 @@ bool parseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
         else return false;
         start = plus + 1;
     }
-    if (!key || !mods) return false;
+    if (!key || (!mods && key != VK_XBUTTON1 && key != VK_XBUTTON2)) return false;
     *modifiers = mods;
     *vk = key;
     return true;
 }
 
 std::wstring formatHotkey(UINT modifiers, UINT vk) {
-    if (!modifiers) return {};
+    if (!modifiers && vk != VK_XBUTTON1 && vk != VK_XBUTTON2) return {};
     std::wstring out;
     auto add = [&](const wchar_t* name) {
         if (!out.empty()) out += L"+";
@@ -413,6 +415,8 @@ std::wstring formatHotkey(UINT modifiers, UINT vk) {
     else if (vk >= VK_F1 && vk <= VK_F12) key = L"f" + std::to_wstring(vk - VK_F1 + 1);
     else if (vk == VK_SPACE) key = L"space";
     else if (vk == VK_MBUTTON) key = L"mbutton";
+    else if (vk == VK_XBUTTON1) key = L"xbutton1";
+    else if (vk == VK_XBUTTON2) key = L"xbutton2";
     if (key.empty()) return {};
     if (!out.empty()) out += L"+";
     return out + key;

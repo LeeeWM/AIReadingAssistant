@@ -45,6 +45,8 @@ std::wstring hotkeyDisplay(const std::wstring& hotkey) {
         else if (part == L"shift") part = L"Shift";
         else if (part == L"win" || part == L"windows") part = L"Win";
         else if (part == L"mbutton" || part == L"middle") part = L"鼠标中键";
+        else if (part == L"xbutton1") part = L"鼠标侧键 4";
+        else if (part == L"xbutton2") part = L"鼠标侧键 5";
         else part = capitalize(part);
         if (!out.empty()) out += L" + ";
         out += part;

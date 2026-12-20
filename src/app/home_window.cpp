@@ -300,6 +300,14 @@ bool HomeWindow::create() {
 
 LRESULT CALLBACK HomeWindow::editSubclass(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
     auto* self = reinterpret_cast<HomeWindow*>(ref);
+    if (msg == kRecordSideButton) {
+        if (GetFocus() == h) {
+            const auto shortcut = formatHotkey(UINT(w), UINT(l));
+            SetWindowTextW(h, shortcut.c_str());
+            SendMessageW(h, EM_SETSEL, 0, -1);
+        }
+        return 0;
+    }
     // 查词 box: Enter submits, Esc clears (and closes the window once there is nothing to
     // clear). An input method that is still composing a word owns Enter: 组词 → Enter picks
     // the candidate, a second Enter submits — the same rule 迷你查词 follows.
@@ -1393,7 +1401,7 @@ void HomeWindow::drawSettings(HDC dc, const RECT& area) {
     card(dc, c1);
     text(dc, fontCard_, L"全局快捷键", RECT{x + sc(22), c1.top + sc(14), x + sc(300), c1.top + sc(36)},
          theme_.ink, DT_LEFT | DT_SINGLELINE);
-    text(dc, fontSmall_, L"示例：ctrl+alt+q、win+space、ctrl+m、ctrl+mbutton（至少一个修饰键）",
+    text(dc, fontSmall_, L"点击输入框后按鼠标侧键（4 / 5），可搭配 Ctrl、Alt 等。键盘示例：ctrl+alt+q",
          RECT{x + sc(22), c1.top + sc(40), right - sc(290), c1.top + sc(72)}, theme_.muted,
          DT_LEFT | DT_WORDBREAK);
 
@@ -2452,6 +2460,8 @@ void HomeWindow::onCommand(WPARAM w) {
         if (id == kEditSearch || id == kEditNote || id == kEditSource || id == kEditHotkey ||
             id == kEditHover || id == kEditMini || id == kEditTemp || id == kEditIdle ||
             id == kEditQuery) {
+            if ((id == kEditHotkey || id == kEditHover || id == kEditMini) && hooks_.recordShortcut)
+                hooks_.recordShortcut(code == EN_SETFOCUS ? GetDlgItem(hwnd_, id) : nullptr);
             focusedEdit_ = code == EN_SETFOCUS ? id : 0;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }

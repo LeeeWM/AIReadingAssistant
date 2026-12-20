@@ -19,7 +19,9 @@ namespace reader::app {
 enum class HomeSection { Overview = 0, Vocabulary = 1, History = 2, Settings = 3, Search = 4 };
 
 // Callbacks into the tray host; keeps the window free of hotkey/menu logic.
+inline constexpr UINT kRecordSideButton = WM_APP + 41;
 struct HomeHooks {
+    std::function<void(HWND)> recordShortcut;
     std::function<SettingsValues()> loadSettings;
     std::function<bool(const SettingsValues&, std::wstring*)> applySettings;
     std::function<void()> openManual;
