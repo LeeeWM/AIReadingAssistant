@@ -455,6 +455,11 @@ private:
     std::vector<Row> rows_;         // body_ split into labelled rows (see parseRows)
     int labelIndent_{0};            // width of the label column, one value for all rows
     RECT titleRow_{};
+    RECT miniDragRow_{};
+    bool moving_{};
+    POINT moveGrip_{};
+    bool canMoveAt(POINT pt) const;
+    void endMove();
     std::vector<Hit> hits_;
     bool trackingMouse_{};
     // User chosen window size in logical px at 96 dpi; 0 means the default 420x336. sizeW_ /

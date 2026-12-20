@@ -81,7 +81,24 @@ def check_popup(popup, shots, log):
         user.SendMessageW(popup, WM_APP + 31, scenario, 0)
         assert user.IsWindowVisible(popup)
 
+    def drag(y):
+        before = rect(popup)
+        start = round(scale*100) | round(scale*y) << 16
+        user.SendMessageW(popup, 0x201, 1, start)
+        # Capture can also deliver a hover from the physical pointer.
+        user.SendMessageW(popup, 0x200, 0, start + 40)
+        assert rect(popup) == before
+        for step in (1, 2):
+            user.SendMessageW(popup, 0x200, 1, start + 12 + (6 << 16))
+            expected = tuple(v + step*d for v, d in zip(before, (12, 6, 12, 6)))
+            assert rect(popup) == expected, (before, rect(popup), expected)
+        user.SendMessageW(popup, 0x202, 0, start)
+        user.SendMessageW(popup, 0x200, 0, start + 20)
+        time.sleep(0.15)
+        assert user.IsWindowVisible(popup) and rect(popup) == expected
+
     inject(13)
+    drag(8)
     assert user.IsWindowVisible(edit) and not user.IsWindowVisible(context)
     assert get_text(edit) == ""
     previous = rect(edit)
@@ -90,7 +107,11 @@ def check_popup(popup, shots, log):
     assert get_text(edit) == "trying" and user.IsWindowVisible(context)
     assert previous == rect(edit)
     shot("mini-context")
+    inject(16)
+    drag(28)
+    assert get_text(edit) == "trying"
     inject(1)
+    drag(8)
     assert not user.IsWindowVisible(edit) and not user.IsWindowVisible(context)
     original = rect(popup)
     shot("result")
