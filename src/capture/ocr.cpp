@@ -775,6 +775,10 @@ Capture captureOcrAt(HWND source, POINT point, OcrInfo* diagnostics, const std::
     };
     if (!visible()) return {{Issue::Switched}};
     const auto captureStart = Clock::now();
+    const RECT target{point.x, point.y, point.x + 1, point.y + 1};
+    const auto guard = checkRegionControls(source, target);
+    if (guard != Issue::Ok) return {{guard}};
+    if (!visible()) return {{Issue::Switched}};
     OcrFrame frame = grabFrame(crop.rect);
     if (!frame.valid()) return {{Issue::Unsupported}};
     if (!visible()) return {{Issue::Switched}};

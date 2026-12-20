@@ -59,6 +59,8 @@ public:
     void openManual(const std::wstring& selected, const std::wstring& context, const std::wstring& hint);
     void openMini(bool prefillPending = false);
     void hide();
+    void prepareCapture();
+    static int avoidAnchorX(const RECT& anchor, const RECT& work, int x, int width, int margin, int gap);
     bool visible() const { return screen_ != Screen::Hidden; }
     // True while the 迷你查词 window (input state or result) is the form on screen: the hotkey
     // toggles it, and it is never closed by the mouse, by losing focus or by another window

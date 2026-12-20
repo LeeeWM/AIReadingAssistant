@@ -14,10 +14,19 @@ inline bool selectionOnlyRange(bool foundEdit, CONTROLTYPEID provider, CONTROLTY
     return foundEdit ||
            (enclosing == UIA_EditControlTypeId && provider != UIA_DocumentControlTypeId);
 }
+enum class SwitchCause { Foreground, Owner, Focus, Selection };
 struct CaptureInfo {
+    // Only a hover failure may substitute a single word for an unreliable range.
     int focused{}, provider{}, enclosing{}, ranges{-1};
     bool pdf{};
+    bool hoverAttempt{};
+    SwitchCause cause{SwitchCause::Foreground};
 };
+inline bool allowPointerOcr(Issue issue, const CaptureInfo& info) {
+    return issue == Issue::Empty || issue == Issue::Unsupported ||
+           (info.hoverAttempt && (issue == Issue::UntrustedDocument ||
+            (issue == Issue::Switched && info.cause == SwitchCause::Focus)));
+}
 bool unsafeDocument(const CaptureInfo& info);
 // Checks focus and the selected area for sensitive controls without reading any selected text.
 Issue checkRegionControls(HWND source, const RECT& region);

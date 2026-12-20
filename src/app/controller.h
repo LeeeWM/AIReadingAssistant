@@ -15,6 +15,7 @@
 #include <thread>
 
 namespace reader {
+struct CaptureInfo;
 struct Capture; // capture/automation.h
 }
 
@@ -60,6 +61,7 @@ public:
     // dictionary instead of in the floating window. Every update goes to the window that asked
     // for the query (see beginHomeSnapshot), so the two never see each other's answers.
     void setHomeNotify(HWND hwnd);
+    void noteWheel() { lastWheel_.store(GetTickCount64()); }
     uint64_t beginCapture(HWND source);
     // Hover lookup: reads the word under `point` with UIA TextPattern.RangeFromPoint only.
     // It never touches the current selection, so an existing selection cannot leak into the result.
@@ -120,7 +122,8 @@ private:
     void expandHoverPhrase(Capture& capture);
     // OCR 兜底: UIA 既没有选区也没读到悬停文字（扫描 PDF / 图片 / 白板）时，用指针周围的
     // 屏幕截图 + 本地 Tesseract 识别指针下的单词。普通失败转为可编辑候选，受保护或切换窗口时停止。
-    void ocrFallback(HWND source, const POINT* point, Capture& capture_result);
+    std::atomic<ULONGLONG> lastWheel_{};
+    void ocrFallback(HWND source, const POINT* point, Capture& capture_result, const CaptureInfo& info);
     bool recentOcr(HWND source) const;
     // Worker only. Never cache an image or any recognized text.
     HWND lastOcrWindow_{};

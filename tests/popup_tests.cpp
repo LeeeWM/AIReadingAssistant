@@ -78,6 +78,10 @@ int countRecents(const Popup::ProbeLayout& l) {
 } // namespace
 
 int main() {
+    const RECT work{0, 0, 1000, 800};
+    CHECK(Popup::avoidAnchorX({120,300,200,320}, work, 120, 360, 8, 12) == 212);
+    CHECK(Popup::avoidAnchorX({850,300,900,320}, work, 632, 360, 8, 12) == 478);
+    CHECK(Popup::avoidAnchorX({20,300,980,320}, work, 20, 360, 8, 12) == 20);
     // The 词典 area must never depend on the books the machine running the tests happens to
     // have: point the reader at the synthetic fixture (tests/fixtures/eudic-sample.db).
     _wputenv_s(L"READING_ASSISTANT_EUDIC_DB", L"tests/fixtures/eudic-sample.db");

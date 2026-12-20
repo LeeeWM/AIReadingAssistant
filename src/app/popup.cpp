@@ -894,6 +894,17 @@ void Popup::resizeTo(int width, int height, bool placeBesideAnchor) {
     clampIntoWorkArea(width, height);
 }
 
+void Popup::prepareCapture() {
+    // A previous answer must not become part of the next OCR crop.
+    if (visible() && !miniMode_ && !pinned_) hide();
+}
+
+int Popup::avoidAnchorX(const RECT& anchor, const RECT& work, int x, int width, int margin, int gap) {
+    if (anchor.right + gap + width <= work.right - margin) return anchor.right + gap;
+    if (anchor.left - gap - width >= work.left + margin) return anchor.left - gap - width;
+    return x;
+}
+
 void Popup::placeBeside(const RECT& anchor, int width, int height) {
     MONITORINFO mi{sizeof(MONITORINFO)};
     const HMONITOR monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
@@ -902,6 +913,10 @@ void Popup::placeBeside(const RECT& anchor, int width, int height) {
     fitToWorkArea(work, &width, &height);   // a size dragged on a bigger monitor still fits here
     const int margin = sc(8), gap = sc(12);
     int x = clampInt(anchor.left, work.left + margin, std::max(work.left + margin, work.right - width - margin));
+    // A short loading panel can grow over the word when streaming finishes.
+    const int reserve = std::max(height, sc(sizeH_ > 0 ? sizeH_ : kPopupHeightDefault));
+    if (anchor.bottom + gap + reserve > work.bottom - margin)
+        x = avoidAnchorX(anchor, work, x, width, margin, gap);
     int y = anchor.bottom + gap;
     if (y + height > work.bottom - margin) y = anchor.top - gap - height;
     if (y < work.top + margin) y = work.top + margin;

@@ -600,3 +600,11 @@
 - 在标准 Release 入口运行 python scripts/lookup_smoke.py 连续三次通过。迷你输入、带 trying 结果的迷你标题与取词窗口均分两步移动，每步右移 12、下移 6 像素，松手后继续悬停位置不变。词头编辑、选中、撤销、提交与语言切换通过。CTest 14/14，Python 82/82。
 - 嵌套构建目录启动超时，回到标准目录通过。一次复测受悬停消息干扰，已限制为左键按住时移动并补测。编译期间配置脚本测试一次超时，编译结束后全套重跑通过。
 - 使用隔离实例与构造消息。未人工评估实体鼠标流畅度、跨屏缩放、剪贴板复制或真实阅读器取词。未改模型与提示词，未重测语义。
+
+## 2026-12-20 Chrome 快速滚动与连续悬停取词
+
+在独立 Chrome 配置中生成 200 行网页，Arial 24px、行高 60px，交替显示 approval is important for our team. 和 progress is important for our team. 分组版使用带 tabindex、autofocus 和 aria-label 的 role=group 容器，普通版去掉这些属性。没有选中文字。旧版分组页 ReaderProbe 连续三次返回 11，控件 50026 / 50030、pdf=false；实际程序打开迷你窗口。首次放开 OCR 后，上一条结果展开盖住指针，浏览器仍在前台，下一次返回 ocr issue=5 ms=0。调整自动摆放并在重新取词时收起未固定的普通浮窗。
+
+复测用 Windows 模拟滚轮上下 9 格（页面每次滚动 900px），分别在 10、60、350ms 后发送 Ctrl + 鼠标中键。分组页在 scrollY 6100 和 7000 间来回，6/6 走 OCR，识别用时 153–272ms，不含滚轮等待；普通页在 0 和 900 间来回，3/3 走 UIA。核对屏幕与浮窗词头，均为交替的 progress、approval，模型日志成功。另在滚动后触发取词，55ms 后主动切换到第二个 Chrome 窗口，得到 capture issue=5 ms=0、capture switch=foreground selection，没有截图查询。旧日志没有原因字段，不能由耗时反推当时一定是切窗。
+
+Release CTest 14/14，lookup_smoke.py --region 通过迷你窗口、语言切换、OCR 改词、保护区域和图片短语。未在原 GitHub 页面、实体滚轮、超长惯性滚动或跨屏复现，未改变主界面查询和模型提示词。

@@ -139,6 +139,7 @@ void triggerCapture(App& app) {
     logEvent(L"hotkey fired");
     const HWND foreground = GetForegroundWindow();
     if (foreground && app.popup->owns(foreground)) { app.popup->hide(); return; }
+    app.popup->prepareCapture();
     app.controller->beginCapture(foreground);
 }
 // 悬停取词: an explicit second shortcut that never looks at a selection — the pointer already
@@ -153,6 +154,7 @@ void triggerHoverCapture(App& app) {
     const HWND foreground = GetForegroundWindow();
     if (!foreground) return;
     logEvent(L"hover hotkey fired");
+    if (!app.popup->owns(foreground)) app.popup->prepareCapture();
     app.controller->beginHoverCapture(foreground, pt);
 }
 // 迷你查词: opens the lookup box; pressing the same key again closes it (toggle), the way the
@@ -234,6 +236,8 @@ void maybeReleaseMouseHook(App& app) {
 // Order matters: the 取词 branch comes first, so a 悬停取词 favourite that repeats it would
 // never fire here — which is why the same combination is registered as one key only.
 LRESULT CALLBACK mouseHookProc(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && g_app && g_app->controller && (w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL))
+        g_app->controller->noteWheel();
     if (code == HC_ACTION && g_app && w == WM_MBUTTONDOWN) {
         App& app = *g_app;
         const UINT mods = mousePressedModifiers();

@@ -393,11 +393,16 @@ bool Controller::recentOcr(HWND source) const {
     return source && source == lastOcrWindow_ && Clock::now() - lastOcrTime_ < std::chrono::seconds(8);
 }
 
-// OCR 兜底只在 UIA 完全取不到文字时尝试（扫描 PDF / 图片 / 白板）；受保护、切换窗口这些
-// 结果带着明确含义，不能拿截图识别去绕过去。日志只写 issue / 耗时 / 词数，绝不写识别文字。
-void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_result) {
+// 允许不可靠的悬停定位退回 OCR，保留真实选区和跨窗口保护。
+void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_result, const CaptureInfo& info) {
     const Issue issue = capture_result.selection.issue;
-    if (issue != Issue::Empty && issue != Issue::Unsupported) return;
+    if (issue == Issue::Switched) {
+        const wchar_t* reason = !source ? L"no-source" : GetForegroundWindow() != source ? L"foreground" :
+            info.cause == SwitchCause::Focus ? L"focus" : info.cause == SwitchCause::Owner ? L"owner" :
+            info.cause == SwitchCause::Selection ? L"selection" : L"foreground";
+        logEvent(std::wstring(L"capture switch=") + reason + (info.hoverAttempt ? L" hover" : L" selection"));
+    }
+    if (!allowPointerOcr(issue, info)) return;
     if (!source || GetForegroundWindow() != source) return;
     POINT at{};
     if (point) {
@@ -409,6 +414,8 @@ void Controller::ocrFallback(HWND source, const POINT* point, Capture& capture_r
     OcrInfo ocr;
     Capture recognized = captureOcrAt(source, at, &ocr, &abort_);
     if (ocr.cancelled) return;
+    if (recognized.selection.issue == Issue::Switched)
+        logEvent(GetForegroundWindow() == source ? L"ocr switch=point-or-control" : L"ocr switch=foreground");
     const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - start).count();
     logEvent(L"ocr issue=" + std::to_wstring(int(recognized.selection.issue)) + L" ms=" +
@@ -722,6 +729,16 @@ void Controller::worker() {
         }
         if (job.id != generation_.load()) continue;
         abort_.store(false);
+        // Let Chromium finish smooth scrolling before UIA maps the saved screen point.
+        // Reuse the existing mouse shortcut hook. Never block the UI or install another hook.
+        if (job.type == Job::Type::Capture || job.type == Job::Type::HoverCapture) {
+            const auto start = GetTickCount64();
+            while (GetTickCount64() - lastWheel_.load() < 320 && GetForegroundWindow() == job.source) {
+                if (abort_.load() || GetTickCount64() - start >= 650) break;
+                Sleep(16);
+            }
+            if (job.id != generation_.load()) continue;
+        }
         if (job.type == Job::Type::Region) {
             const auto start = Clock::now();
             OcrInfo info;
@@ -768,7 +785,7 @@ void Controller::worker() {
             if (job.id != generation_.load()) continue;
             logEvent(L"capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
             // 选区与悬停都取不到文字时，用指针周围的屏幕截图 + 本地 OCR 兜底。
-            if (!capture_result.selection) ocrFallback(job.source, at, capture_result);
+            if (!capture_result.selection) ocrFallback(job.source, at, capture_result, info);
             if (job.id != generation_.load()) continue;
             if (!capture_result.selection) {
                 Update u;
@@ -813,7 +830,7 @@ void Controller::worker() {
             logEvent(L"hover capture issue=" + std::to_wstring(int(capture_result.selection.issue)) + L" ms=" + std::to_wstring(ms));
             // RangeFromPoint 也没读到词时，同样用 OCR 兜底；指针位置用热键时刻的 job.point。
             if (capture_result.selection.issue != Issue::Ok)
-                ocrFallback(job.source, &job.point, capture_result);
+                ocrFallback(job.source, &job.point, capture_result, info);
             if (job.id != generation_.load()) continue;
             if (capture_result.selection.issue != Issue::Ok) {
                 Update u;

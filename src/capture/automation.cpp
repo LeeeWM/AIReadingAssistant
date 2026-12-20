@@ -192,7 +192,10 @@ Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
             FAILED(current->get_CurrentNativeWindowHandle(&native))) return {{Issue::Unsupported}};
         auto window = reinterpret_cast<HWND>(native);
         if (depth == 0) info.focused = type;
-        if (!belongs(window, providerRoot)) return {{Issue::Switched}};
+        if (!belongs(window, providerRoot)) {
+            info.cause = SwitchCause::Owner;
+            return {{Issue::Switched}};
+        }
         if (sensitive(current.Get(), type)) return {{Issue::Protected}};
         if (type == UIA_DocumentControlTypeId) {
             BStr title, cls;
@@ -245,8 +248,10 @@ Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
         ? SUCCEEDED(automation->GetFocusedElement(&stillFocused)) && stillFocused
         : focusedIn(automation, providerRoot, stillFocused);
     if (!refocused ||
-        FAILED(automation->CompareElements(focused, stillFocused.Get(), &same)) || !same)
+        FAILED(automation->CompareElements(focused, stillFocused.Get(), &same)) || !same) {
+        info.cause = SwitchCause::Focus;
         return {{Issue::Switched}};
+    }
     if (result.selection) {
         // Reject an edit or a new selection that raced retrieval, even for duplicate words.
         ComPtr<IUIAutomationTextRangeArray> latest;
@@ -257,8 +262,10 @@ Capture inspectFocused(IUIAutomation* automation, Element* focused, HWND source,
             FAILED(latest->GetElement(0, &lastRange)) || !lastRange ||
             FAILED(range->CompareEndpoints(start, lastRange.Get(), start, &a)) ||
             FAILED(range->CompareEndpoints(end, lastRange.Get(), end, &b)) || a || b ||
-            read(lastRange.Get(), int(maxSelectedBytes+1)) != result.selection.snapshot.selected)
+            read(lastRange.Get(), int(maxSelectedBytes+1)) != result.selection.snapshot.selected) {
+            info.cause = SwitchCause::Selection;
             return {{Issue::Switched}};
+        }
     }
     return result;
 }
@@ -329,7 +336,10 @@ Capture inspectHoverElement(IUIAutomation* automation, Element* atPoint, HWND so
     const bool hadFocus = providerRoot == source
         ? SUCCEEDED(automation->GetFocusedElement(&focusBefore)) && focusBefore
         : focusedIn(automation, providerRoot, focusBefore);
-    if (!hadFocus) return {{Issue::Switched}};
+    if (!hadFocus) {
+        info.cause = SwitchCause::Focus;
+        return {{Issue::Switched}};
+    }
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(automation->get_RawViewWalker(&walker)) || !walker) return {{Issue::Unsupported}};
 
@@ -343,7 +353,10 @@ Capture inspectHoverElement(IUIAutomation* automation, Element* atPoint, HWND so
             FAILED(current->get_CurrentNativeWindowHandle(&native))) return {{Issue::Unsupported}};
         auto window = reinterpret_cast<HWND>(native);
         if (depth == 0) info.focused = type;
-        if (!belongs(window, providerRoot)) return {{Issue::Switched}};
+        if (!belongs(window, providerRoot)) {
+            info.cause = SwitchCause::Owner;
+            return {{Issue::Switched}};
+        }
         if (sensitive(current.Get(), type)) return {{Issue::Protected}};
         if (type == UIA_DocumentControlTypeId) {
             BStr title, cls;
@@ -388,8 +401,10 @@ Capture inspectHoverElement(IUIAutomation* automation, Element* atPoint, HWND so
         ? SUCCEEDED(automation->GetFocusedElement(&still)) && still
         : focusedIn(automation, providerRoot, still);
     if (!refocused ||
-        FAILED(automation->CompareElements(focusBefore.Get(), still.Get(), &same)) || !same)
+        FAILED(automation->CompareElements(focusBefore.Get(), still.Get(), &same)) || !same) {
+        info.cause = SwitchCause::Focus;
         return {{Issue::Switched}};
+    }
     if (GetForegroundWindow() != source) return {{Issue::Switched}};
     return std::move(probe.capture);
 }
@@ -525,11 +540,14 @@ Capture captureHoverAt(HWND source, POINT point, CaptureInfo* diagnostics, bool 
         auto retry = inspectHover(automation.Get(), source, point, retryInfo);
         if (GetForegroundWindow() != source) return {{Issue::Switched}};
         if (retry.selection.issue == Issue::Ok || retry.selection.issue == Issue::Protected ||
-            retry.selection.issue == Issue::UntrustedDocument) {
+            retry.selection.issue == Issue::UntrustedDocument ||
+            retry.selection.issue == Issue::Switched) {
+            retryInfo.hoverAttempt = true;
             if (diagnostics) *diagnostics = retryInfo;
             return retry;
         }
     }
+    if (diagnostics) diagnostics->hoverAttempt = true;
     return result;
 }
 
