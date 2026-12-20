@@ -40,3 +40,7 @@
 ## 4. 浏览器扫描页
 
 Chrome 使用单独测试配置，在 125% 缩放下打开 `tests/fixtures/compat/reading-scanned.pdf`。两个 duck、granted 和 trying 都走 OCR，结果见[兼容记录](compatibility.md)。未将此结果外推到其他 PDF 阅读器。
+
+## 5. 低分单词的原句纠错
+
+在构造的 `Her persistent efforts finally paid off.` 图片上给 persistent 加干扰线。Tesseract 输出 `persist@nt`，约 19.4 分，低于 40 分确认阈值。旧版只填候选，改正后给出无语境释义。新版保留识别到的原句和位置，改正后再回车，实际请求一次。模型返回「坚持不懈的」和「她坚持不懈的努力终于见效了」。另测 `She saw him duck as a ducl flew past.`，把第二处修成 duck 后仍定位第二处。

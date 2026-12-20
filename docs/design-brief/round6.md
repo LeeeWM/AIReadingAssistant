@@ -1,6 +1,6 @@
 # 取词与纠错体验对照
 
-Windows 原生窗口，深色主题，100% 缩放。两次都用测试场景 13、10、1，不载入私人词典。迷你结果尺寸均设为 360×574，浮窗 340×542。
+Windows 原生窗口，深色主题，100% 缩放。首组三项分别用测试场景 13、10、1，不载入私人词典。迷你结果尺寸均设为 360×574，浮窗 340×542。
 
 | 场景 | 修改前 | 修改后 |
 | --- | --- | --- |
@@ -35,3 +35,16 @@ Windows 原生窗口，深色主题，100% 缩放。两次都用测试场景 13�
 | 拖动过程 | 回填待确认 |
 | --- | --- |
 | ![框选范围](images/round6/region-drag.png) | ![核对短语](images/round6/region.png) |
+
+## 原句纠错与词典例句
+
+同一张英文图片里，干扰线让 persistent 变成 persist@nt。下表两次都在确认框里改回 persistent。修改后，助手保留「Her persistent efforts finally paid off.」的语境，结果能解释这里的词义和整句。第二组使用仓库构造词典中的 trying，窗口同为 340×542，滚到末尾比较英文例句与中文译文的位置。
+
+| 对照内容 | 修改前 | 修改后 |
+| --- | --- | --- |
+| 低分候选修正后的结果 | ![只查单词](images/round6/uncertain-before.png) | ![结合原句](images/round6/uncertain-after.png) |
+| 窄窗中的英汉例句 | ![原先例句粘连](images/round6/dict-before.png) | ![中英文分行](images/round6/dict-after.png) |
+
+将 `She saw him duck as a ducl flew past.` 的 ducl 改为 duck，只有第二处随输入变化。手动编辑原句会停止联动。收起原句可单独查词。
+
+![两处相同单词的纠错预览](images/round6/ocr-draft.png)

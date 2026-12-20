@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -313,6 +314,8 @@ private:
     std::wstring contextText() const;        // text of the 原句 / 上下文 box
     bool inputEmpty() const;
     void fillInput(const std::wstring& selected, const std::wstring& context);
+    void offerOcrDraft(const Snapshot& candidate, Issue issue);
+    void syncOcrContext();
     void rememberLookup(const std::wstring& word);
     // Opens (or refills) the mini window; `deferFocus` shows it without taking the keyboard.
     void openMiniWindow(const std::wstring& selected, const std::wstring& context,
@@ -419,6 +422,8 @@ private:
     void restoreMini(const wchar_t* hint, bool focus);
     bool manualError_{};
     bool editingTitle_{}, keepContext_{}, ocrSource_{};
+    std::optional<Snapshot> ocrDraft_;
+    bool writingOcrContext_{};
     void editTitle();
     void cancelEdit();
     void drawSearchField(HDC dc, const Layout& layout) const;

@@ -292,6 +292,17 @@ int main() {
         CHECK(lineText(mixed[1]) == L"example");
         CHECK(lineText(mixed[2]) == L"中文译文");
         CHECK(mixed[2].runs[0].tone == RichTone::Ink && !mixed[2].runs[0].italic);
+        // Some records omit the space between the italic phrase and its translation.
+        // Introduce one measured gap, or wrap the translation as a whole if it would split.
+        styled.runs[0].text = L"for granted";
+        styled.runs[1].text = L"理所当然";
+        auto together = wrapRich(styled, 160, perChar(10));
+        CHECK(together.size() == 1 && lineText(together.front()) == L"for granted 理所当然");
+        auto separate = wrapRich(styled, 150, perChar(10));
+        CHECK(separate.size() == 2 && lineText(separate.front()) == L"for granted");
+        CHECK(lineText(separate.back()) == L"理所当然");
+        CHECK(!separate.back().runs.front().italic && separate.back().runs.front().tone == RichTone::Ink);
+        CHECK(styled.runs[0].text == L"for granted");  // source data is untouched
         // CJK breaks between characters, and never in front of closing punctuation.
         RichBlock cjk;
         cjk.kind = RichKind::Sense;

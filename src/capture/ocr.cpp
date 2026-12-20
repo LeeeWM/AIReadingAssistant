@@ -651,8 +651,14 @@ bool smallPrint(const unsigned char* bits, int width, int height, size_t stride,
 Selection ocrSelection(const OcrScanResult& scan) {
     if (!scan.ok) {
         Selection pending{scan.issue};
-        if (scan.issue == Issue::Empty && !scan.targetText.empty() && bare(scan.targetText))
+        if (scan.issue == Issue::Empty && !scan.targetText.empty() && bare(scan.targetText)) {
             pending.snapshot.selected = scan.targetText;
+            // Keep an aligned occurrence for correction, while the issue still
+            // prevents a model request. A lone word needs no context field.
+            auto draft = locate(scan.targetText, scan.context, scan.targetSpan);
+            if (draft && draft.snapshot.level != Level::None)
+                pending.snapshot = std::move(draft.snapshot);
+        }
         return pending;
     }
     // Standalone headings are valid even without a sentence.

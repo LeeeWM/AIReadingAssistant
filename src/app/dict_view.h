@@ -3,6 +3,7 @@
 #include "dictionary/richtext.h"
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace reader::app {
@@ -100,7 +101,7 @@ private:
     int sc(int v) const;
     void createFonts();
     void destroyFonts();
-    int textWidth(HDC dc, HFONT font, const std::wstring& text) const;
+    int textWidth(HDC dc, HFONT font, std::wstring_view text) const;
     int lineHeight(HDC dc, HFONT font) const;
     // Blank space above the first line of a block: 词性 and phrases separate their group, an
     // example sits closer to the sense it belongs to.

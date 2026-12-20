@@ -129,6 +129,33 @@ def check_popup(popup, shots, log):
     user.SendMessageW(edit, 0x100, 27, 0)
     print("OK: mini layout, title selection, blank validation, Esc, submit and position")
 
+    inject(15)
+    assert get_text(edit) == "ducl" and user.IsWindowVisible(context)
+    assert user.SendMessageW(edit, 0xB0, 0, 0) == 4 << 16
+    user.SendMessageW(edit, 12, 0, "duck")
+    corrected = "She saw him duck as a duck flew past."
+    assert get_text(context) == corrected
+    shot("ocr-draft")
+    click(44, 117)
+    assert not user.IsWindowVisible(context)
+    user.SendMessageW(edit, 12, 0, "鸭子")
+    assert get_text(context) == ""
+    click(44, 117)
+    user.SendMessageW(edit, 12, 0, "duck")
+    assert get_text(context) == corrected
+    assert requests() == 1, "a tentative OCR word was queried before confirmation"
+    user.SendMessageW(edit, 0x100, 13, 0)
+    wait_for(lambda: requests() == 2, "corrected duplicate was rejected")
+    assert not user.IsWindowVisible(context)
+    inject(15)
+    user.SendMessageW(context, 0xB1, 0, -1)  # EM_SETSEL
+    assert user.SendMessageW(context, 0xB0, 0, 0) == len(get_text(context)) << 16
+    user.SendMessageW(context, 0xC2, 1, "I saw a duck.")  # EM_REPLACESEL like typing
+    user.SendMessageW(edit, 12, 0, "duck")
+    assert get_text(context) == "I saw a duck.", "a manual context edit was overwritten"
+    assert requests() == 2
+    print("OK: OCR correction, duplicate position, language switch and manual context")
+
 
 def check_region(proc, popup, shots, log, focus_fixture=False):
     """Select only a generated phrase in our own window."""

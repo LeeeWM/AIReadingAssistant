@@ -55,7 +55,7 @@
 - zip：`Get-FileHash .\dist\ReadingAssistant-0.1.0-win-x64.zip -Algorithm SHA256` 对照同名 `.sha256`。
 - 模型：`python benchmarks\inspect_gguf.py --hash <GGUF>` 或 `Get-FileHash <GGUF> -Algorithm SHA256`。
 
-## 4. 当前测试报告（2026-12-19）
+## 4. 当前测试报告（2026-12-20）
 
 | 验证 | 结果 | 证据 |
 |---|---|---|

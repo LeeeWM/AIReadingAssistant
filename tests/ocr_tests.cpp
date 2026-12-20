@@ -201,6 +201,20 @@ int main(int argc, char** argv) {
         CHECK(low.targetConf == 31.5);
         CHECK(!ocrSelection(low) && ocrSelection(low).snapshot.selected == L"wor1d");
         CHECK(ocrSelection(low).snapshot.context.empty());
+        // A weak match still has an exact position. Don't run the model until
+        // confirmed, and don't accidentally replace a different copy of the word.
+        const auto pair = parseTsv(
+            word(1, 1, 1, 1, 1, 2, 38, 20, L"98", L"duck") +
+            word(1, 1, 1, 2, 45, 2, 26, 20, L"98", L"as") +
+            word(1, 1, 1, 3, 77, 2, 11, 20, L"98", L"a") +
+            word(1, 1, 1, 4, 96, 2, 39, 20, L"14", L"ducl."), {110, 10}, {});
+        const auto draft = ocrSelection(pair);
+        CHECK(!draft && draft.issue == Issue::Empty && draft.snapshot.aligned());
+        CHECK(draft.snapshot.context == L"duck as a ducl.");
+        CHECK(draft.snapshot.level != Level::None && draft.snapshot.span.start == 10);
+        const auto corrected = revise(draft.snapshot, L"duck", true);
+        CHECK(corrected && corrected.snapshot.context == L"duck as a duck.");
+        CHECK(corrected.snapshot.span.start == 10 && corrected.snapshot.aligned());
         unsigned char pixels[8]{255,255,255,0,255,255,255,0};
         CHECK(flatCrop(pixels, 1, 2, 4));
         pixels[6] = 0;

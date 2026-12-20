@@ -489,6 +489,24 @@ std::vector<RichLine> wrapRich(const RichBlock& block, int width, const RichMeas
         used = 0;
     };
     for (const RichRun& run : block.runs) {
+        // The books often put the English example and its translation in
+        // adjacent spans without a space. Keep short translations together
+        // and account for the separator when deciding where to wrap.
+        if (block.kind == RichKind::Example && !current.runs.empty() && !run.text.empty() &&
+            current.runs.back().tone == RichTone::Muted && run.tone == RichTone::Ink) {
+            const auto first = std::find_if_not(run.text.begin(), run.text.end(), isBlank);
+            if (first != run.text.end() && isCjk(*first) && !isClosing(*first)) {
+                const bool gap = first == run.text.begin() && !isBlank(current.runs.back().text.back());
+                const int gapWidth = gap ? (measure ? measure(run, L" ") : 8) : 0;
+                const int translation = measure ? measure(run, run.text) : int(run.text.size()) * 8;
+                if (used + gapWidth + translation > width) {
+                    flushLine();
+                } else if (gap) {
+                    appendRun(current, run, L" ");
+                    used += gapWidth;
+                }
+            }
+        }
         for (const Token& token : tokenize(run.text)) {
             const int w = measure ? measure(run, token.text) : int(token.text.size()) * 8;
             if (token.space) {

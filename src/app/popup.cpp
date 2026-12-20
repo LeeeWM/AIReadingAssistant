@@ -286,8 +286,7 @@ void Popup::createFonts() {
     fontFocus_ = makeFont(17, 400);   // 本句义 / 译文: body colour, one size up
     fontSmall_ = makeFont(12, 400);
     fontChip_ = makeFont(14, 400);
-    // The 词典 area keeps its own four fonts (13 px: one size below the answer, above the
-    // meta) inside the shared DictView, which measures and wraps the books with them.
+    // Shared dictionary typography and measurements also drive the home search view.
     dictView_.setDpi(int(dpi_));
 }
 void Popup::destroyFonts() {
@@ -1003,6 +1002,7 @@ void Popup::applySize(int logicalWidth, int logicalHeight) {
 void Popup::setMiniMode(bool mini) {
     editingTitle_ = false;
     ocrSource_ = false;
+    ocrDraft_.reset();
     if (miniMode_ == mini) return;
     miniMode_ = mini;
     std::swap(sizeW_, otherSizeW_);
@@ -1468,7 +1468,7 @@ void Popup::drawMiniHead(HDC dc, const Layout& L) const {
                      DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             if (screen_ == Screen::Mini) {
                 const RECT help{hit.r.right + sc(2), hit.r.top, L.width - sc(112), hit.r.bottom};
-                const wchar_t* prompt = miniContextOpen_ ? L"Ctrl+Enter 查询" :
+                const wchar_t* prompt = miniContextOpen_ && GetFocus() == editContext_ ? L"Ctrl+Enter 查询" :
                     (help.right - help.left >= sc(145) ? L"Enter 查询    Esc 关闭" : L"Enter 查询");
                 drawText(dc, fontSmall_, prompt, help, theme_.muted,
                          DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -2085,6 +2085,7 @@ std::wstring Popup::webQuery() const {
 // Puts the two fields of the mini window in place: the input row and the (optional) 原句 /
 // 上下文 box, which opens on its own when a sentence comes with the lookup.
 void Popup::fillInput(const std::wstring& selected, const std::wstring& context) {
+    ocrDraft_.reset();
     probeInput_ = selected;
     // A single-line field that receives its text while it still has the 10x10 size it is
     // created with scrolls itself to the caret and keeps that offset after it grows up, so the
@@ -2102,6 +2103,35 @@ void Popup::fillInput(const std::wstring& selected, const std::wstring& context)
         SendMessageW(editTarget_, EM_SETSEL, end, end);
     }
     miniContextOpen_ = !trimBlanks(context).empty();
+}
+
+void Popup::offerOcrDraft(const Snapshot& candidate, Issue issue) {
+    const bool hasWord = !candidate.selected.empty();
+    const bool aligned = hasWord && candidate.level != Level::None && candidate.aligned();
+    const wchar_t* hint = aligned ? L"OCR 待核对，改词会同步原句。收起原句可单独查" :
+        hasWord ? L"OCR 结果不确定，请核对后按 Enter 查询" :
+        issue == Issue::Timeout ? L"OCR 超时，可直接输入查词" :
+        issue == Issue::Unsupported ? L"OCR 不可用，可直接输入查词" :
+        L"未识别到文字，可直接输入或放大原图后重试";
+    openManual(candidate.selected, aligned ? candidate.context : L"", hint);
+    if (aligned) {
+        ocrDraft_ = candidate;
+        syncOcrContext();
+    }
+    if (hasWord) SendMessageW(editTarget_, EM_SETSEL, 0, -1);
+}
+
+// Always replace the original span, even if the new spelling already appears in
+// the sentence. An explicit edit in the context box ends this automatic link.
+void Popup::syncOcrContext() {
+    if (!ocrDraft_ || !editContext_) return;
+    const auto revised = revise(*ocrDraft_, inputText(), true);
+    const auto& draft = revised ? revised.snapshot : *ocrDraft_;
+    writingOcrContext_ = true;
+    SetWindowTextW(editContext_, draft.level == Level::None ? L"" : draft.context.c_str());
+    SendMessageW(editContext_, EM_SETSEL, draft.span.start, draft.span.start);
+    SendMessageW(editContext_, EM_SCROLLCARET, 0, 0);
+    writingOcrContext_ = false;
 }
 
 // 最近查词 of this run: newest first, at most five, memory only.
@@ -2136,7 +2166,8 @@ void Popup::runManual() {
     SendMessageW(editContext_, EM_GETSEL, WPARAM(&a), LPARAM(&b));
     std::optional<Span> marked;
     if (b > a && b <= context.size()) marked = Span{a, b};
-    Selection result = manual(selected, context, marked);
+    Selection result = ocrDraft_ && !marked ? revise(*ocrDraft_, selected, miniContextOpen_)
+                                            : manual(selected, context, marked);
     if (!result) {
         manualHint_ = std::wstring(describe(result.issue));
         manualError_ = true;
@@ -2145,6 +2176,12 @@ void Popup::runManual() {
     }
     manualError_ = false;
     manualHint_.clear();
+    if (ocrDraft_) {
+        // Keep the corrected sentence behind its toggle. The next word can be
+        // looked up without matching the previous sentence.
+        miniContextOpen_ = false;
+        ocrDraft_.reset();
+    }
     rememberLookup(result.snapshot.selected);
     // The mini window keeps its place and size: only the area below the input row changes.
     logEvent(L"mini lookup mode=" + wideOf(modeKey(result.snapshot.mode)));
@@ -2394,13 +2431,7 @@ void Popup::onUpdate(const Update& u) {
     switch (u.kind) {
     case UpdateKind::Capture:
         if (u.ocr && (u.issue == Issue::Empty || u.issue == Issue::Unsupported || u.issue == Issue::Timeout)) {
-            const bool candidate = !u.snapshot.selected.empty();
-            const wchar_t* hint = candidate ? L"OCR 结果不确定，请核对后按 Enter 查询" :
-                u.issue == Issue::Timeout ? L"OCR 超时，可直接输入查词" :
-                u.issue == Issue::Unsupported ? L"OCR 不可用，可直接输入查词" :
-                L"未识别到文字，可直接输入或放大原图后重试";
-            openManual(u.snapshot.selected, L"", hint);
-            if (candidate) SendMessageW(editTarget_, EM_SETSEL, 0, -1);
+            offerOcrDraft(u.snapshot, u.issue);
             return;
         }
         if (u.issue == Issue::UntrustedDocument || u.issue == Issue::Unsupported)
@@ -2556,6 +2587,11 @@ void Popup::testInject(int scenario) {
     resetLeave();
 
     const std::wstring tryingContext = L"The plan looked simple. She found his attitude rather trying. Nobody argued.";
+    if (scenario == 15) {
+        auto draft = manual(L"ducl", L"She saw him duck as a ducl flew past.");
+        offerOcrDraft(draft.snapshot, Issue::Empty);
+        return;
+    }
     if (scenario == 10) {                  // 迷你查词 input state, filled in (the old form's slot)
         setMiniMode(true);
         screen_ = Screen::Mini;
@@ -2916,8 +2952,15 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_ERASEBKGND: return 1;
     case WM_COMMAND:
+        if (LOWORD(w) == kEditContextId && HIWORD(w) == EN_CHANGE && ocrDraft_ && !writingOcrContext_) {
+            ocrDraft_.reset();
+            manualHint_ = L"已手动编辑原句，改词时不再自动替换";
+            manualError_ = false;
+            refresh();
+        }
         if (LOWORD(w) == kEditTargetId && HIWORD(w) == EN_CHANGE) {
             InvalidateRect(editTarget_, nullptr, TRUE);
+            if (ocrDraft_) syncOcrContext();
             if (editingTitle_) {
                 notice_.clear();
                 InvalidateRect(hwnd_, nullptr, FALSE);
