@@ -523,7 +523,7 @@ int Popup::layoutMiniHead(HDC dc, Layout* L, int top) {
     const int iconTop = y + (rowH - iconSize) / 2;
     L->miniRow = {0, y, L->width, y + rowH};
     L->titleRow = L->miniRow;                 // the row the window drags by
-    titleRow_ = L->titleRow;
+    miniDragRow_ = L->titleRow;
     int x = L->width - PAD - iconSize;
     const struct { int cmd; const wchar_t* label; } tools[] = {
         {CmdMiniClose, L"关闭"}, {CmdMiniPin, L"固定"}, {CmdMiniSave, L"收藏"},
@@ -2192,6 +2192,22 @@ void Popup::runManual() {
     controller_->beginSnapshot(result.snapshot);
 }
 
+// Called after button and resize hit testing. Keep the top padding available
+// even when a long sentence fills the entire editable title.
+bool Popup::canMoveAt(POINT pt) const {
+    if (editingTitle_ || menuOpen_ || (screen_ != Screen::Mini && screen_ != Screen::Result))
+        return false;
+    return pt.y < sc(14) || (miniMode_ && PtInRect(&miniDragRow_, pt)) ||
+           (screen_ == Screen::Result && PtInRect(&titleRow_, pt));
+}
+
+void Popup::endMove() {
+    if (!moving_) return;
+    moving_ = false;
+    feedLeave(LeaveDragEnd);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+}
+
 void Popup::onClick(POINT pt) {
     HDC dc = GetDC(hwnd_);
     computeLayout(dc);
@@ -2210,9 +2226,11 @@ void Popup::onClick(POINT pt) {
     if (screen_ == Screen::Toast) { hide(); return; }
     if (screen_ == Screen::Result || screen_ == Screen::Mini) {
         if (menuOpen_) { closeMenu(); return; }
-        if (!IsRectEmpty(&titleRow_) && PtInRect(&titleRow_, pt)) {
-            ReleaseCapture();
-            SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        if (canMoveAt(pt)) {
+            moveGrip_ = pt;
+            SetCapture(hwnd_);
+            moving_ = GetCapture() == hwnd_;
+            if (moving_) feedLeave(LeaveDragBegin);
             return;
         }
         if (!GetForegroundWindow() || GetForegroundWindow() != hwnd_) {
@@ -2393,6 +2411,7 @@ void Popup::hide() {
     KillTimer(hwnd_, kHintTimer);
     KillTimer(hwnd_, kLeaveTimer);
     KillTimer(hwnd_, kMiniFocusTimer);
+    endMove();
     if (resizing_) {                        // a hide in the middle of a drag: drop the capture
         resizing_ = false;
         if (GetCapture() == hwnd_) ReleaseCapture();
@@ -2641,6 +2660,9 @@ void Popup::testInject(int scenario) {
         L"He is not a historian. He studies the posthumous influence of Marx. That is all.";
     Selection pick{};
     switch (scenario) {
+    case 16:  // same answer under the mini input row
+        setMiniMode(true);
+        [[fallthrough]];
     case 1:   // word, done
         pick = manual(L"trying", tryingContext);
         body_ = L"词性：adj.\n本句义：令人心烦的，难相处的\n"
@@ -3008,6 +3030,14 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (moving_) {
+            if (!(w & MK_LBUTTON)) return 0;
+            POINT cursor{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ClientToScreen(hwnd_, &cursor);
+            SetWindowPos(hwnd_, nullptr, cursor.x - moveGrip_.x, cursor.y - moveGrip_.y,
+                         0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0;
+        }
         if (resizing_) { updateResize(); return 0; }   // the capture feeds the drag
         POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         const Hit* hit = hitAt(pt);
@@ -3052,7 +3082,7 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
                                   : edge == EdgeRight ? IDC_SIZEWE : IDC_SIZENS;
                 SetCursor(LoadCursorW(nullptr, id));
             } else {
-                SetCursor(LoadCursorW(nullptr, hit ? IDC_HAND : IDC_ARROW));
+                SetCursor(LoadCursorW(nullptr, hit ? IDC_HAND : canMoveAt(pt) ? IDC_SIZEALL : IDC_ARROW));
             }
             return TRUE;
         }
@@ -3068,11 +3098,16 @@ LRESULT Popup::handle(UINT msg, WPARAM w, LPARAM l) {
         onClick(pt);
         return 0;
     }
+    case WM_CANCELMODE:
+        endMove();
+        break;
     case WM_LBUTTONUP:
+        if (moving_) { endMove(); return 0; }
         if (resizing_) { endResize(); return 0; }
         if (pressedCmd_) { pressedCmd_ = CmdNone; InvalidateRect(hwnd_, nullptr, FALSE); }
         return 0;
     case WM_CAPTURECHANGED:
+        endMove();
         if (resizing_ && reinterpret_cast<HWND>(l) != hwnd_) endResize();
         return 0;
     case WM_MOUSEWHEEL: {
