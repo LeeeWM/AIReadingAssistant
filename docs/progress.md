@@ -623,3 +623,9 @@ Release CTest 14/14，lookup_smoke.py --region 通过迷你窗口、语言切换
 - 首次独立目录窗口测试超时。脚本以临时目录为工作目录，额外一层构建路径导致默认搜索找不到 prompts。将 prompts 复制到独立目录的 Release 下后通过。同步已验证的主程序到 build/Release，原有实例继续运行。
 - python scripts/lookup_smoke.py 在常规入口与便携包均通过。用 duck 和 I saw a duck. 检查手改原句不被覆盖，重复词定位、中英文切换、标题选择、Esc 和单次提交符合预期。发布包 450 个文件和 ZIP 哈希校验通过。
 - 未改取词算法、提示词或模型。未实测真实阅读器、微软拼音候选、跨屏缩放或模型语义。临时构建目录和旧程序备份的清理命令被环境策略拦截。
+
+## 2026-12-22 GitHub v0.1.0 发布准备
+
+首页用 samples/reading.html 的 3、4 键说明同句两个 duck 的期望词义，未新增模型语义实测。新增下载入口和版本文件名检查，首轮因 Windows 默认编码读取 CMakeLists.txt 失败，已指定 UTF-8。协作规范移到 docs/agent-workflow.md。
+
+在隔离目录使用 Release 构建，仅放入 runtime/tesseract，以 scripts/package.ps1 -SkipBuild -SkipRuntime -Zip 生成 GitHub 包。64 个清单文件通过校验，lookup_smoke.py 验证窗口、提交和纠错通过。与本机完整版分开保存，未随附 LM Studio、CUDA、Piper、GGUF 或个人词典。未在全新 Windows 环境验证外部依赖安装。

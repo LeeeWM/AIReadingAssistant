@@ -121,6 +121,9 @@ class RepositoryTests(unittest.TestCase):
     def test_readme_local_links_and_entry_points(self):
         import re
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("https://github.com/LeeeWM/AIReadingAssistant/releases/latest", readme)
+        version = re.search(r"project\(ReadingAssistant VERSION ([0-9.]+)", (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")).group(1)
+        self.assertIn(f"ReadingAssistant-{version}-win-x64.zip", readme)
         links = re.findall(r"\]\(([^)]+)\)", readme)
         for required in ("docs/user-manual.md", "docs/release.md", "tests/fixtures/reading.html"):
             self.assertIn(required, links)

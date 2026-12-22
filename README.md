@@ -1,128 +1,58 @@
-# 本地阅读助手 · AIReadingAssistant
+# AIReadingAssistant · 本地 AI 阅读助手
 
-在 Windows 上读英文时，选中一段文字或把鼠标停在单词上，按 `Ctrl+Alt+Q`，就能在原文旁查看中文释义。也可以输入中文查英文，或框选扫描件里的英文。模型推理和图片识别都在本机完成。
+在 Windows 上读英文网页、论文或技术文档时，选中一个词，按 **Ctrl + Alt + Q**，在原文旁查看它在这句话里的意思。也可以把鼠标停在生词上，直接用鼠标侧键查词。
 
-[使用手册](docs/user-manual.md) · [兼容性记录](docs/compatibility.md) · [发布说明](docs/release.md) · [当前状态](docs/status.md)
+[下载 Windows x64 版](https://github.com/LeeeWM/AIReadingAssistant/releases/latest) · [首次配置](docs/user-manual.md) · [阅读器兼容性](docs/compatibility.md) · [版本与打包说明](docs/release.md)
 
-## 怎么查词
+## 同一句话，两个 duck
 
-| 阅读场景 | 操作 | 结果 |
-| --- | --- | --- |
-| 网页里遇到生词 | 选中文字，按 `Ctrl+Alt+Q` | 浮窗优先解释选区。没有选区时，尝试读取鼠标下的词 |
-| 扫描 PDF 或图片里的英文 | 指向单词按取词键，或按 `Ctrl+M` 后点「框选识别」 | 框选的短语或句子会回填到迷你窗口，核对后按 `Enter` 查询 |
-| 识别错了一个字母 | 点浮窗左上角的词头或按 `F2`，修改后按 `Enter` | 重新查询。能定位到原句时只改对应的一处，编辑中按 `Esc` 可撤销 |
-| 想知道中文怎么用英语说 | 按 `Ctrl+M`，输入「新柏拉图主义」并回车 | 查看英文对应词，词典、朗读和新收藏都使用译出的英文 |
-| 想对照词典学习 | 在主窗口顶部搜索，或从浮窗收藏 | 可在同一页对照 AI 详解与已配置的离线词典，在生词本编辑或导出 CSV |
+> She saw him **duck** as a **duck** flew past.
 
-快捷键可在设置中修改。中文整句建议保留句末标点，例如「他今天没来，因为下雨了。」。无标点的中文有时会被当作词条。不同阅读器对悬停取词的支持有差异，图片识别目前面向英文。
+第一个 **duck** 是动词，指他低头躲闪。第二个 **duck** 是名词，指飞过去的鸭子。遇到这种一词多义的情况，助手会尽量读取选区附近的原文，让本机模型结合上下文解释你指的那一处。
 
-| 取词浮窗 | 迷你查词 |
+想自己试试？用浏览器打开解压目录里的 `samples/reading.html`，按数字键 `3` 选中第一个词，再按取词快捷键。换成数字键 `4`，比较第二次的解释。源码中的[同一份测试页](tests/fixtures/reading.html)也可以下载到本地打开。
+
+| 原文旁查词 | 随时输入或粘贴 |
 | --- | --- |
-| ![浮窗中的词头编辑入口](docs/design-brief/images/round6/result-after.png) | ![迷你窗口中的最近查词](docs/design-brief/images/round6/mini-after.png) |
+| ![取词浮窗，可点词头纠错](docs/design-brief/images/round6/result-after.png) | ![迷你窗口及最近查词](docs/design-brief/images/round6/mini-after.png) |
 
-## 首次运行
+## 阅读时怎么用
 
-已实测的环境为 Windows 11 x64 和 NVIDIA 显卡。AI 释义需要本机的 llama.cpp 服务程序 `llama-server.exe`、CUDA 12 运行库和 GGUF 模型。推荐 `Qwen3.5-4B-Q5_K_M.gguf`，模型文件约 3.1 GB。克隆仓库不会下载这些资源。
+| 你想做什么 | 操作 |
+| --- | --- |
+| 看懂一段话 | 选中短语或整句按 `Ctrl+Alt+Q`。需要分析语气或理解术语时，切换到「细读」或「概念」 |
+| 查扫描件里的英文 | 指向单词按取词键。查多个词时按 `Ctrl+M`，点「框选识别」，圈出文字，核对后回车 |
+| 修正识别结果 | 点击浮窗左上角的词或按 `F2`，修改后按 `Enter` 重查，按 `Esc` 撤销编辑 |
+| 查中文的英文说法 | 按 `Ctrl+M`，输入「新柏拉图主义」并回车。朗读、词典和收藏使用译出的英文词条 |
+| 继续对照原文 | 拖动浮窗顶部留白让开原文，点「固定」保留结果。值得复习的词可以收藏，之后从生词本导出 CSV |
 
-**已有便携包**　完整解压目录，运行包内的 `verify.ps1` 校验文件，再打开 `ReadingAssistant.exe`。如果模型在其他目录，可用包内的 `configure.ps1 -ModelPath "D:\Models\Qwen3.5-4B-Q5_K_M.gguf"` 指定路径。运行库配置见[首次准备](docs/user-manual.md)。
+习惯用鼠标？打开「设置 → 全局快捷键」，点取词快捷键输入框，按侧键 4 或 5 并保存。绑定后，该键原有的浏览器前进或后退操作会被拦截。
 
-**从源码构建**　安装 Visual Studio 2022 的 C++ x64 生成工具、Windows SDK 和 CMake 3.24 或更高版本。在项目根目录打开 PowerShell，执行以下命令。
+## 第一次运行
+
+**运行环境**　已在 Windows 11 x64 和 NVIDIA 显卡上实测。推荐模型约 3.1 GB，常驻显存实测约 4.3–4.6 GB。
+
+1. 在 [Releases](https://github.com/LeeeWM/AIReadingAssistant/releases/latest) 的 Assets 中下载 `ReadingAssistant-0.1.0-win-x64.zip`，完整解压。在解压目录打开 PowerShell，运行 `.\verify.ps1` 校验文件。
+2. **GitHub v0.1.0 包含英文 OCR，需自备 AI 运行环境。** 准备 llama.cpp CUDA 12 后端的 `llama-server.exe`、配套 CUDA 运行库和 `Qwen3.5-4B-Q5_K_M.gguf`。已有 LM Studio 环境可先试自动发现。路径不匹配时，按[使用手册](docs/user-manual.md)设置 `engine`、`vendor` 和 `model`。包内的 `configure.ps1` 仅适用于已把运行库放入包内的情况。
+3. 双击 `ReadingAssistant.exe`。默认静默启动，单击系统托盘图标可打开主界面，查看模型状态和快捷键。升级前请先从托盘退出旧版。
+
+## 离线使用与隐私
+
+准备好本机模型和运行库后，可以[断网查词](docs/offline-acceptance.md)。图片识别目前只支持英文。部分阅读器无法提供完整上下文，遇到歧义时可在迷你窗口补充原句。
+
+- 查询历史默认关闭。配置和学习数据保存在 `%APPDATA%\ReadingAssistant\`。需要基础释义和音标时，可自行添加[离线词典](docs/dictionary-format.md)。
+- 主动点击网页搜索或百科时，浏览器会把查询内容发送到所选网站。AI 解释可能有误，重要术语建议对照原文核实。
+
+## 从源码构建
+
+安装 Visual Studio 2022 C++ x64 生成工具、Windows SDK、CMake 3.24+ 和 Python 3。在项目根目录运行以下命令。构建脚本会执行 CTest（含 project / learning）。
 
 ```powershell
 .\scripts\build.ps1
+python -m unittest discover -s tests
 .\build\Release\ReadingAssistant.exe
 ```
 
-更新前先从托盘退出旧实例。启动后，用浏览器打开[英文测试页](tests/fixtures/reading.html)，选中一个词按取词键，检查选区旁是否出现中文释义。
+应用图标 `src/app/app.ico` 由 `scripts/make_icon.py` 生成。源码不包含模型和第三方运行库。
 
-## 离线使用与数据
-
-- 准备好模型和运行库后可[断网查词](docs/offline-acceptance.md)。主动点击网页搜索或百科时，默认浏览器会把查询内容发给所选网站。
-- 默认不保存阅读历史，主动收藏的词条会保存在生词本。配置和学习数据位于 `%APPDATA%\ReadingAssistant\`，分别为 `config.json` 和 `learning.db`。
-- 如需音标和基础释义，按[离线词典格式](docs/dictionary-format.md)准备 `dictionary.json`，放在同一目录。
-
-## 开发与验证
-
-运行 `./scripts/build.ps1` 编译 Release 并执行 CTest（含 project / learning），再运行 `python -m unittest discover -s tests`。打包使用 `./scripts/package.ps1 -Zip`，产物在 `dist/`。应用图标 `src/app/app.ico` 由 `scripts/make_icon.py` 生成。
-
-[开发约定](AGENTS.md) · [实测记录](docs/progress.md) · [决策记录](docs/decisions.md) · [语义质量报告](docs/quality-report.md) · [第三方许可](THIRD-PARTY-NOTICES.md)
-
-<details>
-<summary>展开 Agent 开发工作规范</summary>
-
-## Agent 开发工作规范
-
-### 一、工作原则
-
-- 本项目以 AI Agent 自主开发为主。
-- 用户主要负责需求、产品决策和最终体验审核。
-- 默认使用中文沟通、编写文档和 Git 提交说明。
-- 对常规技术问题自主判断并解决，减少不必要的询问。
-- 涉及重大产品取舍、付费、敏感数据或不可逆操作时，
-  提前说明并获取必要确认。
-
-### 二、开始工作
-
-- 阅读项目需求、当前状态、架构和相关决策记录。
-- 检查实际代码、Git 状态和可运行产物。
-- 确认已有能力，避免重复开发。
-- 复杂任务先制定分阶段计划。
-- 优先验证最关键、最不确定的技术问题。
-
-### 三、开发原则
-
-- 优先交付可以真实使用的最小版本。
-- 优先保证核心使用流程完整、简单、稳定。
-- 充分参考成熟产品的交互设计。
-- 新功能应尽量复用已有能力，避免重复实现。
-- 控制技术复杂度，避免过度设计。
-- 不擅自扩大项目范围。
-
-### 四、测试与验证
-
-- 每次改动都必须编写或更新相关测试。
-- 用户反馈的典型缺陷应增加回归测试。
-- 根据改动影响范围选择验证方式。
-- 交付前确保全部适用的测试和验证通过。
-- 涉及真实软件、硬件、模型及用户体验的能力，
-  应进行对应的真实环境验证。
-- 自动化测试不能替代必要的实际体验和语义复核。
-- 如实记录失败、限制和未验证事项。
-- 禁止将未经验证的功能描述为已经验证。
-
-### 五、版本管理
-
-- 每次独立改动完成后创建对应的 Git commit。
-- 提交内容应包含相关代码、测试和文档。
-- 提交说明应简洁清晰，便于追踪和回滚。
-- 不混入与当前任务无关的用户改动。
-- 不未经授权推送或发布。
-
-### 六、项目记忆
-
-- 持续维护需求、架构、当前状态和重要决策。
-- 记录关键方案的选择原因及放弃其他方案的原因。
-- 保证新的 Agent 可以通过项目文件独立接手。
-- 项目状态以实际代码和验证结果为准。
-- 避免重要信息仅存在于聊天记录中。
-
-### 七、同步与清理
-
-- 文档、配置说明和可运行产物与最新代码同步。
-- 及时更新或清理过时文档、旧包和临时产物。
-- 保持统一、稳定、明确的运行入口。
-- 清理后验证软件仍然可以正常运行。
-- 保护用户数据、密钥、模型和无法通过 Git 恢复的文件。
-
-### 八、任务交付
-
-每次阶段性任务完成后，简明报告以下内容。
-
-1. 完成了什么。
-2. 如何运行和体验。
-3. 实际验证了什么。
-4. 存在哪些限制和未验证事项。
-5. 对应的 Git commit。
-6. 当前整体进度与下一步建议。
-
-</details>
+[当前状态](docs/status.md) · [开发约定](AGENTS.md) · [协作规范](docs/agent-workflow.md) · [实测记录](docs/progress.md) · [决策记录](docs/decisions.md) · [语义质量报告](docs/quality-report.md) · [第三方许可](THIRD-PARTY-NOTICES.md)
