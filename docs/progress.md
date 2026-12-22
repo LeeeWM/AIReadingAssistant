@@ -615,3 +615,11 @@ Release CTest 14/14，lookup_smoke.py --region 通过迷你窗口、语言切换
 - Release 构建、CTest 14/14、Python 82/82 通过。运行 `python scripts/lookup_smoke.py --side-buttons`，在临时配置的设置窗口将取词和悬停分别设为侧键 4 和 5，保存后读回一致。三个输入框均能录入，重新录入时无取词，移出输入框后构造两次按下与松开，均被拦截，普通与悬停各触发一次。初版测试遇到窗口未绘制，已改成等待输入框可见。
 - Windows mouse_event 和 SendInput 模拟侧键均阻塞，已终止测试实例。上述验证通过测试消息调用同一鼠标钩子，未覆盖硬件、驱动、实际浏览器导航或取词结果。实体复核可在浏览器打开 tests/fixtures/reading.html，将悬停快捷键留空，侧键 4 绑定取词，指向英文单词按一次，应出现取词浮窗且不后退。
 - 便携包 450 项清单和 ZIP SHA-256 通过，包内程序通过相同窗口测试，已重新启动本机 Release。
+
+## 2026-12-22 浮窗绘制与输入法代码整理
+
+- 从 7b464d8 提取文字测量、换行处理及绘制，逐段比对这三段内容与原文件一致。移除主窗口未调用的剪贴板读取副本。共用组词判断，保留各入口提交逻辑。
+- 首轮编译遗漏共用的 modeChipHint，改为 Popup 私有静态方法。原先只读 popup.cpp 的迷你标题、词典绘制、模式提示断言已随实现迁移。重新执行 ./scripts/build.ps1 -BuildDir build/maintenance 通过 14/14，python -m unittest discover -s tests 通过 82/82。
+- 首次独立目录窗口测试超时。脚本以临时目录为工作目录，额外一层构建路径导致默认搜索找不到 prompts。将 prompts 复制到独立目录的 Release 下后通过。同步已验证的主程序到 build/Release，原有实例继续运行。
+- python scripts/lookup_smoke.py 在常规入口与便携包均通过。用 duck 和 I saw a duck. 检查手改原句不被覆盖，重复词定位、中英文切换、标题选择、Esc 和单次提交符合预期。发布包 450 个文件和 ZIP 哈希校验通过。
+- 未改取词算法、提示词或模型。未实测真实阅读器、微软拼音候选、跨屏缩放或模型语义。临时构建目录和旧程序备份的清理命令被环境策略拦截。

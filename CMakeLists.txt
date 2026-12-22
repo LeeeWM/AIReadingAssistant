@@ -25,8 +25,9 @@ add_executable(ReaderProbe src/probe.cpp)
 target_link_libraries(ReaderProbe PRIVATE reading)
 add_executable(ReaderAsk src/cli/main.cpp)
 target_link_libraries(ReaderAsk PRIVATE inference query)
+set(POPUP_SOURCES src/app/popup.cpp src/app/popup_paint.cpp src/app/region_picker.cpp)
 add_executable(ReadingAssistant WIN32 src/app/main.cpp src/app/config.cpp src/app/controller.cpp
-               src/app/popup.cpp src/app/region_picker.cpp src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
+               ${POPUP_SOURCES} src/app/settings.cpp src/app/home_model.cpp src/app/home_window.cpp
                src/app/dict_view.cpp src/app/weblink.cpp src/app/startup.cpp
                src/app/speech.cpp src/app/log.cpp src/app/resources.cpp src/app/app.rc)
 # rc.exe resolves "app.ico" next to app.rc, not next to the build directory.
@@ -83,7 +84,7 @@ if(BUILD_TESTING)
   add_test(NAME home COMMAND home_tests)
   set_tests_properties(home PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
   # Popup layout probe (no window is shown): footer geometry, labels, "…" menu.
-  add_executable(popup_tests tests/popup_tests.cpp src/app/popup.cpp src/app/region_picker.cpp src/app/dict_view.cpp
+  add_executable(popup_tests tests/popup_tests.cpp ${POPUP_SOURCES} src/app/dict_view.cpp
                  src/app/speech.cpp src/app/controller.cpp src/app/config.cpp src/app/weblink.cpp src/app/log.cpp)
   target_link_libraries(popup_tests PRIVATE learning inference query reading comctl32 gdi32 sapi winmm imm32 dwmapi)
   add_test(NAME popup COMMAND popup_tests)

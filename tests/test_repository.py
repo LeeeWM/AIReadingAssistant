@@ -216,11 +216,15 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("CmdMiniSave", popup_h)
         self.assertIn("CmdRecent0", popup_h)
         self.assertIn("layoutMiniHead", popup)
-        self.assertIn("drawMiniHead", popup)
+        paint = (ROOT / "src/app/popup_paint.cpp").read_text(encoding="utf-8")
+        self.assertIn("drawMiniHead", paint)
         self.assertIn("迷你查词", popup)
         self.assertIn("输入单词、短语或句子", popup)
         self.assertIn("imeComposing", popup)
-        self.assertIn("ImmGetCompositionStringW", popup)
+        ime = (ROOT / "src/app/ime.h").read_text(encoding="utf-8")
+        self.assertIn("ImmGetCompositionStringW", ime)
+        self.assertIn("ImmReleaseContext", ime)
+        self.assertIn('#include "app/ime.h"', popup)
         self.assertIn("kMiniRecents", popup)
         # The old two-field manual form is gone.
         self.assertNotIn("手动查询", popup)
@@ -267,7 +271,8 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("dictView_", popup_h)
         self.assertIn("DictView dictView_", (ROOT / "src/app/home_window.h").read_text(encoding="utf-8"))
         self.assertIn("dictView_.layout(", popup)
-        self.assertIn("dictView_.drawLine(", popup)
+        paint = (ROOT / "src/app/popup_paint.cpp").read_text(encoding="utf-8")
+        self.assertIn("dictView_.drawLine(", paint)
         self.assertIn("dictView_.layout(", home)
         self.assertIn("dictView_.drawLine(", home)
         self.assertIn("dictView_.setWord(", home)
@@ -326,7 +331,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("drawSearchPrompt", home)
         # IME: an open composition owns Enter, exactly like 迷你查词.
         self.assertIn("imeComposing(h)", home)
-        self.assertIn("ImmGetCompositionStringW", home)
+        self.assertIn('#include "app/ime.h"', home)
         # 网页搜索 / 百科 open the default browser through the host hooks (the URL builder is
         # the shared engine module of stage 4, see test_web_search_stage4_wiring below).
         for needle in ["openWebSearch", "openEncyclopedia"]:

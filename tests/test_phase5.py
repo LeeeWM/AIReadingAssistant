@@ -17,6 +17,7 @@ class Phase5Tests(unittest.TestCase):
 
     def test_popup_exposes_modes_learning_and_dictionary(self):
         popup = (ROOT / "src/app/popup.cpp").read_text(encoding="utf8")
+        popup += (ROOT / "src/app/popup_paint.cpp").read_text(encoding="utf8")
         # The two reading modes are "细读" / "概念" now and explain themselves on hover.
         for needle in ["细读", "概念", "分析语气、反讽和言外之意", "解释术语在本文中的含义",
                        "CmdNuance", "CmdConcept", "CmdSave", "CmdLearning", "已收藏到生词本",

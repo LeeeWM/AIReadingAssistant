@@ -1,4 +1,5 @@
 #pragma once
+#include <string_view>
 #include "app/controller.h"
 #include "app/region_picker.h"
 #include "app/dict_view.h"
@@ -275,6 +276,9 @@ private:
     HFONT makeFont(int px, int weight, bool italic = false) const;
     void createFonts();
     void destroyFonts();
+    static constexpr wchar_t kMiniContextLabel[] = L"原句 / 上下文";
+    static std::wstring_view modeChipHint(int cmd);
+    static const wchar_t* modeChipLabel(int index);
     int textHeight(HDC dc, HFONT font, const std::wstring& text, int width, bool wrap) const;
     int textWidth(HDC dc, HFONT font, const std::wstring& text) const;
     int lineHeight(HDC dc, HFONT font) const;

@@ -5,7 +5,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
-#include <imm.h>
+#include "app/ime.h"
 #include <shellapi.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -58,31 +58,6 @@ std::wstring trimBlanks(const std::wstring& value) {
     while (a < b && blank(value[a])) ++a;
     while (b > a && blank(value[b - 1])) --b;
     return value.substr(a, b - a);
-}
-// True while an input method owns the keyboard in `edit`: the IME turns every key into
-// VK_PROCESSKEY while it is composing, and a composition that is still open (GCS_COMPSTR) means
-// Enter belongs to the candidate list, not to the lookup.
-bool imeComposing(HWND edit) {
-    if (edit && GetKeyState(VK_PROCESSKEY) < 0) return true;
-    if (!edit) return false;
-    const HIMC context = ImmGetContext(edit);
-    if (!context) return false;
-    const LONG bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, nullptr, 0);
-    ImmReleaseContext(edit, context);
-    return bytes > 0;
-}
-bool readClipboard(HWND owner, std::wstring* out) {
-    if (!out || !OpenClipboard(owner)) return false;
-    bool ok = false;
-    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(data))) {
-            *out = text;
-            GlobalUnlock(data);
-            ok = true;
-        }
-    }
-    CloseClipboard();
-    return ok;
 }
 } // namespace
 

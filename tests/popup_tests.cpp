@@ -1,4 +1,5 @@
 #include "check.h"
+#include "app/ime.h"
 #include "app/config.h"
 #include "app/popup.h"
 #include "dictionary/richtext.h"
@@ -78,6 +79,7 @@ int countRecents(const Popup::ProbeLayout& l) {
 } // namespace
 
 int main() {
+    CHECK(!imeComposing(nullptr));
     const RECT work{0, 0, 1000, 800};
     CHECK(Popup::avoidAnchorX({120,300,200,320}, work, 120, 360, 8, 12) == 212);
     CHECK(Popup::avoidAnchorX({850,300,900,320}, work, 632, 360, 8, 12) == 478);

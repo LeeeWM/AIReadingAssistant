@@ -28,6 +28,15 @@
 
 以上是待复核场景。无标点中文暂不依赖字数猜测句意，以免长术语被当成句子。
 
+## 窗口代码导航
+
+| 维护任务 | 入口 | 回归检查 |
+|---|---|---|
+| 修改浮窗布局、点击区域或快捷键 | `src/app/popup.cpp`，共享声明在 `popup.h` | `tests/popup_tests.cpp` 和下方窗口实测 |
+| 调整文字测量、绘制、模式标签或提示 | `src/app/popup_paint.cpp` | 同时检查迷你窗口和取词结果，尤其是多行文本、词典和按钮位置 |
+| 修改输入法组词判断 | `src/app/ime.h`，主界面和浮窗分别在 `home_window.cpp`、`popup.cpp` 调用 | 用微软拼音检查候选确认和查询提交 |
+| 增减浮窗实现文件 | 根目录 `CMakeLists.txt` 的 `POPUP_SOURCES` | 同时构建主程序和 `popup_tests` |
+
 ## 接手与验证
 
 1. 先看 Git 工作区和最近提交，按需查[决策](decisions.md)与[历次实测](progress.md)。
